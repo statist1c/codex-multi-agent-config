@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 from unittest.mock import patch
 
 import manage  # Adds the repository's MCP modules to sys.path.
@@ -258,6 +259,35 @@ class Protocol(Base):
 
 @unittest.skipUnless(os.getenv("TEST_CODEX_CLI"), "Set TEST_CODEX_CLI to run real CLI with mock inference")
 class DesktopCLI(Base):
+    @unittest.skipUnless(os.name == "nt" and os.getenv("TEST_WINDOWS_SANDBOX"),
+                         "Requires Windows outside a nested sandbox")
+    def test_native_sandbox(self):
+        # Private Windows temp directories can block restricted user tokens.
+        # Create a disposable directory inheriting the checkout's normal ACL.
+        cwd = Path.cwd() / ("тест project " + uuid.uuid4().hex)
+        cwd.mkdir()
+        self.addCleanup(cwd.rmdir)
+        target = cwd / "sentinel.txt"
+        self.addCleanup(target.unlink, missing_ok=True)
+        other = cwd.parent / ("outside-" + uuid.uuid4().hex)
+        self.addCleanup(other.unlink, missing_ok=True)
+        server = self.mock_server()
+        worker = Worker(self.state, dict(self.settings, workspace=str(cwd), allow_write=True,
+                                         codex=os.environ["TEST_CODEX_CLI"],
+                                         windows_sandbox="unelevated"))
+        for sandbox, path, allowed in (("read-only", target, False),
+                                       ("workspace-write", target, True),
+                                       ("workspace-write", other, False)):
+            with self.subTest(sandbox=sandbox, path=path):
+                server.started_tool = False
+                escaped = str(path).replace("'", "''")
+                server.tool_command = f"Set-Content -LiteralPath '{escaped}' -Value test -ErrorAction Stop"
+                result = worker.execute({"task": "sandbox fixture", "sandbox": sandbox,
+                                         "timeout_sec": 25}, threading.Event())
+                self.assertEqual(result["status"], "success", result)
+                self.assertTrue(server.started_tool)
+                self.assertEqual(path.exists(), allowed)
+
     def test_loopback_responses(self):
         server = self.mock_server()
         self.settings["codex"] = runtime.codex_binary(os.environ["TEST_CODEX_CLI"])

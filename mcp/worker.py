@@ -136,6 +136,7 @@ class Worker:
                 home = Path(directory)
                 last = home / "report.txt"
                 cmd = command(binary, model, self.context, sandbox, last, self.windows_sandbox)
+                cmd[2:2] = ["--cd", str(cwd)]
                 with tempfile.TemporaryFile(dir=home) as events:
                     code = run_tree(cmd, cwd, environment(home, self.api.url), prompt,
                                     events, deadline, cancel)

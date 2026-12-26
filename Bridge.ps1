@@ -16,8 +16,10 @@ function Find-BridgePython {
         if (-not $app -or $app.Source -match '\\Microsoft\\WindowsApps\\python(3)?\.exe$') { continue }
         $prefix = @()
         if ($candidate -eq 'py.exe') { $prefix += '-3' }
-        $binary = & $app.Source @prefix -I -S -c 'import sys; print(sys.executable) if sys.version_info >= (3,11) else None'
-        if ($LASTEXITCODE -eq 0 -and $binary) { return $binary }
+        $binary = & $app.Source @prefix -I -S -c 'import sys,base64; print(base64.b64encode(sys.executable.encode()).decode()) if sys.version_info >= (3,11) else None'
+        if ($LASTEXITCODE -eq 0 -and $binary) {
+            return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($binary))
+        }
     }
 }
 
@@ -48,7 +50,11 @@ function Invoke-BridgeManager([string]$Action, [hashtable]$Options) {
         Model='model'; Context='context'; Workers='workers'; TimeoutSec='timeout';
         OllamaHost='host'; Backup='backup'; WindowsSandbox='windows-sandbox'}
     foreach ($key in $keys.Keys) {
-        if ($Options.ContainsKey($key)) { $arguments += @("--$($keys[$key])", [string]$Options[$key]) }
+        if ($Options.ContainsKey($key)) {
+            $value = [string]$Options[$key]
+            if ($key -in @('Mode', 'WindowsSandbox')) { $value = $value.ToLowerInvariant() }
+            $arguments += @("--$($keys[$key])", $value)
+        }
     }
     if ($Options['DryRun']) { $arguments += '--dry-run' }
     if ($Options['AllowWrite']) { $arguments += '--allow-write' }

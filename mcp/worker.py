@@ -7,7 +7,8 @@ import sqlite3
 import tempfile
 import time
 
-from local import DEFAULT_CONTEXT, DEFAULT_HOST, DEFAULT_MODEL, Ollama, hardware, integer, model_id, statistics
+from local import (DEFAULT_CONTEXT, DEFAULT_HOST, DEFAULT_MODEL, Ollama, hardware,
+                   integer, model_id, sample_hardware, statistics)
 from runtime import WINDOWS, codex_binary, run_tree, worker_slot
 
 
@@ -53,21 +54,27 @@ def command(binary, model, context, sandbox, last, windows_sandbox):
 
 def usage(events):
     events.seek(0)
+    metrics = {}
     for line in events:
         try:
             event = json.loads(line)
         except (ValueError, UnicodeError):
             continue
+        item = event.get("item", {})
+        if (event.get("type") == "item.completed" and item.get("type") == "command_execution"
+                and (item.get("status") == "failed" or item.get("exit_code"))):
+            metrics["failed_commands"] = metrics.get("failed_commands", 0) + 1
         if event.get("type") == "turn.completed" and event.get("usage"):
-            return {k: v for k, v in event["usage"].items()
-                    if k in ("input_tokens", "output_tokens", "cached_input_tokens")
-                    and type(v) is int}
-    return {}
+            metrics.update({k: v for k, v in event["usage"].items()
+                            if k in ("input_tokens", "output_tokens", "cached_input_tokens")
+                            and type(v) is int})
+    return metrics
 
 
 class Worker:
     def __init__(self, state, settings):
         self.state = state
+        self.settings = settings.copy() if (state / "settings.json").exists() else None
         self.root = workspace(settings["workspace"])
         if state.parent.is_relative_to(self.root) or self.root.is_relative_to(state.parent):
             raise ValueError("Keep the workspace separate from CODEX_HOME")
@@ -129,6 +136,10 @@ class Worker:
             "Do not include credentials. Use simple shell calls without justification.\n" + task
         )
         with worker_slot(self.state, self.limit, sandbox == "workspace-write"):
+            if self.settings is not None:
+                current = self.state / "settings.json"
+                if not current.exists() or json.loads(current.read_bytes()) != self.settings:
+                    raise ValueError("Bridge settings changed. Restart the MCP server.")
             self.api.verify(model)
             if cancel.is_set():
                 raise InterruptedError()
@@ -138,8 +149,10 @@ class Worker:
                 cmd = command(binary, model, self.context, sandbox, last, self.windows_sandbox)
                 cmd[2:2] = ["--cd", str(cwd)]
                 with tempfile.TemporaryFile(dir=home) as events:
-                    code = run_tree(cmd, cwd, environment(home, self.api.url), prompt,
-                                    events, deadline, cancel)
+                    with sample_hardware() as peaks:
+                        code = run_tree(cmd, cwd, environment(home, self.api.url), prompt,
+                                        events, deadline, cancel)
+                    metrics.update(peaks)
                     metrics.update(usage(events))
                 if code or not last.is_file():
                     raise ValueError(f"Codex worker exited {code} without a verified result. "
@@ -148,9 +161,10 @@ class Worker:
                     report = stream.read(4097).strip()
                 if not report:
                     raise ValueError("Worker returned an empty report")
-            metrics.update(hardware())
             try:
                 metrics.update(self.api.residency(model))
+                if metrics.get("loaded_context") and metrics["loaded_context"] < self.context:
+                    metrics["context_warning"] = "Ollama context smaller than Codex worker budget"
             except (ValueError, KeyError):
                 metrics["resident"] = None
             if len(report) > 4096:

@@ -1,5 +1,6 @@
 """Strictly loopback Ollama client and local, prompt-free measurements."""
 
+from contextlib import contextmanager
 import ctypes
 import http.client
 import json
@@ -8,6 +9,7 @@ from pathlib import Path
 import re
 import sqlite3
 import subprocess
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -94,21 +96,23 @@ class Ollama:
     def benchmark(self, model, context):
         self.verify(model)
         start = time.monotonic()
-        result = self.request("generate", {
-            "model": model, "stream": False,
-            "prompt": "Write a short Python function for binary search and two tests.",
-            "options": {"num_ctx": integer(context, 2048, 131072),
-                        "num_predict": 192, "temperature": 0, "seed": 42},
-        }, timeout=600)
+        with sample_hardware() as peaks:
+            result = self.request("generate", {
+                "model": model, "stream": False,
+                "prompt": "Write a short Python function for binary search and two tests.",
+                "options": {"num_ctx": integer(context, 2048, 131072),
+                            "num_predict": 192, "temperature": 0, "seed": 42},
+            }, timeout=600)
+            elapsed = time.monotonic() - start
         duration = result.get("eval_duration")
         count = result.get("eval_count")
         if not result.get("done") or not count:
             raise ValueError("No generation measured")
-        return {"model": model, "context": context, "seconds": round(time.monotonic()-start, 3),
+        return {"model": model, "context": context, "seconds": round(elapsed, 3),
                 "input_tokens": result.get("prompt_eval_count"), "output_tokens": count,
                 "load_ms": result["load_duration"] / 1e6 if "load_duration" in result else None,
                 "tokens_per_second": round(count * 1e9 / duration, 2) if duration else None,
-                **self.residency(model), **hardware()}
+                **self.residency(model), **peaks}
 
 
 def hardware():
@@ -148,6 +152,31 @@ def hardware():
     return info
 
 
+@contextmanager
+def sample_hardware():
+    """Sample device-wide counters while a model is running, including load time."""
+    stop = threading.Event()
+    peaks = {"samples": 0}
+
+    def sample():
+        while not stop.is_set():
+            snapshot = hardware()
+            for field in ("gpu_percent", "vram_used_mib", "ram_used_mib"):
+                if snapshot.get(field) is not None:
+                    key = "peak_" + field
+                    peaks[key] = max(peaks.get(key, 0), snapshot[field])
+            peaks["samples"] += 1
+            stop.wait(2)
+
+    thread = threading.Thread(target=sample, daemon=True)
+    thread.start()
+    try:
+        yield peaks
+    finally:
+        stop.set()
+        thread.join()
+
+
 def statistics(state, kind=None, metrics=None):
     """Keep anonymous numbers only. Aggregate by kind without conflating benchmarks."""
     database = state / "statistics.sqlite3"
@@ -157,16 +186,20 @@ def statistics(state, kind=None, metrics=None):
     try:
         db.execute("CREATE TABLE IF NOT EXISTS events (at INTEGER, kind TEXT, data TEXT)")
         if kind:
-            db.execute("INSERT INTO events VALUES (unixepoch(), ?, ?)", (kind, json.dumps(metrics)))
+            db.execute("INSERT INTO events VALUES (?, ?, ?)", (int(time.time()), kind, json.dumps(metrics)))
             db.commit()
             return
-        return {key: {"count": count, "seconds": seconds, "input_tokens": inputs,
-                      "output_tokens": outputs, "last": json.loads(last)}
-                for key, count, seconds, inputs, outputs, last in db.execute("""
-                    SELECT kind, count(*), round(sum(data->>'seconds'),3),
-                           sum(data->>'input_tokens'), sum(data->>'output_tokens'),
-                           (SELECT data FROM events WHERE kind=e.kind ORDER BY rowid DESC LIMIT 1)
-                    FROM events e GROUP BY kind
-                """)}
+        rows = db.execute("""
+            SELECT kind, count(*), round(sum(json_extract(data, '$.seconds')),3),
+                   sum(json_extract(data, '$.input_tokens')), sum(json_extract(data, '$.output_tokens')),
+                   (SELECT data FROM events WHERE kind=e.kind ORDER BY rowid DESC LIMIT 1)
+            FROM events e GROUP BY kind
+        """)
+        groups = {key: {"count": count, "seconds": seconds, "input_tokens": inputs,
+                        "output_tokens": outputs, "last": json.loads(last)}
+                  for key, count, seconds, inputs, outputs, last in rows}
+        groups["delegations"] = sum(groups.get(key, {}).get("count", 0)
+                                    for key in ("success", "failed", "cancelled", "timeout"))
+        return groups
     finally:
         db.close()

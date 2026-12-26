@@ -182,6 +182,15 @@ class Safety(Base):
         self.assertTrue(result["gpu_offload"])
         self.assertEqual(server.calls[-1][1]["options"]["num_ctx"], 16384)
 
+    def test_changed_install_invalidates_old_server(self):
+        path = self.state / "settings.json"
+        path.write_text(json.dumps(self.settings), encoding="utf-8")
+        worker = Worker(self.state, self.settings)
+        path.write_bytes(b"{}")
+        response = worker.execute({"task": "test"}, threading.Event())
+        self.assertIn("Restart", response["summary"])
+        self.assertEqual(statistics(self.state)["delegations"], 1)
+
     def test_writer_exclusion(self):
         with runtime.worker_slot(self.state, 2, False):
             with runtime.worker_slot(self.state, 2, False):
@@ -287,6 +296,8 @@ class DesktopCLI(Base):
                 self.assertEqual(result["status"], "success", result)
                 self.assertTrue(server.started_tool)
                 self.assertEqual(path.exists(), allowed)
+                if not allowed:
+                    self.assertGreater(result["metrics"].get("failed_commands", 0), 0)
 
     def test_loopback_responses(self):
         server = self.mock_server()

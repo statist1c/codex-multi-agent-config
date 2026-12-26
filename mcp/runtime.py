@@ -108,11 +108,22 @@ def _windows_job(proc):
             ("io", ctypes.c_ulonglong * 6), ("memory", ctypes.c_size_t * 4),
         ]
 
+    class Accounting(ctypes.Structure):
+        _fields_ = [
+            ("times", ctypes.c_longlong * 4),
+            ("faults", w.DWORD), ("total", w.DWORD),
+            ("active", w.DWORD), ("terminated", w.DWORD),
+        ]
+
     api = ctypes.WinDLL("kernel32", use_last_error=True)
     api.CreateJobObjectW.argtypes = [w.LPVOID, w.LPCWSTR]
     api.CreateJobObjectW.restype = w.HANDLE
     api.SetInformationJobObject.argtypes = [w.HANDLE, ctypes.c_int, w.LPVOID, w.DWORD]
     api.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+    api.TerminateJobObject.argtypes = [w.HANDLE, w.UINT]
+    api.QueryInformationJobObject.argtypes = [
+        w.HANDLE, ctypes.c_int, w.LPVOID, w.DWORD, w.LPDWORD,
+    ]
     api.CloseHandle.argtypes = [w.HANDLE]
     job = api.CreateJobObjectW(None, None)
     if not job:
@@ -124,7 +135,25 @@ def _windows_job(proc):
         error = ctypes.WinError(ctypes.get_last_error())
         api.CloseHandle(job)
         raise error
-    return lambda: api.CloseHandle(job)
+
+    def stop():
+        # Closing the job alone kills children asynchronously. The gate can exit
+        # while Codex still holds its SQLite files open, racing scratch cleanup.
+        try:
+            api.TerminateJobObject(job, 1)
+            counters = Accounting()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                if not api.QueryInformationJobObject(
+                        job, 1, ctypes.byref(counters), ctypes.sizeof(counters), None):
+                    break
+                if not counters.active:
+                    break
+                time.sleep(0.02)
+        finally:
+            api.CloseHandle(job)  # kill-on-close also covers failed termination
+
+    return stop
 
 
 # The Windows child cannot spawn descendants before job assignment. The prompt

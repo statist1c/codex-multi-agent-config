@@ -199,7 +199,7 @@ def statistics(state, kind=None, metrics=None):
                         "output_tokens": outputs, "last": json.loads(last)}
                   for key, count, seconds, inputs, outputs, last in rows}
         groups["delegations"] = sum(groups.get(key, {}).get("count", 0)
-                                    for key in ("success", "failed", "cancelled", "timeout"))
+                                    for key in ("success", "needs_review", "failed", "cancelled", "timeout"))
         return groups
     finally:
         db.close()

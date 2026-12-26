@@ -15,7 +15,7 @@ import manage  # Adds the repository's MCP modules to sys.path.
 import runtime
 from local import DEFAULT_MODEL, Ollama, statistics
 from ollama_bridge import MODERN, VERSION_KEY, Server
-from worker import Worker, command, environment, sandbox_home, workspace
+from worker import Worker, command, environment, sandbox_home, scratch_directory, workspace
 
 
 class Fixture(http.server.BaseHTTPRequestHandler):
@@ -143,6 +143,34 @@ class Safety(Base):
             self.assertIn("Nested", result["summary"])
         self.assertEqual(statistics(self.state)["failed"]["count"], 4)
 
+    def test_windows_cleanup_retries_transient_sharing_violation(self):
+        locked = PermissionError("test lock")
+        locked.winerror = 32
+        with patch("worker.tempfile.TemporaryDirectory") as factory, patch("worker.time.sleep"):
+            directory = factory.return_value
+            directory.name = str(self.root / "scratch")
+            directory.cleanup.side_effect = [locked, locked, None]
+            with self.assertRaises(TimeoutError), scratch_directory():
+                raise TimeoutError("deadline")
+            self.assertEqual(directory.cleanup.call_count, 3)
+            directory.cleanup.side_effect = PermissionError("permanent failure")
+            with self.assertRaises(PermissionError), scratch_directory():
+                pass
+            self.assertEqual(directory.cleanup.call_count, 4)
+
+    def test_command_error_keeps_report_and_marks_for_review(self):
+        worker = Worker(self.state, self.settings)
+
+        def recovered(args, stop, start, metrics):
+            metrics["failed_commands"] = 1
+            return "Recovered after a failed attempt"
+
+        with patch.object(worker, "_run", recovered):
+            result = Server(worker).call("delegate_ollama_agent", {"task": "test"}, threading.Event())
+        self.assertFalse(result["isError"])
+        self.assertEqual(result["structuredContent"]["status"], "needs_review")
+        self.assertEqual(statistics(self.state)["delegations"], 1)
+
     def test_sandbox_state_is_separate_from_disposable_task_data(self):
         home = sandbox_home(self.state)
         self.assertEqual(home, sandbox_home(self.state))
@@ -173,6 +201,9 @@ class Safety(Base):
         self.assertIn('model_provider="ollama"', cmd)
         self.assertIn("mcp_servers={}", cmd)
         self.assertIn("model_context_window=16384", cmd)
+        self.assertIn('model_reasoning_effort="low"', cmd)
+        other = command("codex", "other:4b", 8192, "read-only", "out", "elevated")
+        self.assertFalse(any(arg.startswith("model_reasoning_effort=") for arg in other))
         self.assertIn("workspace-write", cmd)
         self.assertNotIn("danger-full-access", cmd)
         with patch.dict(os.environ, OPENAI_API_KEY="secret", HTTPS_PROXY="secret",
@@ -340,7 +371,7 @@ class DesktopCLI(Base):
                 server.tool_command = f"Set-Content -LiteralPath '{escaped}' -Value test -ErrorAction Stop"
                 result = worker.execute({"task": "sandbox fixture", "sandbox": sandbox, "cwd": str(cwd),
                                          "timeout_sec": 25}, threading.Event())
-                self.assertEqual(result["status"], "success", result)
+                self.assertEqual(result["status"], "success" if allowed else "needs_review", result)
                 self.assertTrue(server.started_tool)
                 self.assertEqual(path.exists(), allowed)
                 if not allowed:

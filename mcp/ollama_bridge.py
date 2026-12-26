@@ -89,7 +89,9 @@ class Server:
     def call(self, name, args, stop):
         if name == DELEGATE:
             data = self.worker.execute(args, stop)
-            return tool_result(data, data["status"] != "success")
+            # A worker can recover after a shell error. Preserve the final report and
+            # flag it for review without suggesting an automatic retry of edits.
+            return tool_result(data, data["status"] not in ("success", "needs_review"))
         if name == "list_ollama_models":
             return tool_result({"models": self.worker.api.models()})
         if name == "ollama_health":

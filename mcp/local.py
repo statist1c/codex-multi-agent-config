@@ -1,0 +1,172 @@
+"""Strictly loopback Ollama client and local, prompt-free measurements."""
+
+import ctypes
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import time
+from urllib.parse import urlsplit
+
+from runtime import executable, HIDDEN, WINDOWS
+
+DEFAULT_MODEL = "gpt-oss:20b"
+DEFAULT_HOST = "http://127.0.0.1:11434"
+DEFAULT_CONTEXT = 16384
+
+
+def integer(value, low, high):
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError(f"Expected an integer between {low} and {high}")
+    return value
+
+
+def model_id(value):
+    if (not isinstance(value, str)
+            or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./-]*:[a-zA-Z0-9_][a-zA-Z0-9_.-]*", value)
+            or "cloud" in value.lower() or ".." in value):
+        raise ValueError("Specify a local model with an explicit tag, e.g. gpt-oss:20b")
+    return value
+
+
+class Ollama:
+    def __init__(self, host=DEFAULT_HOST):
+        if not re.fullmatch(r"(?:http://)?(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?/?", host):
+            raise ValueError("Only HTTP loopback Ollama endpoints are allowed")
+        parts = urlsplit(host if host.startswith("http:") else "http://" + host)
+        self.port = integer(parts.port if parts.port is not None else 11434, 1, 65535)
+        self.url = f"http://127.0.0.1:{self.port}"
+
+    def request(self, route, payload=None, timeout=5):
+        # No proxy settings, redirects, cookies or auth from the user's session.
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        try:
+            body = json.dumps(payload).encode() if payload is not None else None
+            connection.request("POST" if body else "GET", "/api/" + route, body,
+                               {"Content-Type": "application/json"})
+            reply = connection.getresponse()
+            if reply.status != 200:
+                raise ValueError(f"Ollama {route} returned HTTP {reply.status}")
+            data = json.loads(reply.read(8 * 1024 * 1024))
+            if not isinstance(data, dict) or data.get("error"):
+                raise ValueError("Invalid Ollama response")
+            return data
+        except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
+            raise ValueError(f"Ollama {route} failed at {self.url}") from exc
+        finally:
+            connection.close()
+
+    def models(self):
+        names = []
+        for item in self.request("tags")["models"]:
+            if item.get("remote_host") or item.get("remote_model"):
+                continue
+            try:
+                names.append(model_id(item["name"]))
+            except ValueError:
+                continue
+        return sorted(names)
+
+    def verify(self, model):
+        if model_id(model) not in self.models():
+            raise ValueError("Local model absent. Pull it explicitly in Ollama first.")
+        info = self.request("show", {"model": model})
+        if (info.get("remote_host") or info.get("remote_model")
+                or re.search(r"(?im)^\s*FROM\s+\S*(?:cloud|https?://)", info.get("modelfile", ""))
+                or not info.get("model_info")):
+            raise ValueError("Cannot verify a locally backed Ollama model")
+        if "tools" not in info.get("capabilities", []):
+            raise ValueError("Model does not advertise tool support")
+        return model
+
+    def residency(self, model):
+        for item in self.request("ps")["models"]:
+            if model in (item.get("name"), item.get("model")):
+                vram = item.get("size_vram")
+                return {"resident": True, "size_bytes": item.get("size"),
+                        "vram_bytes": vram, "loaded_context": item.get("context_length"),
+                        "gpu_offload": vram > 0 if vram is not None else None}
+        return {"resident": False, "gpu_offload": None}
+
+    def benchmark(self, model, context):
+        self.verify(model)
+        start = time.monotonic()
+        result = self.request("generate", {
+            "model": model, "stream": False,
+            "prompt": "Write a short Python function for binary search and two tests.",
+            "options": {"num_ctx": integer(context, 2048, 131072),
+                        "num_predict": 192, "temperature": 0, "seed": 42},
+        }, timeout=600)
+        duration = result.get("eval_duration")
+        count = result.get("eval_count")
+        if not result.get("done") or not count:
+            raise ValueError("No generation measured")
+        return {"model": model, "context": context, "seconds": round(time.monotonic()-start, 3),
+                "input_tokens": result.get("prompt_eval_count"), "output_tokens": count,
+                "load_ms": result["load_duration"] / 1e6 if "load_duration" in result else None,
+                "tokens_per_second": round(count * 1e9 / duration, 2) if duration else None,
+                **self.residency(model), **hardware()}
+
+
+def hardware():
+    info = {}
+    if WINDOWS:
+        values = (ctypes.c_ulonglong * 8)()
+        values[0] = 64  # MEMORYSTATUSEX starts with two DWORD fields
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(values)):
+            info.update(ram_mib=values[1] >> 20, ram_used_mib=(values[1]-values[2]) >> 20)
+    elif Path("/proc/meminfo").is_file():
+        memory = {line.split(":")[0]: int(line.split()[1]) // 1024
+                  for line in Path("/proc/meminfo").read_text().splitlines()}
+        info.update(ram_mib=memory["MemTotal"],
+                    ram_used_mib=memory["MemTotal"]-memory["MemAvailable"])
+    binary = executable("nvidia-smi")
+    if binary:
+        try:
+            lines = subprocess.check_output(
+                [binary, "--query-gpu=name,memory.total,memory.used,utilization.gpu",
+                 "--format=csv,noheader,nounits"], timeout=4, encoding="utf-8",
+                stderr=subprocess.DEVNULL, creationflags=HIDDEN,
+            ).splitlines()
+            cards = []
+            for line in lines:
+                name, total, used, utilization = line.split(", ")
+                cards.append({"gpu": name, "vram_mib": int(total), "vram_used_mib": int(used),
+                              "gpu_percent": int(utilization) if utilization.isdigit() else None})
+            info.update(max(cards, key=lambda card: card["vram_mib"]))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    vram = info.get("vram_mib", 0)
+    info["recommendation"] = (
+        "Try gpt-oss:20b at 16K, one worker. Check offload and available memory."
+        if vram >= 15000 else
+        "Try a smaller tool model such as qwen3:4b at 8K. Verify GPU offload."
+        if vram else "No NVIDIA memory reading. Check drivers and Ollama /api/ps.")
+    return info
+
+
+def statistics(state, kind=None, metrics=None):
+    """Keep anonymous numbers only. Aggregate by kind without conflating benchmarks."""
+    database = state / "statistics.sqlite3"
+    if kind is None and not database.exists():
+        return {}
+    db = sqlite3.connect(database, timeout=3)
+    try:
+        db.execute("CREATE TABLE IF NOT EXISTS events (at INTEGER, kind TEXT, data TEXT)")
+        if kind:
+            db.execute("INSERT INTO events VALUES (unixepoch(), ?, ?)", (kind, json.dumps(metrics)))
+            db.commit()
+            return
+        return {key: {"count": count, "seconds": seconds, "input_tokens": inputs,
+                      "output_tokens": outputs, "last": json.loads(last)}
+                for key, count, seconds, inputs, outputs, last in db.execute("""
+                    SELECT kind, count(*), round(sum(data->>'seconds'),3),
+                           sum(data->>'input_tokens'), sum(data->>'output_tokens'),
+                           (SELECT data FROM events WHERE kind=e.kind ORDER BY rowid DESC LIMIT 1)
+                    FROM events e GROUP BY kind
+                """)}
+    finally:
+        db.close()

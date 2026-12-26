@@ -6,9 +6,11 @@ results and makes decisions. If GPT-6.3 Astra (`gpt-6.3-astra`) is already
 selected, it stays selected. The installer leaves ChatGPT login, model,
 provider and existing MCP settings alone. No OpenAI API key or WSL is required.
 
-**Validation status.** Tested with simulated inference and a real Windows
-Desktop CLI. A real Ollama model, GPU performance and allowance changes have
-yet to be measured. See [test coverage](#testing) and [the source audit](docs/audit.md).
+**Validation status.** Tested on Windows 11 with GPT-OSS-20B, a laptop
+RTX 5080, Ollama 0.40.25 and the Desktop app-server. The 16K short probe
+averaged 111 generated tokens/s warm. Results still need review, and no
+subscription savings were measured. See [hardware results](docs/windows-validation.md),
+[test coverage](#testing) and [the source audit](docs/audit.md).
 
 ## Windows quick start
 
@@ -95,7 +97,7 @@ Codex after changes.
   Configure [Windows sandbox support](https://learn.chatgpt.com/docs/windows/windows-sandbox)
   first. If elevated setup is unavailable and policy permits, try
   `-WindowsSandbox unelevated`. This legacy mode has weaker network isolation.
-  It is the mode covered by the native shell simulation.
+  The Windows tests exercised both modes.
 
 ## Delegation modes
 
@@ -117,6 +119,9 @@ test generation and permitted builds or tests. The primary agent owns
 architecture, advanced reverse engineering, security decisions, critical
 debugging and final verification. A successful process can still give a wrong
 answer. Review changes and test results, including any `failed_commands`.
+`needs_review` means the worker returned a report after one or more failed
+commands. Check for partial edits before retrying. `success` only measures
+execution and cannot guarantee factual accuracy.
 
 ## Hardware and benchmarking
 
@@ -172,7 +177,7 @@ No conversion to five-hour or weekly savings is assumed.
   rejects remote endpoints, redirects, cloud tags, remote aliases reported by
   Ollama and models lacking local metadata or tools. It has no paid fallback.
   The worker uses the built-in `ollama` provider, a pinned local Responses
-  URL, disposable Codex home, filtered environment and private UTF-8 stdin.
+  URL, isolated Codex home, filtered environment and private UTF-8 stdin.
   It disables MCP, sub-agents, web search and approval escalation.
 - Requests cannot select unrestricted access. The bridge resolves directories,
   including links and junctions. Codex enforces shell permissions. Read-only
@@ -199,7 +204,11 @@ No conversion to five-hour or weekly savings is assumed.
 Rollback verifies file contents and works newest first. `-Backup` optionally
 requires the latest timestamp by name. Repeat to unwind earlier installs.
 Uninstall preserves later edits outside managed blocks. Backups, statistics,
-lock files and empty directories remain for recovery. Package installations,
+lock files and empty directories remain for recovery. On elevated Windows
+the dedicated `ollama-bridge/sandbox-home` retains service-managed setup
+files across tasks. Task databases and reports use temporary storage.
+Do not log in with the worker home or modify its Windows permissions.
+Package installations,
 model downloads and worker edits are independent of configuration rollback.
 
 ## Linux and direct Python
@@ -237,10 +246,12 @@ python -m unittest discover -s tests -v
 ```
 
 CI runs Python 3.11 and 3.14 on Windows and Ubuntu with loopback fixtures.
-The optional integration uses the actual CLI with simulated Responses events
-and disposable file writes to test sandbox boundaries. It does not use a
-model, subscription or real GPU inference. Before deployment, run diagnostics,
-benchmark and verify a local read and a disposable edit on your hardware.
+The optional integration uses the actual CLI with simulated Responses events,
+calls an installed tool through Codex app-server and tests sandbox boundaries
+with disposable file writes. Those tests use no model or subscription. The
+[separate hardware exercise](docs/windows-validation.md) used real inference.
+Before deployment, run diagnostics, benchmark and verify a local read and a
+disposable edit on your hardware.
 
 ## Credits
 

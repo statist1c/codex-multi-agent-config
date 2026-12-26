@@ -4,7 +4,6 @@ import contextlib
 import ctypes
 import os
 from pathlib import Path
-import shutil
 import signal
 import subprocess
 import sys
@@ -62,7 +61,7 @@ def codex_binary(override=None):
 
 
 @contextlib.contextmanager
-def lease(path, shared=False):
+def lease(path):
     """Kernel locks survive neither crashes nor reboots. No stale PID cleanup."""
     with path.open("a+b") as handle:
         if WINDOWS:
@@ -74,8 +73,7 @@ def lease(path, shared=False):
                 raise BlockingIOError("busy") from exc
         else:
             import fcntl
-            mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
-            fcntl.flock(handle, mode | fcntl.LOCK_NB)
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
 
 
@@ -159,7 +157,11 @@ def run_tree(command, cwd, env, prompt, output, deadline, cancel):
             if remaining <= 0:
                 raise TimeoutError("Worker timeout")
             try:
-                proc.communicate(data, timeout=min(remaining, 0.2))
+                # Python 3.11 on Windows closes stdin on the first communicate().
+                if WINDOWS and data is None:
+                    proc.wait(timeout=min(remaining, 0.2))
+                else:
+                    proc.communicate(data, timeout=min(remaining, 0.2))
                 return proc.returncode
             except subprocess.TimeoutExpired:
                 data = None

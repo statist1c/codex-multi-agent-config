@@ -68,7 +68,8 @@ Workers run as separate CLI processes and do not appear as Desktop subthreads.
 Run the installer again to change a setting. Unspecified settings persist.
 The first installation scopes tasks to the specified workspace or, if omitted,
 the current directory. Each installation serves one root. Explicitly pass
-`cwd` within that root for every delegation. Restart Codex after changes.
+`cwd` within that root for every delegation. Writes require an absolute `cwd`. Restart
+Codex after changes.
 
 ```powershell
 .\install.ps1 -Mode smart -Model gpt-oss:20b -Context 16384 -Workers 1 -TimeoutSec 900

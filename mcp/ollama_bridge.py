@@ -57,6 +57,7 @@ class Server:
         self.tools = {spec["name"]: spec for spec in catalog(worker)}
         self.lock = threading.RLock()
         self.pending = {}
+        self.silent = set()
         self.legacy = None
 
     def send(self, key, result=None, error=None, modern=False):
@@ -73,12 +74,15 @@ class Server:
     def error(self, key, code, message, **extra):
         self.send(key, error={"code": code, "message": message, **extra})
 
-    def cancel(self, key):
+    def cancel(self, key, silent=False):
         with self.lock:
             entry = self.pending.get(key)
-            if entry:
-                entry[0].set()
-            return bool(entry)
+            if not entry or (not silent and entry[2] != DELEGATE):
+                return False
+            if silent:
+                self.silent.add(key)
+            entry[0].set()
+            return True
 
     def call(self, name, args, stop):
         if name == DELEGATE:
@@ -107,7 +111,9 @@ class Server:
             result = tool_result({"error": "Local service failure. Run diagnostics."}, True)
         with self.lock:
             del self.pending[key]
-            if not stop.is_set():
+            if key in self.silent:
+                self.silent.discard(key)
+            else:
                 self.send(key, result, modern=modern)
 
     def handle(self, msg):
@@ -118,7 +124,7 @@ class Server:
             if method == "notifications/cancelled" and isinstance(params, dict):
                 target = params.get("requestId")
                 if type(target) in (str, int):
-                    self.cancel(target)
+                    self.cancel(target, silent=True)
             return
         if type(key) not in (int, str) or not isinstance(method, str):
             return self.error(None, -32600, "Invalid request")
@@ -173,6 +179,7 @@ class Server:
                     self.error(None, -32700, "Parse error")
         finally:
             with self.lock:
+                self.silent.update(self.pending)
                 for stop, _, _ in self.pending.values():
                     stop.set()
 

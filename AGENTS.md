@@ -3,7 +3,9 @@
 Delegate all suitable routine work through ollama_bridge.delegate_ollama_agent.
 If unavailable, tell the user and handle permitted work in the primary session.
 
-Use a self-contained task with explicit paths, scope and expected evidence.
+Always pass the project's absolute cwd and a self-contained task with explicit
+paths, scope and expected evidence. If the project is outside the configured
+workspace, do not delegate it to this bridge.
 Choose read-only for repository exploration, source searches, large file
 summaries, log or telemetry analysis, documentation drafts and translation.
 Use workspace-write only when authorized and enabled for routine coding,

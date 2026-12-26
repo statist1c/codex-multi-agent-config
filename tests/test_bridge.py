@@ -143,6 +143,13 @@ class Safety(Base):
             self.assertIn("Nested", result["summary"])
         self.assertEqual(statistics(self.state)["failed"]["count"], 4)
 
+    def test_write_needs_explicit_absolute_target(self):
+        worker = Worker(self.state, dict(self.settings, allow_write=True))
+        for cwd in ("", "."):
+            result = worker.execute({"task": "x", "sandbox": "workspace-write", "cwd": cwd},
+                                    threading.Event())
+            self.assertIn("absolute cwd", result["summary"])
+
     def test_provider_and_environment(self):
         cmd = command("codex", DEFAULT_MODEL, 16384, "workspace-write", "out", "elevated")
         self.assertIn('model_provider="ollama"', cmd)
@@ -244,6 +251,28 @@ class Protocol(Base):
         server.call("record_cloud_escalation", {}, None)
         self.assertEqual(statistics(self.state)["cloud_escalation"]["count"], 1)
 
+    def test_tool_cancel_completes_original_request(self):
+        worker = Worker(self.state, self.settings)
+        bridge = Server(worker)
+        reply = threading.Event()
+        frames = []
+
+        def capture(key, result, **kwargs):
+            frames.append((key, result["structuredContent"]["status"]))
+            reply.set()
+
+        def run(args, stop):
+            return {"status": "cancelled" if stop.wait(3) else "timeout"}
+
+        with patch.object(worker, "execute", run), patch.object(bridge, "send", capture):
+            bridge.handle({"jsonrpc": "2.0", "method": "tools/call", "id": 6,
+                           "params": {"_meta": {VERSION_KEY: MODERN},
+                                      "name": "delegate_ollama_agent", "arguments": {"task": "x"}}})
+            result = bridge.call("cancel_worker", {"request_id": 6}, None)
+            self.assertTrue(result["structuredContent"]["cancel_requested"])
+            self.assertTrue(reply.wait(1))
+            self.assertEqual(frames, [(6, "cancelled")])
+
     def test_stdio_cancellation(self):
         worker = Worker(self.state, self.settings)
         bridge = Server(worker)
@@ -291,7 +320,7 @@ class DesktopCLI(Base):
                 server.started_tool = False
                 escaped = str(path).replace("'", "''")
                 server.tool_command = f"Set-Content -LiteralPath '{escaped}' -Value test -ErrorAction Stop"
-                result = worker.execute({"task": "sandbox fixture", "sandbox": sandbox,
+                result = worker.execute({"task": "sandbox fixture", "sandbox": sandbox, "cwd": str(cwd),
                                          "timeout_sec": 25}, threading.Event())
                 self.assertEqual(result["status"], "success", result)
                 self.assertTrue(server.started_tool)

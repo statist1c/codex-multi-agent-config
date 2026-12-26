@@ -126,6 +126,8 @@ class Worker:
         sandbox = args.get("sandbox", "read-only")
         if sandbox != "read-only" and not (self.write and sandbox == "workspace-write"):
             raise ValueError("Sandbox unavailable. Writes require installer opt-in.")
+        if sandbox == "workspace-write" and not Path(args.get("cwd") or ".").is_absolute():
+            raise ValueError("An explicit absolute cwd is required for edits")
         model = model_id(args.get("model", self.model))
         deadline = start + integer(args.get("timeout_sec", self.timeout), 1, self.timeout)
         cwd = workspace(self.root, args.get("cwd"))
@@ -141,6 +143,8 @@ class Worker:
                 if not current.exists() or json.loads(current.read_bytes()) != self.settings:
                     raise ValueError("Bridge settings changed. Restart the MCP server.")
             self.api.verify(model)
+            if time.monotonic() >= deadline:
+                raise TimeoutError()
             if cancel.is_set():
                 raise InterruptedError()
             with tempfile.TemporaryDirectory(prefix="local-worker-") as directory:

@@ -22,6 +22,23 @@ def workspace(root, cwd=None):
     return path
 
 
+def sandbox_home(state):
+    """Keep Windows service-owned setup files separate from task data."""
+    home = state / "sandbox-home"
+    marker = home / ".ollama-bridge"
+    # Concurrent launches must never adopt an unrelated or redirected Codex home.
+    try:
+        home.mkdir(mode=0o700)
+    except FileExistsError:
+        if home.is_symlink() or home.resolve() != home or not marker.is_file():
+            raise ValueError("Invalid sandbox home. Check diagnostics and retry.")
+    else:
+        marker.touch(exist_ok=False)
+    if any((home / name).exists() for name in ("config.toml", "auth.json", "AGENTS.md")):
+        raise ValueError("Worker sandbox home contains unexpected user files")
+    return home
+
+
 def environment(home, endpoint):
     keys = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC",
             "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
@@ -40,6 +57,8 @@ def command(binary, model, context, sandbox, last, windows_sandbox):
         "model_provider": "ollama", "model_context_window": context,
         "approval_policy": "never", "web_search": "disabled", "features.multi_agent": False,
         "features.multi_agent_v2": False, "analytics.enabled": False,
+        "features.plugins": False, "features.hooks": False, "features.memories": False,
+        "sqlite_home": str(Path(last).parent),
         "sandbox_workspace_write.network_access": False,
         "sandbox_workspace_write.exclude_tmpdir_env_var": True,
         "sandbox_workspace_write.exclude_slash_tmp": True,
@@ -148,11 +167,13 @@ class Worker:
             if cancel.is_set():
                 raise InterruptedError()
             with tempfile.TemporaryDirectory(prefix="local-worker-") as directory:
-                home = Path(directory)
-                last = home / "report.txt"
+                scratch = Path(directory)
+                home = (sandbox_home(self.state)
+                        if WINDOWS and self.windows_sandbox == "elevated" else scratch)
+                last = scratch / "report.txt"
                 cmd = command(binary, model, self.context, sandbox, last, self.windows_sandbox)
                 cmd[2:2] = ["--cd", str(cwd)]
-                with tempfile.TemporaryFile(dir=home) as events:
+                with tempfile.TemporaryFile(dir=scratch) as events:
                     with sample_hardware() as peaks:
                         code = run_tree(cmd, cwd, environment(home, self.api.url), prompt,
                                         events, deadline, cancel)

@@ -15,7 +15,7 @@ import manage  # Adds the repository's MCP modules to sys.path.
 import runtime
 from local import DEFAULT_MODEL, Ollama, statistics
 from ollama_bridge import MODERN, VERSION_KEY, Server
-from worker import Worker, command, environment, workspace
+from worker import Worker, command, environment, sandbox_home, workspace
 
 
 class Fixture(http.server.BaseHTTPRequestHandler):
@@ -142,6 +142,24 @@ class Safety(Base):
             result = worker.execute({"task": "x"}, threading.Event())
             self.assertIn("Nested", result["summary"])
         self.assertEqual(statistics(self.state)["failed"]["count"], 4)
+
+    def test_sandbox_state_is_separate_from_disposable_task_data(self):
+        home = sandbox_home(self.state)
+        self.assertEqual(home, sandbox_home(self.state))
+        self.assertEqual(home.parent, self.state)
+        cmd = command("codex", DEFAULT_MODEL, 16384, "read-only", self.cwd / "last", "elevated")
+        self.assertIn("sqlite_home=" + json.dumps(str(self.cwd)), cmd)
+        self.assertIn("features.plugins=false", cmd)
+        self.assertIn("features.hooks=false", cmd)
+        for name in ("config.toml", "auth.json", "AGENTS.md"):
+            unexpected = home / name
+            unexpected.touch()
+            with self.assertRaises(ValueError):
+                sandbox_home(self.state)
+            unexpected.unlink()
+        (home / ".ollama-bridge").unlink()
+        with self.assertRaises(ValueError):
+            sandbox_home(self.state)
 
     def test_write_needs_explicit_absolute_target(self):
         worker = Worker(self.state, dict(self.settings, allow_write=True))

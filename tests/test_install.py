@@ -5,12 +5,14 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import tomllib
 import unittest
 from unittest.mock import patch
 
 import manage
 from test_bridge import Base
+from worker import environment
 
 
 class Lifecycle(Base):
@@ -136,6 +138,56 @@ class Lifecycle(Base):
             self.assertEqual(models["structuredContent"]["models"], ["gpt-oss:20b"])
             process.stdin.close()
             self.assertEqual(process.wait(5), 0)
+
+    @unittest.skipUnless(os.getenv("TEST_CODEX_CLI"), "Requires the native Codex app-server")
+    def test_codex_app_server_can_call_installed_tool(self):
+        """Use Codex as the MCP client. No cloud turn or real model is needed."""
+        self.mock_server()
+        # Isolate this probe from the fixture's placeholder credentials and other server.
+        isolated = self.root / "app-server-home"
+        with patch.object(self, "home", isolated):
+            self.invoke("install", "--host", self.settings["host"])
+        child_env = environment(isolated, self.settings["host"])
+        child_env.pop("OLLAMA_BRIDGE_WORKER")
+        cli = manage.codex_binary(os.environ["TEST_CODEX_CLI"])
+        with subprocess.Popen([cli, "app-server", "--stdio"], cwd=self.cwd, env=child_env,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True, encoding="utf-8") as proc:
+            timer = threading.Timer(45, proc.kill)
+            timer.start()
+
+            def send(message):
+                proc.stdin.write(json.dumps(message) + "\n")
+                proc.stdin.flush()
+
+            def request(key, method, **params):
+                send({"id": key, "method": method, "params": params})
+                for line in proc.stdout:
+                    frame = json.loads(line)
+                    if "method" in frame and "id" in frame:
+                        self.fail("Unexpected app-server approval request")
+                    if frame.get("id") == key:
+                        self.assertNotIn("error", frame, frame.get("error"))
+                        return frame["result"]
+                self.fail(f"Codex app-server stopped during {method}")
+
+            try:
+                request(1, "initialize", clientInfo={"name": "bridge_test", "version": "1.0"},
+                        capabilities={"experimentalApi": True})
+                send({"method": "initialized", "params": {}})
+                result = request(2, "thread/start", cwd=str(self.cwd), ephemeral=True,
+                                 sandbox="read-only", approvalPolicy="never")
+                thread_id = result["thread"]["id"]
+                response = request(3, "mcpServer/tool/call", threadId=thread_id,
+                                   server="ollama_bridge", tool="list_ollama_models", arguments={})
+                self.assertEqual(response["structuredContent"]["models"], ["gpt-oss:20b"])
+            finally:
+                proc.stdin.close()
+                try:
+                    proc.wait(5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                timer.cancel()
 
     @unittest.skipUnless(os.name == "nt", "Windows junctions")
     def test_junction_escape(self):

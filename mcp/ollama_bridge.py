@@ -19,6 +19,8 @@ MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
 DELEGATE = "delegate_ollama_agent"
+# Discovery and the tool list depend on this installation's current permissions.
+CACHE_HINTS = {"ttlMs": 0, "cacheScope": "private"}
 
 
 def tool(name, description, properties=None, required=()):
@@ -141,7 +143,7 @@ class Server:
             return self.send(key, {"protocolVersion": self.legacy, "serverInfo": INFO,
                                    "capabilities": {"tools": {}}})
         if method == "server/discover":
-            return self.send(key, {"supportedVersions": [MODERN, *LEGACY],
+            return self.send(key, {**CACHE_HINTS, "supportedVersions": [MODERN, *LEGACY],
                                    "_meta": {"io.modelcontextprotocol/serverInfo": INFO},
                                    "capabilities": {"tools": {}}}, modern=True)
         if method == "ping":
@@ -149,7 +151,10 @@ class Server:
         if not modern and not self.legacy:
             return self.error(key, -32600, "Initialize or supply protocol version")
         if method == "tools/list":
-            return self.send(key, {"tools": list(self.tools.values())}, modern=modern)
+            listing = {"tools": list(self.tools.values())}
+            if modern:
+                listing.update(CACHE_HINTS)
+            return self.send(key, listing, modern=modern)
         if method != "tools/call":
             return self.error(key, -32601, "Method not found")
         name, args = params.get("name"), params.get("arguments", {})

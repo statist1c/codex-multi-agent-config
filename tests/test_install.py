@@ -120,10 +120,18 @@ class Lifecycle(Base):
                 self.assertEqual(frame["id"], key)
                 return frame["result"]
 
+            metadata = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}
+            for key, method in enumerate(("server/discover", "tools/list"), start=10):
+                frame = request(key, method, metadata)
+                self.assertEqual(frame["resultType"], "complete")
+                self.assertEqual(frame["cacheScope"], "private")
+                self.assertEqual(frame["ttlMs"], 0)
             result = request(1, "initialize", {"protocolVersion": "2025-11-25"})
             self.assertEqual(result["protocolVersion"], "2025-11-25")
             process.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
-            self.assertEqual(len(request(2, "tools/list", {})["tools"]), 6)
+            listing = request(2, "tools/list", {})
+            self.assertEqual(len(listing["tools"]), 6)
+            self.assertNotIn("cacheScope", listing)
             models = request(3, "tools/call", {"name": "list_ollama_models"})
             self.assertEqual(models["structuredContent"]["models"], ["gpt-oss:20b"])
             process.stdin.close()

@@ -149,18 +149,20 @@ class Ollama:
                         "gpu_offload": vram > 0 if vram is not None else None}
         return {"resident": False, "gpu_offload": None}
 
-    def benchmark(self, model, context, case=None):
+    def benchmark(self, model, context, case=None, effort=None):
         limits = {}
-        self.verify(model, limits=limits)
+        self.verify(model, effort, limits)
+        if effort:
+            prompt, expected = workloads.retrieval(integer(context, 8192, 65536))
         pressure(hardware(), self.residency(model), context, limits.get("model_mib"))
         start = time.monotonic()
         with sample_hardware() as peaks:
             result = self.request("generate", {
                 "model": model, "stream": False,
-                "prompt": workloads.prompt(case) if case else "Write a short Python function for binary search and two tests.",
-                **({"think": "low"} if case and model == DEFAULT_MODEL else {}),
+                "prompt": prompt if effort else workloads.prompt(case) if case else "Write a short Python function for binary search and two tests.",
+                **({"think": effort} if effort else {"think": "low"} if case and model == DEFAULT_MODEL else {}),
                 "options": {"num_ctx": integer(context, 2048, 131072),
-                            "num_predict": 768 if case else 192, "temperature": 0, "seed": 42},
+                            "num_predict": 768 if case or effort else 192, "temperature": 0, "seed": 42},
             }, timeout=600)
             elapsed = time.monotonic() - start
         duration = result.get("eval_duration")
@@ -168,7 +170,16 @@ class Ollama:
         if not result.get("done") or not count:
             raise ValueError("No generation measured")
         outcome = {}
-        if case:
+        if effort:
+            try:
+                match = json.dumps(json.loads(result.get("response", ""))) == json.dumps(expected)
+            except (ValueError, TypeError):
+                match = False
+            outcome.update(category="retrieval", reasoning=effort, correct=match,
+                           prompt_ms=result["prompt_eval_duration"] / 1e6,
+                           cached_input_tokens=result.get("prompt_eval_cached_count"),
+                           output_limited=result.get("done_reason") == "length")
+        elif case:
             outcome.update(category=case, correct=workloads.correct(case, result.get("response")),
                            output_limited=result.get("done_reason") == "length")
         return {**outcome, "model": model, "context": context, "seconds": round(elapsed, 3),

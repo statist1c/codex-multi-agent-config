@@ -272,6 +272,12 @@ def inspect_service(home, options):
             raise ValueError("Install the bridge before benchmarking")
         with worker_slot(state, 8, True):
             for size in options.contexts or [settings.get("context", DEFAULT_CONTEXT)]:
+                if options.retrieval:
+                    for effort in options.retrieval:
+                        result = api.benchmark(model, size, effort=effort)
+                        statistics(state, "retrieval", result)
+                        print(json.dumps(result), flush=True)
+                    continue
                 for case in (workloads.CASES if options.suite else [None]):
                     result = api.benchmark(model, size, case)
                     statistics(state, "suite" if case else "benchmark", result)
@@ -296,7 +302,9 @@ def main():
         parser.add_argument("--" + key)
     for key in ("workers", "context", "timeout", "corrections", "keep-alive"):
         parser.add_argument("--" + key, type=int)
-    parser.add_argument("--suite", action="store_true")
+    probes = parser.add_mutually_exclusive_group()
+    probes.add_argument("--suite", action="store_true")
+    probes.add_argument("--retrieval", nargs="+", choices=("low", "medium", "high"))
     parser.add_argument("--contexts", nargs="+", type=int)
     parser.add_argument("--dry-run", action="store_true")
     options = parser.parse_args()

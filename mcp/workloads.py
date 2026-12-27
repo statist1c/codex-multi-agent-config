@@ -38,3 +38,14 @@ def correct(case, answer):
         return json.dumps(json.loads(answer)) == json.dumps(CASES[case][1])
     except (ValueError, RecursionError, TypeError):
         return False
+
+def retrieval(size):
+    """Three source lookups among similarly formatted synthetic constants."""
+    count = int((size - max(900, size // 15)) / 7)
+    indices = [13, count // 2, count - 16]
+    values = [(i * 93481 + 128107) % 900000 + 100000 for i in range(count)]
+    names = ", ".join(f"x{i:04}" for i in indices)
+    body = "\n".join(f"x{i:04}={value}" for i, value in enumerate(values))
+    return (f"Read the following Python constants. Locate {names}.\n{body}\n"
+            f"Return the values of {names} in order, as a JSON integer array only.",
+            [values[i] for i in indices])

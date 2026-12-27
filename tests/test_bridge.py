@@ -24,7 +24,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.respond({
-            "/api/tags": {"models": [{"name": DEFAULT_MODEL}, {"name": "other:cloud"}]},
+            "/api/tags": {"models": [{"name": DEFAULT_MODEL, "digest": getattr(self.server, "digest", "fixture")}, {"name": "other:cloud"}]},
             "/api/ps": {"models": [{"model": DEFAULT_MODEL, "context_length": 16384,
                                     "size_vram": 1000, "size": 1200}]},
         }[self.path])

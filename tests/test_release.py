@@ -92,3 +92,28 @@ class Publication(Base):
         other.mkdir()
         with self.assertRaises(ValueError):
             self.worker.inspect(dict(args, cwd=str(other)), threading.Event())
+
+class Evidence(Base):
+    def test_digest_version_and_purge(self):
+        import sessions
+        api = self.mock_server()
+        worker = Worker(self.state, dict(self.settings, sessions=True))
+        def hit():
+            return worker.execute({"task": "lookup", "session": "x"}, threading.Event())["metrics"]["cache_hit"]
+        with patch.object(worker, "turn", return_value=("report", {})), patch("worker.hardware", return_value={}), \
+                patch("sessions.cli_version", return_value="1") as version:
+            self.assertFalse(hit())
+            self.assertTrue(hit())
+            api.digest = "replaced"
+            self.assertFalse(hit())
+            version.return_value = "2"
+            self.assertFalse(hit())
+            api.details["parameters"] = "temperature 0.1"
+            self.assertFalse(hit())
+            self.assertEqual(sessions.cache_info(self.state, self.cwd)["entries"], 4)
+            self.assertEqual(sessions.cache_info(self.state, self.cwd, True)["entries"], 0)
+            self.assertFalse(hit())
+            self.assertEqual(sessions.cache_info(self.state, clear=True)["entries"], 0)
+            api.digest = None
+            self.assertFalse(hit())
+            self.assertFalse(hit())

@@ -326,14 +326,15 @@ class Worker:
         with worker_slot(self.state, self.limit, write) as held:
             self.current()
             checks.checkpoint(cancel, deadline)
-            self.api.verify(model, effort, metrics)
+            identity = {} if "session" in args else None
+            self.api.verify(model, effort, metrics, identity)
             capacity = metrics.get("server_context", context)
             if context > capacity:
                 metrics["context_warning"] = "Requested budget exceeds Ollama serving context"
                 raise ValueError(f"Use context <= {capacity} or increase OLLAMA_CONTEXT_LENGTH and restart Ollama.")
             session = None
             if "session" in args:
-                session = Session(self, cwd, args["session"], model, effort, context, task, cancel, deadline)
+                session = Session(self, cwd, args["session"], model, effort, context, task, cancel, deadline, identity, binary)
                 if session.hit:
                     metrics["cache_hit"] = True
                     return session.previous

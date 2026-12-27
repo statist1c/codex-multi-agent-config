@@ -57,6 +57,7 @@ function Invoke-BridgeManager([string]$Action, [hashtable]$Options) {
             $arguments += @("--$($keys[$key])", $value)
         }
     }
+    if ($Options['Clear']) { $arguments += '--clear' }
     if ($Options['DryRun']) { $arguments += '--dry-run' }
     if ($Options['AllowWrite']) { $arguments += '--allow-write' }
     if ($Options['ReadOnly']) { $arguments += '--no-allow-write' }

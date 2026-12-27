@@ -62,22 +62,24 @@ class Ollama:
         finally:
             connection.close()
 
-    def models(self, sizes=None):
+    def models(self, sizes=None, identities=None):
         names = []
         for item in self.request("tags")["models"]:
             if item.get("remote_host") or item.get("remote_model"):
                 continue
             try:
                 names.append(model_id(item["name"]))
+                if identities is not None and item.get("digest"):
+                    identities[item["name"]] = item["digest"]
                 if sizes is not None and type(item.get("size")) is int:
                     sizes[item["name"]] = item["size"]
             except ValueError:
                 continue
         return sorted(names)
 
-    def verify(self, model, reasoning=None, limits=None):
-        sizes = {}
-        if model_id(model) not in self.models(sizes):
+    def verify(self, model, reasoning=None, limits=None, identity=None):
+        sizes, digests = {}, {}
+        if model_id(model) not in self.models(sizes, digests):
             raise ValueError("Local model absent. Pull it explicitly in Ollama first.")
         info = self.request("show", {"model": model})
         if (info.get("remote_host") or info.get("remote_model")
@@ -86,6 +88,9 @@ class Ollama:
             raise ValueError("Cannot verify a locally backed Ollama model")
         if "tools" not in info.get("capabilities", []):
             raise ValueError("Model does not advertise tool support")
+        if identity is not None and model in digests:
+            from sessions import digest
+            identity["model"] = digest([digests[model], info])
         if limits is not None:
             if model in sizes:
                 limits["model_mib"] = sizes[model] >> 20
@@ -94,7 +99,7 @@ class Ollama:
                 limits["server_context"] = size
         thinking = info.get("thinking")
         levels = thinking.get("values", []) if isinstance(thinking, dict) else []
-        if reasoning and (levels or model != DEFAULT_MODEL) and reasoning not in levels:
+        if reasoning and ("thinking" in info or model != DEFAULT_MODEL) and reasoning not in levels:
             raise ValueError("This model does not advertise the requested reasoning level")
         return model
 

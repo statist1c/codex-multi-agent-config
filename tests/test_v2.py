@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import threading
 import unittest
 from unittest.mock import patch
@@ -43,8 +44,10 @@ class Projects(Base):
             worker.current()
         with self.assertRaises(ValueError):
             self.install("--remove-workspace", str(second))
-        with patch.object(sys, "argv", ["manage.py", "rollback", "--home", str(self.state.parent)]):
-            manage.main()
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-S", str(manage.ROOT / "manage.py"), "rollback",
+             "--home", str(self.state.parent)], capture_output=True, check=True, timeout=30)
+        self.assertIn(str(self.state.parent), result.stdout.decode("utf-8"))
         worker.current()
 
     def test_reject_parent_and_linked_root(self):

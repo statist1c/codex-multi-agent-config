@@ -16,12 +16,13 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "mcp"))
 from local import DEFAULT_CONTEXT, DEFAULT_HOST, DEFAULT_MODEL, Ollama, hardware, statistics
 from runtime import codex_binary, executable, lease, worker_slot
+import workloads
 from worker import Worker, workspace
 
 STATE = "ollama-bridge"
 ARCHIVE = "ollama-bridge-backups"
 SHARED = ("config.toml", "AGENTS.md")
-MODULES = ("ollama_bridge.py", "local.py", "worker.py", "runtime.py")
+MODULES = ("ollama_bridge.py", "local.py", "worker.py", "runtime.py", "workloads.py")
 POLICIES = {"smart": "AGENTS.smart.md", "max": "AGENTS.md", "hybrid": "AGENTS.hybrid.md"}
 ROLES = ("default", "explorer", "worker")
 FILES = (*SHARED, *(f"agents/{name}.toml" for name in ROLES),
@@ -265,9 +266,10 @@ def inspect_service(home, options):
             raise ValueError("Install the bridge before benchmarking")
         with worker_slot(state, 8, True):
             for size in options.contexts or [settings.get("context", DEFAULT_CONTEXT)]:
-                result = api.benchmark(model, size)
-                statistics(state, "benchmark", result)
-                print(json.dumps(result, indent=2), flush=True)
+                for case in (workloads.CASES if options.suite else [None]):
+                    result = api.benchmark(model, size, case)
+                    statistics(state, "suite" if case else "benchmark", result)
+                    print(json.dumps(result), flush=True)
 
 
 def main():
@@ -282,6 +284,7 @@ def main():
         parser.add_argument("--" + key)
     for key in ("workers", "context", "timeout"):
         parser.add_argument("--" + key, type=int)
+    parser.add_argument("--suite", action="store_true")
     parser.add_argument("--contexts", nargs="+", type=int)
     parser.add_argument("--dry-run", action="store_true")
     options = parser.parse_args()

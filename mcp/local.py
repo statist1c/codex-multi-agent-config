@@ -13,6 +13,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+import workloads
 from runtime import executable, HIDDEN, WINDOWS
 
 DEFAULT_MODEL = "gpt-oss:20b"
@@ -90,29 +91,45 @@ class Ollama:
                 vram = item.get("size_vram")
                 return {"resident": True, "size_bytes": item.get("size"),
                         "vram_bytes": vram, "loaded_context": item.get("context_length"),
+                        "cpu_offload": vram < item["size"] if vram is not None and item.get("size") else None,
                         "gpu_offload": vram > 0 if vram is not None else None}
         return {"resident": False, "gpu_offload": None}
 
-    def benchmark(self, model, context):
+    def benchmark(self, model, context, case=None):
         self.verify(model)
+        pressure(hardware(), self.residency(model), context)
         start = time.monotonic()
         with sample_hardware() as peaks:
             result = self.request("generate", {
                 "model": model, "stream": False,
-                "prompt": "Write a short Python function for binary search and two tests.",
+                "prompt": workloads.prompt(case) if case else "Write a short Python function for binary search and two tests.",
+                **({"think": "low"} if case and model == DEFAULT_MODEL else {}),
                 "options": {"num_ctx": integer(context, 2048, 131072),
-                            "num_predict": 192, "temperature": 0, "seed": 42},
+                            "num_predict": 768 if case else 192, "temperature": 0, "seed": 42},
             }, timeout=600)
             elapsed = time.monotonic() - start
         duration = result.get("eval_duration")
         count = result.get("eval_count")
         if not result.get("done") or not count:
             raise ValueError("No generation measured")
-        return {"model": model, "context": context, "seconds": round(elapsed, 3),
+        outcome = {}
+        if case:
+            outcome.update(category=case, correct=workloads.correct(case, result.get("response")),
+                           output_limited=result.get("done_reason") == "length")
+        return {**outcome, "model": model, "context": context, "seconds": round(elapsed, 3),
                 "input_tokens": result.get("prompt_eval_count"), "output_tokens": count,
                 "load_ms": result["load_duration"] / 1e6 if "load_duration" in result else None,
                 "tokens_per_second": round(count * 1e9 / duration, 2) if duration else None,
                 **self.residency(model), **peaks}
+
+
+def pressure(snapshot, residency, context):
+    """Conservative admission thresholds, not a prediction of KV-cache size."""
+    if snapshot.get("ram_free_mib", 2048) < 1536:
+        raise ValueError("Insufficient free system RAM. Free memory before retrying.")
+    growing = (residency.get("loaded_context") or 0) < context
+    if growing and snapshot.get("vram_free_mib", 1024) < 768:
+        raise ValueError("Low available VRAM. Close other GPU workloads or reduce context.")
 
 
 def hardware():
@@ -144,6 +161,10 @@ def hardware():
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
     vram = info.get("vram_mib", 0)
+    if vram:
+        info["vram_free_mib"] = vram - info["vram_used_mib"]
+    if "ram_mib" in info:
+        info["ram_free_mib"] = info["ram_mib"] - info["ram_used_mib"]
     info["recommendation"] = (
         "Try gpt-oss:20b at 16K, one worker. Check offload and available memory."
         if vram >= 15000 else

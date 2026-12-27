@@ -59,6 +59,7 @@ function Invoke-BridgeManager([string]$Action, [hashtable]$Options) {
     if ($Options['DryRun']) { $arguments += '--dry-run' }
     if ($Options['AllowWrite']) { $arguments += '--allow-write' }
     if ($Options['ReadOnly']) { $arguments += '--no-allow-write' }
+    if ($Options['Suite']) { $arguments += '--suite' }
     if ($Options['Contexts']) { $arguments += '--contexts'; $arguments += $Options['Contexts'] }
     $encoding = [Console]::OutputEncoding
     try {

@@ -11,6 +11,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import profiles
 import checks
 from local import statistics
 from worker import Worker, CATEGORIES
@@ -38,8 +39,10 @@ def catalog(worker):
             "Local deterministic operations without a model. Use absolute cwd, relative path. "
             "search: literal query. compare: path and other. logs/summary: optional substring query "
             "and integer key=value field. json: dotted field. csv: column. xml: tag. syntax: Python. "
-            "git: tracked staged/unstaged checks. tests: trusted Python unittest discovery in read-only sandbox.",
+            "git: staged/unstaged checks. tests: Python unittest. profile: explicitly authorized test profile. "
+            "smoke: check registration. evidence: pass evidence_id and offset.",
             {"operation": {"type": "string", "enum": checks.OPS},
+             "profile": {"type": "string", "enum": list(profiles.PROFILES)},
              "evidence_id": {"type": "string", "maxLength": 32},
              "offset": {"type": "integer", "minimum": 0, "maximum": 100000},
              **{k: {"type": "string", "maxLength": 1024}
@@ -66,7 +69,8 @@ def catalog(worker):
              ["task"]),
         tool("list_ollama_models", "List local model tags. Tool support is checked at dispatch."),
         tool("ollama_health", "Check Codex, local model, hardware and Ollama residency."),
-        tool("worker_status", "Show in-flight request IDs on this connection and install totals."),
+        tool("worker_status", "Show in-flight request IDs and install totals. Use view=summary for concise totals.",
+             {"view": {"type": "string", "enum": ["summary", "full"]}}),
         tool("cancel_worker", "Cancel a local worker on this connection.",
              {"request_id": {"type": ["integer", "string"]}}, ["request_id"]),
         tool("record_cloud_escalation", "Count a manual escalation. Sends no task to the cloud."),
@@ -142,7 +146,10 @@ class Server:
         with self.lock:
             running = [{"request_id": k, "seconds": round(time.monotonic() - started, 2)}
                        for k, (_, started, method) in self.pending.items() if method in (DELEGATE, "inspect_workspace")]
-        return tool_result({"running": running, "statistics": statistics(self.worker.state)})
+        totals = statistics(self.worker.state)
+        if args.get("view") == "summary":
+            totals = {k: totals[k] for k in ("delegations", "summary") if k in totals}
+        return tool_result({"running": running, "statistics": totals})
 
     def dispatch(self, key, name, args, modern, stop):
         try:

@@ -207,7 +207,7 @@ def propose(worker, cwd, scope, run, stop, deadline, evidence):
             evidence["unexpected"] = sorted(p.as_posix() for p in unexpected)
         if dirty:
             evidence["protected"] = sorted(p.as_posix() for p in dirty)
-        if (not report or turn.get("context_warning") or len(report) > 4096
+        if (not report or turn.get("failed_commands") or turn.get("context_warning") or len(report) > 4096
                 or unexpected or dirty or len(changed) > 64 or not changed):
             turn["withheld"] = True
             return report, turn
@@ -219,7 +219,7 @@ def propose(worker, cwd, scope, run, stop, deadline, evidence):
         publish(cwd, stage, changed, before, after, stop, deadline, evidence)
         final = git_state(worker, cwd, stop, deadline)
         if final is not None:
-            evidence["git_after"] = classify(final)
+            evidence["git_after"] = classify({p: s for p, s in final.items() if s != initial.get(p)})
         evidence["changes"] = evidence.pop("proposal")
         del evidence["applied"]
         return report, turn

@@ -1,5 +1,6 @@
 """Fixed, non-model operations. No arbitrary commands, globs or regular expressions."""
 
+import profiles
 import csv
 import io
 import json
@@ -14,7 +15,7 @@ from xml.etree import ElementTree
 from projects import plain
 from runtime import codex_binary, executable, run_tree
 
-OPS = ["search", "compare", "summary", "logs", "json", "csv", "xml", "syntax", "git", "tests", "evidence", "smoke"]
+OPS = ["search", "compare", "summary", "logs", "json", "csv", "xml", "syntax", "git", "tests", "evidence", "smoke", "profile"]
 LIMIT = 64 * 1024 * 1024
 SKIP = {".git", ".codex", ".ssh", ".aws", ".gnupg", ".venv", "node_modules", "__pycache__"}
 
@@ -63,7 +64,10 @@ def search(cwd, query, stop, deadline):
                         continue
                     rel = str(path.relative_to(cwd))
                     path = source(cwd, rel, 1024 * 1024)
-                    data = path.read_bytes()
+                    with path.open("rb") as stream:
+                        data = stream.read(1024 * 1024 + 1)
+                    if len(data) > 1024 * 1024:
+                        raise ValueError("Input grew")
                     scanned += len(data)
                     if b"\x00" in data:
                         skipped += 1
@@ -79,14 +83,15 @@ def search(cwd, query, stop, deadline):
 
 
 def summarize(path, query, field, stop, deadline):
-    lines = matches = total = numbers = 0
+    lines = matches = total = numbers = consumed = 0
     first = last = None
     if len(query) > 256 or len(field) > 64:
         raise ValueError("Filter or field too long")
     with path.open(encoding="utf-8-sig") as file:
         while line := file.readline(65537):
             checkpoint(stop, deadline)
-            if len(line) > 65536:
+            consumed += len(line)
+            if consumed > LIMIT or len(line) > 65536:
                 raise ValueError("Line too long")
             lines += 1
             if query not in line:
@@ -97,7 +102,7 @@ def summarize(path, query, field, stop, deadline):
             if field:
                 for word in line.split():
                     key, sep, value = word.partition("=")
-                    if key == field and sep and len(value) <= 16 and value.lstrip("-").isdecimal():
+                    if key == field and sep and len(value) <= 16 and value.removeprefix("-").isdecimal():
                         total += int(value)
                         numbers += 1
                         break
@@ -106,7 +111,11 @@ def summarize(path, query, field, stop, deadline):
 
 
 def extract(path, op, field):
-    text = path.read_text(encoding="utf-8-sig")
+    with path.open("rb") as stream:
+        raw = stream.read(1048577)
+    if len(raw) > 1048576:
+        raise ValueError("Input grew")
+    text = raw.decode("utf-8-sig")
     try:
         if op == "json":
             value = json.loads(text)
@@ -148,16 +157,20 @@ sys.exit(0 if result.wasSuccessful() and len(result.skipped)<result.testsRun els
 """
 
 
-def sandbox_check(worker, cwd, op, stop, deadline):
+def sandbox_check(worker, cwd, op, stop, deadline, profile=None):
     from worker import environment, sandbox_home, scratch_directory, WINDOWS
     with scratch_directory() as scratch:
         home = (sandbox_home(worker.state)
                 if WINDOWS and worker.windows_sandbox == "elevated" else scratch)
         env = environment(home, worker.api.url)
-        cmd = [codex_binary(worker.override), "sandbox", "-P", ":read-only", "-C", str(cwd)]
+        mode = ":workspace-write" if profile in profiles.WRITERS else ":read-only"
+        cmd = [codex_binary(worker.override), "sandbox", "-P", mode, "-C", str(cwd),
+               "-c", "sandbox_workspace_write.network_access=false"]
         if WINDOWS:
             cmd += ["-c", "windows.sandbox=" + json.dumps(worker.windows_sandbox)]
-        if op == "tests":
+        if op == "profile" and profile != "unittest":
+            commands = [profiles.command(profile, cwd, env)]
+        elif op in ("tests", "profile"):
             commands = [[sys.executable, "-I", "-B", "-S", "-c", TEST]]
         else:
             git = executable("git")
@@ -186,11 +199,12 @@ def sandbox_check(worker, cwd, op, stop, deadline):
                 out.seek(max(0, size - 3000))
                 lines = out.read(3000).decode("utf-8", "replace").splitlines()
                 text = "\n".join(line for line in lines if not line.startswith("WARNING: proceeding,"))
-                output.append(text[-(2400 if op == "tests" else 600):])
+                output.append(text[-(2400 if op in ("tests", "profile") else 600):])
         ok = not any(codes)
-        return dict(passed=ok, exit_codes=codes, output=output,
+        counts = profiles.totals(output[-1]) if op in ("tests", "profile") else None
+        return dict(passed=ok, exit_codes=codes, output=output, **({"tests": counts} if counts else {}),
                     failures=[line[:200] for line in "\n".join(output).splitlines()
-                              if line.startswith(("FAIL", "ERROR", "AssertionError"))][:5])
+                              if any(s in line.lower() for s in ("fail", "error", "exception"))][:5])
 
 
 def inspect(worker, cwd, args, stop, deadline):
@@ -201,6 +215,20 @@ def inspect(worker, cwd, args, stop, deadline):
     if op == "smoke":
         return {"trusted": True, "writable": worker.projects[next(
             p for p in worker.projects if cwd.is_relative_to(p))], "tools": worker.tools}
+    if op == "profile":
+        profile = args.get("profile")
+        if profile not in worker.profiles.get(str(cwd), []) or profile not in profiles.PROFILES:
+            raise ValueError("Profile not approved for this project root")
+        if profile in profiles.WRITERS:
+            from changes import staging, scan
+            if not worker.projects[cwd]:
+                raise ValueError("This profile requires a writable project")
+            with staging() as stage:
+                if stage.is_relative_to(cwd):
+                    raise ValueError("Workspace contains staging directory")
+                scan(cwd, stop, deadline, stage)
+                return sandbox_check(worker, stage, op, stop, deadline, profile)
+        return sandbox_check(worker, cwd, op, stop, deadline, profile)
     if op in ("git", "tests"):
         return sandbox_check(worker, cwd, op, stop, deadline)
     if op == "search":
@@ -222,6 +250,8 @@ def inspect(worker, cwd, args, stop, deadline):
                 if not left:
                     return dict(equal=True)
                 offset += len(left)
+                if offset > LIMIT:
+                    raise ValueError("Input grew")
     if op == "syntax":
         if path.suffix != ".py":
             raise ValueError("Use a Python file")

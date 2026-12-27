@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "mcp"))
 from local import DEFAULT_CONTEXT, DEFAULT_HOST, DEFAULT_MODEL, Ollama, hardware, statistics
 from runtime import codex_binary, executable, lease, worker_slot
 import sessions
+import profiles
 import projects
 import workloads
 from worker import Worker, workspace
@@ -24,7 +25,7 @@ from worker import Worker, workspace
 STATE = "ollama-bridge"
 ARCHIVE = "ollama-bridge-backups"
 SHARED = ("config.toml", "AGENTS.md")
-MODULES = ("ollama_bridge.py", "local.py", "worker.py", "runtime.py", "workloads.py", "projects.py", "checks.py", "sessions.py", "changes.py")
+MODULES = ("ollama_bridge.py", "local.py", "worker.py", "runtime.py", "workloads.py", "projects.py", "checks.py", "sessions.py", "changes.py", "profiles.py")
 POLICIES = {"smart": "AGENTS.smart.md", "max": "AGENTS.md", "hybrid": "AGENTS.hybrid.md"}
 ROLES = ("default", "explorer", "worker")
 FILES = (*SHARED, *(f"agents/{name}.toml" for name in ROLES),
@@ -36,6 +37,8 @@ def read(path):
     if path.is_symlink() or getattr(path.lstat() if path.exists() else None,
                                     "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
         raise ValueError(f"Refusing linked file {path.name}")
+    if path.exists() and path.stat().st_nlink != 1:
+        raise ValueError(f"Refusing hard-linked file {path.name}")
     return path.read_bytes() if path.exists() else None
 
 
@@ -129,8 +132,9 @@ def plan(home, options):
               "windows_sandbox": "elevated", "allow_write": False, "tools": False,
               "sessions": False, "corrections": 0, "keep_alive": 300, "reasoning": "auto", **old}
     projects.update(values, options)
+    profiles.configure(values, options)
     for key in (*values, "codex"):
-        if key in ("workspace", "allow_write", "additional"):
+        if key in ("workspace", "allow_write", "additional", "profiles"):
             continue
         if (value := getattr(options, key, None)) is not None:
             values[key] = value
@@ -307,6 +311,7 @@ def main():
     probes.add_argument("--suite", action="store_true")
     probes.add_argument("--retrieval", nargs="+", choices=("low", "medium", "high"))
     parser.add_argument("--contexts", nargs="+", type=int)
+    parser.add_argument("--profiles", nargs="+")
     parser.add_argument("--clear", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     options = parser.parse_args()

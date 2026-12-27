@@ -44,6 +44,9 @@ def registry(state, settings):
     for entry in [{"path": settings["workspace"], "write": settings.get("allow_write")},
                   *settings.get("additional", [])]:
         root = workspace(entry["path"])
+        if (root == Path.home().resolve() or any(p.lower() in (".git", ".ssh", ".codex", ".aws", ".gnupg")
+                                                for p in root.parts)):
+            raise ValueError("Choose an individual project outside sensitive directories")
         if home.is_relative_to(root) or root.is_relative_to(home):
             raise ValueError("Keep the workspace separate from CODEX_HOME")
         if any(root.is_relative_to(p) or p.is_relative_to(root) for p in projects):

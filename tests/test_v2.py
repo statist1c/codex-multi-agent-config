@@ -209,6 +209,7 @@ class Comparison(unittest.TestCase):
         self.assertEqual(result["smart"]["correct"], 1)
         self.assertEqual(result["astra_minus_smart"]["seconds"], 5)
         self.assertIsNone(result["astra_minus_smart"]["weekly_points"])
+        hybrid["meter_isolated_exact_no_reset"] = True
         hybrid["weekly_points"] = -1
         with self.assertRaises(ValueError):
             compare.score(hybrid)

@@ -130,6 +130,7 @@ class Worker:
         self.lock = threading.Lock()
         self.settings = settings.copy() if (state / "settings.json").exists() else None
         self.projects = registry(state, settings)
+        self.profiles = settings.get("profiles", {})
         self.root = next(iter(self.projects))
         self.write = any(self.projects.values())
         self.tools = settings.get("tools") is True
@@ -172,9 +173,23 @@ class Worker:
                 raise ValueError("Bridge settings changed. Restart the MCP server.")
 
     def inspect(self, args, stop):
+        started = time.monotonic()
+        result = None
+        try:
+            result = self._inspect(args, stop)
+            return result
+        finally:
+            op = args.get("operation")
+            if op in checks.OPS:
+                with contextlib.suppress(sqlite3.Error):
+                    statistics(self.state, "deterministic", {
+                        "operation": op, "seconds": round(time.monotonic()-started, 3),
+                        "passed": result is not None and result.get("passed", True)})
+
+    def _inspect(self, args, stop):
         if not self.tools or os.getenv("OLLAMA_BRIDGE_WORKER"):
             raise ValueError("Local tools unavailable")
-        with worker_slot(self.state, self.limit, False):
+        with worker_slot(self.state, self.limit, args["operation"] == "profile"):
             self.current()
             cwd = self.directory(args)
             if args["operation"] == "evidence":
@@ -184,7 +199,7 @@ class Worker:
                         raise ValueError("Evidence expired or unavailable")
                     start = integer(args.get("offset", 0), 0, 100000)
                     return {"items": entry[2][start:start+10], "total": len(entry[2])}
-            return checks.inspect(self, cwd, args, stop, time.monotonic() + min(self.timeout, 60))
+            return checks.inspect(self, cwd, args, stop, time.monotonic() + (self.timeout if args["operation"] == "profile" else min(self.timeout, 60)))
 
     def health(self):
         limits = {}
@@ -240,7 +255,10 @@ class Worker:
                     if names is True:
                         names = [True]
                     for name in names:
-                        items.append([group + "." + field if field != group else group, name])
+                        value = [p[:240] for p in name] if isinstance(name, list) else name
+                        if isinstance(value, str):
+                            value = value[:240]
+                        items.append([group + "." + field if field != group else group, value])
             if items:
                 items.sort(key=lambda i: i[0].startswith(("existing.", "git_after.")))
                 result["files"] = items[:8]

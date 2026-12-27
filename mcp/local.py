@@ -242,7 +242,7 @@ def hardware():
     if "ram_mib" in info:
         info["ram_free_mib"] = info["ram_mib"] - info["ram_used_mib"]
     info["recommendation"] = (
-        "Try gpt-oss:20b at 16K, one worker. Check offload and available memory."
+        "Try gpt-oss:20b at 32K on the tested 5080 or start at 16K. Check headroom."
         if vram >= 15000 else
         "Try a smaller tool model such as qwen3:4b at 8K. Verify GPU offload."
         if vram else "No NVIDIA memory reading. Check drivers and Ollama /api/ps.")
@@ -308,7 +308,7 @@ def statistics(state, kind=None, metrics=None):
                        sum(coalesce(json_extract(data, '$.cache_hit'),0)),
                        sum(coalesce(json_extract(data, '$.retries'),0)),
                        count(json_extract(data, '$.context_warning'))
-                FROM events WHERE kind NOT IN ('benchmark','suite')
+                FROM events WHERE kind NOT IN ('benchmark','suite','retrieval','deterministic')
                 AND json_extract(data,'$.category') IS NOT NULL GROUP BY 1
             """)}
         groups["suite_scores"] = {
@@ -319,6 +319,26 @@ def statistics(state, kind=None, metrics=None):
         if groups["delegations"]:
             groups["reported_escalations_per_task"] = round(
                 groups.get("cloud_escalation", {}).get("count", 0) / groups["delegations"], 3)
+        where = """ FROM events WHERE kind IN
+            ('success','verified','needs_review','partial','escalate','failed','cancelled','timeout')"""
+        row = db.execute("""SELECT round(avg(json_extract(data,'$.seconds')),3),
+            sum(json_extract(data,'$.input_tokens')), sum(json_extract(data,'$.output_tokens')),
+            sum(json_extract(data,'$.retries')),sum(json_extract(data,'$.cache_hit')),
+            round(avg(json_extract(data,'$.load_ms')),2), max(json_extract(data,'$.peak_gpu_percent')),
+            max(json_extract(data,'$.peak_vram_used_mib')), max(json_extract(data,'$.peak_ram_used_mib')),
+            round(avg(json_extract(data,'$.verified')),4),count(json_extract(data,'$.verified')),
+            round(avg(json_extract(data,'$.preload_ms')),2)""" + where).fetchone()
+        summary = dict(zip(("average_seconds", "input_tokens", "output_tokens", "retries", "cache_hits",
+                            "mean_load_ms", "peak_gpu_percent", "peak_vram_mib", "peak_ram_mib",
+                            "verification_pass_fraction", "checks", "mean_preload_ms"), row))
+        for field in ("reasoning", "context"):
+            summary[field] = {str(k): n for k,n in db.execute(
+                f"SELECT json_extract(data,'$.{field}'), count(*)" + where + " GROUP BY 1") if k is not None}
+        summary["operations"] = dict(db.execute("""SELECT json_extract(data,'$.operation'),count(*)
+            FROM events WHERE kind='deterministic' GROUP BY 1"""))
+        summary["outcomes"] = {key: value["count"] for key, value in groups.items()
+                               if isinstance(value, dict) and "count" in value}
+        groups["summary"] = summary
         return groups
     finally:
         db.close()

@@ -3,6 +3,7 @@ param(
     [string]$CodexHome,
     [string]$AddWorkspace, [string]$RemoveWorkspace, [switch]$ListWorkspaces,
     [ValidateSet('auto','low','medium','high')][string]$Reasoning,
+    [string[]]$Profiles,
     [int]$KeepAlive, [int]$Corrections,
     [switch]$Tools, [switch]$NoTools, [switch]$Sessions, [switch]$NoSessions,
     [string]$Workspace, [string]$CodexPath,

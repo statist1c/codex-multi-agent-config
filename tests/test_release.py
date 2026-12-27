@@ -117,3 +117,96 @@ class Evidence(Base):
             api.digest = None
             self.assertFalse(hit())
             self.assertFalse(hit())
+
+
+class ReleaseSafety(Base):
+    def test_profile_authorization(self):
+        import profiles
+        from checks import sandbox_check
+        worker = Worker(self.state, dict(self.settings, tools=True, profiles={str(self.cwd): ["pytest","cargo"]}))
+        args = dict(cwd=str(self.cwd), operation="profile")
+        with self.assertRaises(ValueError):
+            worker.inspect(dict(args, profile="npm"), threading.Event())
+        with self.assertRaises(ValueError):
+            worker.inspect(dict(args, profile="cargo"), threading.Event())
+        with patch("checks.run_tree", return_value=0) as runner:
+            worker.inspect(dict(args, profile="pytest"), threading.Event())
+            self.assertIn(":read-only", runner.call_args.args[0])
+            self.assertIn("pytest", runner.call_args.args[0])
+        self.assertEqual(profiles.totals("Ran 4 tests in 0s\nFAILED (errors=1, skipped=1)"),
+                         dict(passed=2, failed=1, skipped=1))
+        self.assertEqual(manage.statistics(self.state)["summary"]["operations"], {"profile": 3})
+        with self.assertRaises(ValueError):
+            profiles.command("shell", self.cwd, {})
+
+    def test_protected_directories_and_links(self):
+        worker = Worker(self.state, dict(self.settings, tools=True))
+        dotgit = self.cwd / ".git"
+        dotgit.mkdir()
+        with self.assertRaises(ValueError):
+            worker.directory(dict(cwd=str(dotgit)))
+        with self.assertRaises(ValueError):
+            Worker(self.state, {"workspace":str(dotgit)})
+        first = self.root / "file"
+        first.touch()
+        linked = self.state / "settings.json"
+        os.link(first, linked)
+        with self.assertRaises(ValueError):
+            manage.read(linked)
+
+    def test_profile_migration_with_dirty_user_config(self):
+        import tomllib
+        home = self.state.parent
+        config = home / "config.toml"
+        initial = b'model="custom"\nmodel_reasoning_effort="high"\n[mcp_servers.user]\ncommand="keep"\n'
+        config.write_bytes(initial)
+        (home / "auth.json").write_bytes(b"untouched")
+        (home / "AGENTS.md").write_bytes(b"local rules")
+        other = self.root / "Second"
+        other.mkdir()
+        def install(*extra):
+            with patch.object(sys, "argv", ["manage.py","install","--home",str(home),"--codex",sys.executable,*extra]), \
+                    patch("builtins.print"):
+                manage.main()
+        install("--workspace",str(self.cwd),"--allow-write")
+        install("--add-workspace",str(other))
+        manage.statistics(self.state, "success", {"seconds": 1})
+        # Emulate an older, integrity-tracked installation without the new modules.
+        owner = json.loads((home / manage.OWNER).read_bytes())
+        for module in ("profiles.py", "changes.py"):
+            (self.state / module).unlink()
+            owner["owned"].pop(manage.STATE + "/" + module)
+        path = self.state / "settings.json"
+        settings = json.loads(path.read_bytes())
+        settings.pop("profiles")
+        path.write_bytes(manage.encode(settings))
+        owner["owned"]["ollama-bridge/settings.json"] = manage.digest(path.read_bytes())
+        (home / manage.OWNER).write_bytes(manage.encode(owner))
+        install("--profiles","unittest","--tools","--context","32768")
+        plan = list((home / manage.ARCHIVE).glob("*Z"))
+        install()
+        self.assertEqual(plan, list((home / manage.ARCHIVE).glob("*Z")))
+        new = json.loads(path.read_bytes())
+        self.assertEqual(new["profiles"], {str(self.cwd): ["unittest"]})
+        self.assertTrue(new["allow_write"])
+        self.assertFalse(new["additional"][0]["write"])
+        self.assertEqual(manage.statistics(self.state)["delegations"],1)
+        self.assertEqual((home / "auth.json").read_bytes(), b"untouched")
+        self.assertTrue((home / "AGENTS.md").read_bytes().startswith(b"local rules"))
+        self.assertTrue(config.read_bytes().startswith(initial))
+        self.assertIn("user", tomllib.loads(config.read_text(encoding="utf-8"))["mcp_servers"])
+
+    def test_no_assumed_allowance(self):
+        import compare
+        lane = dict(compare.template(), everyday=True, weekly_points=9, seconds=100)
+        self.assertIsNone(compare.score(lane)["weekly_points"])
+        lane["meter_isolated_exact_no_reset"] = True
+        self.assertEqual(compare.score(lane)["weekly_points"],9)
+
+    def test_allocator_requires_all_slots(self):
+        from runtime import worker_slot
+        with worker_slot(self.state, 2, False) as held:
+            with worker_slot(self.state, 2, False):
+                with self.assertRaises(ValueError):
+                    with worker_slot(self.state, 2, True, held):
+                        self.fail()

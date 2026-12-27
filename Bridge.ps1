@@ -67,6 +67,7 @@ function Invoke-BridgeManager([string]$Action, [hashtable]$Options) {
         if ($Options[$flag]) { $arguments += "--$($flag.ToLowerInvariant())" }
         if ($Options["No$flag"]) { $arguments += "--no-$($flag.ToLowerInvariant())" }
     }
+    if ($Options['Profiles']) { $arguments += '--profiles'; $arguments += $Options['Profiles'] }
     if ($Options['Retrieval']) { $arguments += '--retrieval'; $arguments += $Options['Retrieval'] }
     if ($Options['Suite']) { $arguments += '--suite' }
     if ($Options['Contexts']) { $arguments += '--contexts'; $arguments += $Options['Contexts'] }

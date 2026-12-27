@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 from projects import plain
 from runtime import codex_binary, executable, run_tree
 
-OPS = ["search", "compare", "summary", "logs", "json", "csv", "xml", "syntax", "git", "tests"]
+OPS = ["search", "compare", "summary", "logs", "json", "csv", "xml", "syntax", "git", "tests", "evidence", "smoke"]
 LIMIT = 64 * 1024 * 1024
 SKIP = {".git", ".codex", ".ssh", ".aws", ".gnupg", ".venv", "node_modules", "__pycache__"}
 
@@ -161,20 +161,28 @@ def sandbox_check(worker, cwd, op, stop, deadline):
             commands = [[sys.executable, "-I", "-B", "-S", "-c", TEST]]
         else:
             git = executable("git")
-            if not git or not plain(cwd / ".git").is_dir():
-                raise ValueError("Use the root of a Git checkout")
+            if not git or not any(os.path.lexists(p / ".git") for p in (cwd, *cwd.parents)):
+                raise ValueError("Use a Git checkout")
             env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0")
             base = [git, "--no-pager", "-c", "core.fsmonitor=false", "diff",
                     "--no-ext-diff", "--no-textconv", "--ignore-submodules=all"]
             commands = [base + flag + [mode, "--", "."] for flag in ([], ["--cached"])
                         for mode in ("--check", "--stat")]
+            if op == "status":
+                commands = [base[:4] + ["status", "--porcelain=v1", "--no-renames", "-z",
+                                       "--untracked-files=all", "--ignored=matching", "--", "."]]
         output, codes = [], []
         for args in commands:
             checkpoint(stop, deadline)
             with tempfile.TemporaryFile(dir=scratch) as out:
-                code = run_tree([*cmd, "--", *args], cwd, env, " ", out, deadline, stop, capture_errors=True)
+                code = run_tree([*cmd, "--", *args], cwd, env, " ", out, deadline, stop, capture_errors=op != "status")
                 codes.append(code)
                 size = out.tell()
+                if op == "status":
+                    if code or size > 1024 * 1024:
+                        raise ValueError("Cannot verify bounded Git status")
+                    out.seek(0)
+                    return out.read()
                 out.seek(max(0, size - 3000))
                 lines = out.read(3000).decode("utf-8", "replace").splitlines()
                 text = "\n".join(line for line in lines if not line.startswith("WARNING: proceeding,"))
@@ -190,6 +198,9 @@ def inspect(worker, cwd, args, stop, deadline):
     field = args.get("field", "")
     query = args.get("query", "")
     checkpoint(stop, deadline)
+    if op == "smoke":
+        return {"trusted": True, "writable": worker.projects[next(
+            p for p in worker.projects if cwd.is_relative_to(p))], "tools": worker.tools}
     if op in ("git", "tests"):
         return sandbox_check(worker, cwd, op, stop, deadline)
     if op == "search":

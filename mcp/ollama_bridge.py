@@ -40,6 +40,8 @@ def catalog(worker):
             "and integer key=value field. json: dotted field. csv: column. xml: tag. syntax: Python. "
             "git: tracked staged/unstaged checks. tests: trusted Python unittest discovery in read-only sandbox.",
             {"operation": {"type": "string", "enum": checks.OPS},
+             "evidence_id": {"type": "string", "maxLength": 32},
+             "offset": {"type": "integer", "minimum": 0, "maximum": 100000},
              **{k: {"type": "string", "maxLength": 1024}
                 for k in ("cwd", "path", "other", "query", "field")}}, ["operation", "cwd"]))
     return [
@@ -51,6 +53,8 @@ def catalog(worker):
              {"task": {"type": "string", "minLength": 1, "maxLength": 65536},
               "cwd": {"type": "string"}, "model": {"type": "string", "default": worker.model},
               "sandbox": {"type": "string", "enum": modes, "default": "read-only"},
+              "expected_files": {"type": "array", "items": {"type": "string", "maxLength": 240},
+                                 "minItems": 1, "maxItems": 64},
               "category": {"type": "string", "enum": CATEGORIES},
               "reasoning": {"type": "string", "enum": ["low", "medium", "high"]},
               "context": {"type": "integer", "minimum": 2048, "maximum": 131072},
@@ -75,6 +79,9 @@ def tool_result(data, failed=False):
 
 
 def valid(spec, value):
+    if spec["type"] == "array":
+        return (isinstance(value, list) and spec["minItems"] <= len(value) <= spec["maxItems"]
+                and all(valid(spec["items"], item) for item in value))
     if spec["type"] == "integer":
         return type(value) is int and spec["minimum"] <= value <= spec["maximum"]
     return (isinstance(value, str) and len(value) <= spec.get("maxLength", 65536)

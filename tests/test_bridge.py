@@ -367,7 +367,8 @@ class DesktopCLI(Base):
                                        ("workspace-write", other, False)):
             with self.subTest(sandbox=sandbox, path=path):
                 server.started_tool = False
-                escaped = str(path).replace("'", "''")
+                # Authorized writes now execute in a disposable copy using relative paths.
+                escaped = (path.name if allowed else str(path)).replace("'", "''")
                 server.tool_command = f"Set-Content -LiteralPath '{escaped}' -Value test -ErrorAction Stop"
                 result = worker.execute({"task": "sandbox fixture", "sandbox": sandbox, "cwd": str(cwd),
                                          "timeout_sec": 25}, threading.Event())

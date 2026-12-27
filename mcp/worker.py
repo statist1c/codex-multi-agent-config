@@ -1,6 +1,10 @@
 """Validated worker requests. Only the installer controls the trust boundary."""
 
+import changes
 import checks
+import re
+import threading
+import uuid
 from sessions import Session
 import contextlib
 import json
@@ -88,7 +92,7 @@ def command(binary, model, context, sandbox, last, windows_sandbox, effort=None)
     return [*args, "-c", "mcp_servers={}", "-"]
 
 
-def usage(events):
+def usage(events, cwd=None):
     events.seek(0)
     metrics = {}
     for line in events:
@@ -104,6 +108,14 @@ def usage(events):
         if (event.get("type") == "item.completed" and item.get("type") == "command_execution"
                 and (item.get("status") == "failed" or item.get("exit_code"))):
             metrics["failed_commands"] = metrics.get("failed_commands", 0) + 1
+        if (cwd and event.get("type") == "item.completed" and item.get("type") == "command_execution"
+                and item.get("exit_code") == 0):
+            match = re.fullmatch(r"(?:cat|Get-Content)(?: -LiteralPath)? ['\"]?([\w./ -]+)['\"]?",
+                                 item.get("command", ""), re.I)
+            if match:
+                with contextlib.suppress(ValueError, OSError):
+                    path = checks.source(cwd, match[1])
+                    metrics.setdefault("_reads", set()).add(path.relative_to(cwd).as_posix())
         if event.get("type") == "turn.completed" and event.get("usage"):
             metrics.update({k: v for k, v in event["usage"].items()
                             if k in ("input_tokens", "output_tokens", "cached_input_tokens")
@@ -114,6 +126,8 @@ def usage(events):
 class Worker:
     def __init__(self, state, settings):
         self.state = state
+        self.evidence = {}
+        self.lock = threading.Lock()
         self.settings = settings.copy() if (state / "settings.json").exists() else None
         self.projects = registry(state, settings)
         self.root = next(iter(self.projects))
@@ -146,6 +160,8 @@ class Worker:
             if cwd.is_relative_to(root):
                 if write and not writable:
                     raise ValueError("Sandbox unavailable for this project")
+                if any(checks.blocked(p) for p in cwd.relative_to(root).parts):
+                    raise ValueError("Restricted working directory")
                 return workspace(root, cwd)
         raise ValueError("Outside trusted workspaces")
 
@@ -161,6 +177,13 @@ class Worker:
         with worker_slot(self.state, self.limit, False):
             self.current()
             cwd = self.directory(args)
+            if args["operation"] == "evidence":
+                with self.lock:
+                    entry = self.evidence.get(args.get("evidence_id"))
+                    if not entry or cwd != entry[0] or time.monotonic() > entry[1]:
+                        raise ValueError("Evidence expired or unavailable")
+                    start = integer(args.get("offset", 0), 0, 100000)
+                    return {"items": entry[2][start:start+10], "total": len(entry[2])}
             return checks.inspect(self, cwd, args, stop, time.monotonic() + min(self.timeout, 60))
 
     def health(self):
@@ -182,7 +205,7 @@ class Worker:
                 status = "partial"
             elif metrics.get("exhausted"):
                 status = "escalate"
-            elif (metrics.get("failed_commands") or metrics.get("verified") is False
+            elif (metrics.get("withheld") or metrics.get("failed_commands") or metrics.get("verified") is False
                   or metrics.get("check_unavailable") or metrics.get("residency_warning")
                   or metrics.get("no_tracked_diff")):
                 status = "needs_review"
@@ -196,12 +219,41 @@ class Worker:
             report = str(exc)
         except (OSError, KeyError, TypeError, sqlite3.Error):
             report = "Worker unavailable. Check diagnostics, permissions and workspace."
+        paths = metrics.pop("_paths", {})
+        model = metrics.pop("_model", None)
+        cwd = metrics.pop("_cwd", None)
         metrics["seconds"] = round(time.monotonic() - start, 3)
         try:
             statistics(self.state, status, metrics)
         except sqlite3.Error:
             metrics["statistics_error"] = True
-        return {"status": status, "summary": report, "metrics": metrics}
+        result = {"status": status, "summary": report, "metrics": metrics}
+        if model:
+            result["model"] = model
+        if status not in ("verified", "success"):
+            result["next"] = ("Review proposal. No edits published." if metrics.get("withheld") else
+                              "Review evidence and any applied paths before continuing.")
+        if paths:
+            items = []
+            for group, data in paths.items():
+                for field, names in (data.items() if isinstance(data, dict) else [(group, data)]):
+                    if names is True:
+                        names = [True]
+                    for name in names:
+                        items.append([group + "." + field if field != group else group, name])
+            if items:
+                items.sort(key=lambda i: i[0].startswith(("existing.", "git_after.")))
+                result["files"] = items[:8]
+                if len(items) > 8:
+                    result["file_records"] = len(items)
+                    if self.tools:
+                        key = uuid.uuid4().hex
+                        with self.lock:
+                            if len(self.evidence) >= 8:
+                                del self.evidence[next(iter(self.evidence))]
+                            self.evidence[key] = (cwd, time.monotonic() + 300, items[:1000])
+                        result["evidence_id"] = key
+        return result
 
     def _run(self, args, cancel, start, metrics):
         if os.getenv("OLLAMA_BRIDGE_WORKER"):
@@ -217,6 +269,7 @@ class Worker:
         model = model_id(args.get("model", self.model))
         deadline = start + integer(args.get("timeout_sec", self.timeout), 1, self.timeout)
         cwd = self.directory(args)
+        metrics.update(_model=model, _cwd=cwd, _paths={})
         binary = codex_binary(self.override)
         shell = ("Windows PowerShell. Its output may corrupt non-ASCII text. "
                  "For text reads prefer this UTF-8 command with the actual filename: "
@@ -238,6 +291,15 @@ class Worker:
             "what failed. Give a brief final report with evidence, no credentials.\nTask: " + task
         )
         write = sandbox == "workspace-write"
+        scope = args.get("expected_files", [])
+        if "expected_files" in args:
+            if not write or not isinstance(scope, list) or not 1 <= len(scope) <= 64:
+                raise ValueError("Expected 1-64 relative file paths for an authorized write")
+            for name in scope:
+                changes.relative(name)
+            prompt += "\nOnly change these relative paths: " + json.dumps(scope)
+        if write:
+            prompt += "\nWork only in this isolated copy. Use relative paths. Do not run git or edit metadata."
         category = args.get("category", "general")
         if category not in CATEGORIES:
             raise ValueError("Invalid category")
@@ -306,7 +368,12 @@ class Worker:
             for attempt in range(1 + (0 if write else retries)):
                 checks.checkpoint(cancel, deadline)
                 metrics["retries"] = attempt
-                report, turn = self.turn(binary, cwd, model, context, effort, sandbox, prompt, deadline, cancel)
+                def run(directory):
+                    return self.turn(binary, directory, model, context, effort, sandbox, prompt, deadline, cancel)
+                report, turn = (changes.propose(self, cwd, scope, run, cancel, deadline, metrics["_paths"])
+                                if write else run(cwd))
+                if "_reads" in turn:
+                    metrics["_paths"]["observed_reads"] = sorted(turn.pop("_reads"))
                 if not report:
                     metrics.update(turn)
                     raise ValueError("Worker returned no report. Check context and sandbox setup.")
@@ -320,6 +387,8 @@ class Worker:
                 if len(report) > 4096:
                     metrics["report_truncated"] = True
                     report = report[:4096] + "\n[truncated]"
+                if metrics.get("withheld"):
+                    break
                 if verify:
                     if verify == "exact":
                         metrics["verified"] = report == args["target"]
@@ -328,6 +397,8 @@ class Worker:
                             result = checks.inspect(self, cwd, {"operation": verify, "path": args.get("target")},
                                                     cancel, deadline)
                             metrics["verified"] = result["passed"]
+                            if "tests" in result:
+                                metrics["tests"] = result["tests"]
                             if verify == "git" and not any(result["output"]):
                                 metrics["no_tracked_diff"] = True
                         except (TimeoutError, InterruptedError):
@@ -373,7 +444,7 @@ class Worker:
                 with sample_hardware() as peaks:
                     code = run_tree(cmd, cwd, environment(home, self.api.url), prompt,
                                     events, deadline, cancel)
-                metrics = {**peaks, **usage(events)}
+                metrics = {**peaks, **usage(events, cwd)}
             if code or not last.is_file():
                 if metrics.get("context_warning"):
                     return None, metrics

@@ -1,7 +1,7 @@
 # Codex local workers for Windows 11 and Linux
 
 [![Bridge tests](https://github.com/statist1c/codex-multi-agent-config/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/statist1c/codex-multi-agent-config/actions/workflows/test.yml)
-[Download ZIP](https://github.com/statist1c/codex-multi-agent-config/archive/refs/heads/main.zip) · [Hardware results](docs/windows-validation.md) · [Source audit](docs/audit.md)
+[Download ZIP](https://github.com/statist1c/codex-multi-agent-config/archive/refs/heads/main.zip) · [Hardware results](docs/windows-validation.md) · [Savings estimates](#estimated-codex-usage-savings) · [Source audit](docs/audit.md)
 
 Keep your chosen Codex Desktop or CLI model for decisions and final review.
 Delegate bounded tasks such as searching a repository, summarizing logs or
@@ -153,8 +153,9 @@ execution and cannot guarantee factual accuracy.
 
 ## Hardware and benchmarking
 
-### Measured on an RTX 5080 Laptop GPU
+### Measured on an NVIDIA GeForce RTX 5080 Laptop GPU
 
+The Windows 11 test machine had 16 GB of VRAM and 32 GB of system RAM.
 Ollama 0.40.25 reported 100% GPU residency at all three context sizes
 with GPT-OSS-20B and one worker. Warm speeds are the mean of two short
 generations per size, rounded to the nearest token per second.
@@ -165,8 +166,47 @@ generations per size, rounded to the nearest token per second.
 | **16K** | **111** | **12,780 MiB** |
 | 32K | 109 | 13,180 MiB |
 
-The first 16K request took 102 seconds including initial setup. Generation speed alone cannot predict how long a coding task will take.
+The first 16K request took 102 seconds including initial setup. Generation
+speed alone cannot predict how long a coding task will take.
 [See the full test procedure and cold starts](docs/windows-validation.md).
+
+### Estimated Codex usage savings
+
+**The Smart Hybrid example below estimates 20–35% lower cloud usage.**
+The RTX 5080 Laptop GPU benchmark measured local performance. We did not
+measure changes to the five-hour or weekly allowance.
+
+To estimate savings, start with 100 units of cloud usage for the same work
+without local workers. Suppose Smart Hybrid moves 25–40 units to Ollama
+and the primary agent spends 5 extra units assigning tasks, checking results
+and handling retries. That leaves 65–80 units of cloud usage. The 5-unit
+overhead is an assumption. If review costs 15 units instead, estimated
+savings fall to 10–25%.
+
+| Mode on a mixed workload | Assumed usage moved to Ollama (out of 100 units) | Estimated net reduction |
+| --- | ---: | ---: |
+| Original Hybrid | 5–15 | 0–10% |
+| **Smart Hybrid** | **25–40** | **20–35%** |
+| Max Savings | 35–50 | 30–45% |
+
+The task mix matters. Summarizing a large log locally can keep thousands of
+lines out of the cloud session. Difficult debugging still requires the primary
+agent to inspect the evidence. These Smart Hybrid examples use the same
+5-unit overhead. They are alternatives to the mixed workload above.
+
+| Workload | Assumed usage moved to Ollama (out of 100 units) | Estimated net reduction |
+| --- | ---: | ---: |
+| Vehicle diagnostics and log analysis | 35–55 | 30–50% |
+| Instrument cluster development | 20–35 | 15–30% |
+| Android and Android TV development | 30–45 | 25–40% |
+| Advanced reverse engineering | 15–25 | 10–20% |
+| Routine testing and documentation | 40–60 | 35–55% |
+
+If the primary agent repeats the work, delegation can increase cloud usage.
+To check your own results, compare allowance consumed on similar batches of
+tasks with and without delegation. Keep the primary model and reasoning
+effort fixed, include retries, and account for other activity on the plan.
+Use `worker_status` to check delegation counts and outcomes.
 
 ### Choosing a model and context
 

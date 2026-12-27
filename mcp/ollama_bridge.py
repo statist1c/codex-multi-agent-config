@@ -1,276 +1,198 @@
 #!/usr/bin/env python3
-"""ollama_bridge: MCP stdio server that delegates IO tasks to local Ollama
-models via headless `codex exec` runs.
-
-Why: Codex >= 0.15x restricts spawned sub-agents to the parent session's
-model provider, so a ChatGPT-authenticated main thread (e.g. gpt-6-astra)
-cannot spawn sub-agents on the local `ollama` provider. This bridge gives
-the main thread a tool that runs a full agent loop on a local Ollama model
-and returns the result.
-
-Zero dependencies: implements the MCP stdio protocol (newline-delimited
-JSON-RPC 2.0) directly. Logs go to stderr; stdout is reserved for protocol.
-"""
+"""Ollama worker bridge for Codex. Stdout carries only UTF-8 MCP frames."""
 
 import json
 import os
-import subprocess
+from pathlib import Path
 import sys
-import tempfile
-import urllib.request
+import threading
+import time
 
-SERVER_NAME = "ollama-bridge"
-SERVER_VERSION = "1.0.0"
-PROTOCOL_VERSION = "2025-06-18"
-OLLAMA_API = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
-DEFAULT_MODEL = "gemma4:e4b"
-DEFAULT_TIMEOUT = 900
-CODEX_BIN = os.environ.get("OLLAMA_BRIDGE_CODEX", "codex")
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 
-TOOLS = [
-    {
-        "name": "delegate_ollama_agent",
-        "description": (
-            "Delegate a bounded IO task to a headless Codex agent running on a "
-            "local Ollama model (reads files, writes repetitive files, runs CLI "
-            "commands/tools, waits on builds/tests and reports). The worker is a "
-            "full agent with shell/file tools, so give it a self-contained task: "
-            "exact paths, what to do, and what to report. Returns the agent's "
-            "final report. Use for mechanical IO work; keep planning on the main "
-            "thread. Independent tasks can be delegated in parallel calls."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "task": {
-                    "type": "string",
-                    "description": "Fully self-contained task description: absolute paths, exact actions, expected report format.",
-                },
-                "model": {
-                    "type": "string",
-                    "description": f"Ollama model id (default: {DEFAULT_MODEL}).",
-                    "default": DEFAULT_MODEL,
-                },
-                "cwd": {
-                    "type": "string",
-                    "description": "Working directory for the agent. Pass the repo/project path.",
-                },
-                "sandbox": {
-                    "type": "string",
-                    "enum": ["read-only", "workspace-write", "danger-full-access"],
-                    "description": "Sandbox mode (default: workspace-write). Use read-only for pure inspection.",
-                    "default": "workspace-write",
-                },
-                "timeout_sec": {
-                    "type": "integer",
-                    "description": f"Max runtime in seconds (default: {DEFAULT_TIMEOUT}).",
-                    "default": DEFAULT_TIMEOUT,
-                },
-            },
-            "required": ["task"],
-        },
-    },
-    {
-        "name": "list_ollama_models",
-        "description": "List locally available Ollama model ids usable with delegate_ollama_agent.",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-]
+from local import statistics
+from worker import Worker
+
+INFO = {"name": "ollama-bridge", "version": "2.0.0"}
+MODERN = "2026-07-28"
+LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
+DELEGATE = "delegate_ollama_agent"
+# Discovery and the tool list depend on this installation's current permissions.
+CACHE_HINTS = {"ttlMs": 0, "cacheScope": "private"}
 
 
-def log(msg):
-    print(f"[ollama_bridge] {msg}", file=sys.stderr, flush=True)
+def tool(name, description, properties=None, required=()):
+    return {"name": name, "description": description,
+            "inputSchema": {"type": "object", "additionalProperties": False,
+                            "properties": properties or {}, "required": list(required)}}
 
 
-def list_ollama_models():
-    try:
-        with urllib.request.urlopen(f"{OLLAMA_API}/api/tags", timeout=5) as r:
-            data = json.load(r)
-        return sorted(m["name"] for m in data.get("models", []))
-    except Exception as exc:
-        return f"error contacting Ollama at {OLLAMA_API}: {exc}"
+def catalog(worker):
+    modes = ["read-only", "workspace-write"] if worker.write else ["read-only"]
+    return [
+        tool(DELEGATE, "Run one local Ollama task. Pass a self-contained task and a "
+             "directory inside the approved workspace. Verify the returned report.",
+             {"task": {"type": "string", "minLength": 1, "maxLength": 65536},
+              "cwd": {"type": "string"}, "model": {"type": "string", "default": worker.model},
+              "sandbox": {"type": "string", "enum": modes, "default": "read-only"},
+              "timeout_sec": {"type": "integer", "minimum": 1, "maximum": worker.timeout}},
+             ["task"]),
+        tool("list_ollama_models", "List local model tags. Tool support is checked at dispatch."),
+        tool("ollama_health", "Check Codex, local model, hardware and Ollama residency."),
+        tool("worker_status", "Show in-flight request IDs on this connection and install totals."),
+        tool("cancel_worker", "Cancel a local worker on this connection.",
+             {"request_id": {"type": ["integer", "string"]}}, ["request_id"]),
+        tool("record_cloud_escalation", "Count a manual escalation. Sends no task to the cloud."),
+    ]
 
 
-def run_agent(args):
-    task = (args.get("task") or "").strip()
-    if not task:
-        return "error: 'task' is required", True
-
-    # Recursion guard: workers must not delegate further.
-    if os.environ.get("OLLAMA_BRIDGE_WORKER") == "1":
-        return (
-            "error: nested delegation is disabled. This is already an Ollama "
-            "worker; do the IO work directly with your own tools.",
-            True,
-        )
-
-    model = args.get("model") or DEFAULT_MODEL
-    cwd = args.get("cwd") or os.getcwd()
-    sandbox = args.get("sandbox") or "workspace-write"
-    timeout_sec = int(args.get("timeout_sec") or DEFAULT_TIMEOUT)
-
-    if not os.path.isdir(cwd):
-        return f"error: cwd does not exist: {cwd}", True
-
-    # Some models (e.g. gemma4) habitually pass `justification` on exec calls;
-    # Codex rejects that unless paired with sandbox_permissions, and escalation
-    # is unavailable in headless runs (approval policy is Never). Tell workers
-    # to issue plain exec calls instead.
-    worker_prompt = (
-        task + "\n\nExecution notes: you run headless with full access and no "
-        "approval prompts. Issue plain exec_command calls — do NOT pass "
-        "`justification` or `sandbox_permissions` arguments; escalation is "
-        "unavailable and never needed."
-    )
-
-    available = list_ollama_models()
-    if isinstance(available, str):
-        return f"error: {available}", True
-    if model not in available:
-        return (
-            "error: model '{}' not available in Ollama. Available models:\n{}".format(
-                model, "\n".join(available)
-            ),
-            True,
-        )
-
-    with tempfile.TemporaryDirectory(prefix="ollama-bridge-") as tmpdir:
-        last_message_path = os.path.join(tmpdir, "last-message.txt")
-        cmd = [
-            CODEX_BIN,
-            "exec",
-            "--skip-git-repo-check",
-            "--sandbox",
-            sandbox,
-            "--output-last-message",
-            last_message_path,
-            # Workers do IO with built-in tools only: no MCP servers (they are
-            # slow to start, can cause a shutdown deadlock, and would allow
-            # recursive delegation), no sub-agents.
-            "-c",
-            "mcp_servers={}",
-            "-c",
-            "agents.enabled=false",
-            "-c",
-            "model_provider=ollama",
-            "-m",
-            model,
-            worker_prompt,
-        ]
-        log(
-            f"dispatching model={model} cwd={cwd} sandbox={sandbox} timeout={timeout_sec}s"
-        )
-        worker_env = dict(os.environ)
-        worker_env["OLLAMA_BRIDGE_WORKER"] = "1"
-        try:
-            proc = subprocess.run(
-                cmd,
-                cwd=cwd,
-                capture_output=True,
-                text=True,
-                timeout=timeout_sec,
-                env=worker_env,
-                # codex exec reads stdin when it is not a TTY; without this it
-                # would block forever on the MCP pipe this server is reading.
-                stdin=subprocess.DEVNULL,
-            )
-        except subprocess.TimeoutExpired:
-            return (
-                f"error: agent timed out after {timeout_sec}s. Task may be too large; "
-                "split it into smaller delegations or raise timeout_sec.",
-                True,
-            )
-        except FileNotFoundError:
-            return f"error: codex binary not found at '{CODEX_BIN}'", True
-
-        final = ""
-        try:
-            with open(last_message_path, encoding="utf-8") as f:
-                final = f.read().strip()
-        except OSError:
-            pass
-
-        if proc.returncode != 0:
-            tail = (proc.stderr or proc.stdout or "")[-2000:].strip()
-            msg = f"agent exited with code {proc.returncode}"
-            if final:
-                msg += f"\n\nLast message:\n{final}"
-            if tail:
-                msg += f"\n\nstderr/stdout tail:\n{tail}"
-            return msg, True
-
-        if not final:
-            final = (proc.stdout or "")[-4000:].strip() or "(no output)"
-        return final, False
+def tool_result(data, failed=False):
+    return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
+            "structuredContent": data, "isError": failed}
 
 
-def handle_call(name, args):
-    if name == "delegate_ollama_agent":
-        return run_agent(args or {})
-    if name == "list_ollama_models":
-        result = list_ollama_models()
-        if isinstance(result, str):
-            return result, True
-        return "\n".join(result), False
-    return f"error: unknown tool '{name}'", True
+class Server:
+    def __init__(self, worker):
+        self.worker = worker
+        self.tools = {spec["name"]: spec for spec in catalog(worker)}
+        self.lock = threading.RLock()
+        self.pending = {}
+        self.silent = set()
+        self.legacy = None
 
-
-def main():
-    log("starting (ollama at {}), default model {}".format(OLLAMA_API, DEFAULT_MODEL))
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError as exc:
-            log(f"bad JSON received: {exc}")
-            continue
-
-        method = msg.get("method")
-        msg_id = msg.get("id")
-        is_notification = msg_id is None
-
-        if method == "initialize":
-            result = {
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-            }
-            reply = {"jsonrpc": "2.0", "id": msg_id, "result": result}
-        elif method == "notifications/initialized":
-            continue
-        elif method == "ping":
-            reply = {"jsonrpc": "2.0", "id": msg_id, "result": {}}
-        elif method == "tools/list":
-            reply = {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}}
-        elif method == "tools/call":
-            params = msg.get("params") or {}
-            text, is_error = handle_call(params.get("name"), params.get("arguments"))
-            reply = {
-                "jsonrpc": "2.0",
-                "id": msg_id,
-                "result": {
-                    "content": [{"type": "text", "text": text}],
-                    "isError": is_error,
-                },
-            }
-        elif method is None:
-            continue
+    def send(self, key, result=None, error=None, modern=False):
+        frame = {"jsonrpc": "2.0", "id": key}
+        if error:
+            frame["error"] = error
         else:
-            if is_notification:
-                continue
-            reply = {
-                "jsonrpc": "2.0",
-                "id": msg_id,
-                "error": {"code": -32601, "message": f"method not found: {method}"},
-            }
+            if modern:
+                result["resultType"] = "complete"
+            frame["result"] = result
+        with self.lock:
+            print(json.dumps(frame, ensure_ascii=False, separators=(",", ":")), flush=True)
 
-        if not is_notification:
-            print(json.dumps(reply), flush=True)
+    def error(self, key, code, message, **extra):
+        self.send(key, error={"code": code, "message": message, **extra})
 
+    def cancel(self, key, silent=False):
+        with self.lock:
+            entry = self.pending.get(key)
+            if not entry or (not silent and entry[2] != DELEGATE):
+                return False
+            if silent:
+                self.silent.add(key)
+            entry[0].set()
+            return True
 
-SERVER_VERSION = "1.0.0"
+    def call(self, name, args, stop):
+        if name == DELEGATE:
+            data = self.worker.execute(args, stop)
+            # A worker can recover after a shell error. Preserve the final report and
+            # flag it for review without suggesting an automatic retry of edits.
+            return tool_result(data, data["status"] not in ("success", "needs_review"))
+        if name == "list_ollama_models":
+            return tool_result({"models": self.worker.api.models()})
+        if name == "ollama_health":
+            return tool_result(self.worker.health())
+        if name == "cancel_worker":
+            return tool_result({"cancel_requested": self.cancel(args["request_id"])})
+        if name == "record_cloud_escalation":
+            statistics(self.worker.state, "cloud_escalation", {})
+            return tool_result({"recorded": True})
+        with self.lock:
+            running = [{"request_id": k, "seconds": round(time.monotonic() - started, 2)}
+                       for k, (_, started, method) in self.pending.items() if method == DELEGATE]
+        return tool_result({"running": running, "statistics": statistics(self.worker.state)})
+
+    def dispatch(self, key, name, args, modern, stop):
+        try:
+            result = self.call(name, args, stop)
+        except ValueError as exc:
+            result = tool_result({"error": str(exc)}, True)
+        except Exception:
+            result = tool_result({"error": "Local service failure. Run diagnostics."}, True)
+        with self.lock:
+            del self.pending[key]
+            if key in self.silent:
+                self.silent.discard(key)
+            else:
+                self.send(key, result, modern=modern)
+
+    def handle(self, msg):
+        if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
+            return self.error(None, -32600, "Invalid request")
+        key, method, params = msg.get("id"), msg.get("method"), msg.get("params", {})
+        if "id" not in msg:
+            if method == "notifications/cancelled" and isinstance(params, dict):
+                target = params.get("requestId")
+                if type(target) in (str, int):
+                    self.cancel(target, silent=True)
+            return
+        if type(key) not in (int, str) or not isinstance(method, str):
+            return self.error(None, -32600, "Invalid request")
+        if not isinstance(params, dict) or not isinstance(params.get("_meta", {}), dict):
+            return self.error(key, -32602, "Invalid params")
+        version = params.get("_meta", {}).get(VERSION_KEY)
+        modern = version == MODERN
+        if version is not None and not modern:
+            return self.error(key, -32022, "Unsupported protocol version",
+                              data={"requested": version, "supported": [MODERN, *LEGACY]})
+        if method == "initialize":
+            requested = params.get("protocolVersion")
+            self.legacy = requested if requested in LEGACY else LEGACY[0]
+            return self.send(key, {"protocolVersion": self.legacy, "serverInfo": INFO,
+                                   "capabilities": {"tools": {}}})
+        if method == "server/discover":
+            return self.send(key, {**CACHE_HINTS, "supportedVersions": [MODERN, *LEGACY],
+                                   "_meta": {"io.modelcontextprotocol/serverInfo": INFO},
+                                   "capabilities": {"tools": {}}}, modern=True)
+        if method == "ping":
+            return self.send(key, {}, modern=modern)
+        if not modern and not self.legacy:
+            return self.error(key, -32600, "Initialize or supply protocol version")
+        if method == "tools/list":
+            listing = {"tools": list(self.tools.values())}
+            if modern:
+                listing.update(CACHE_HINTS)
+            return self.send(key, listing, modern=modern)
+        if method != "tools/call":
+            return self.error(key, -32601, "Method not found")
+        name, args = params.get("name"), params.get("arguments", {})
+        if not isinstance(name, str) or name not in self.tools or not isinstance(args, dict):
+            return self.error(key, -32602, "Invalid tool or arguments")
+        schema = self.tools[name]["inputSchema"]
+        if (args.keys() - schema["properties"].keys() or set(schema["required"]) - args.keys()
+                or any(type(v) not in (int, str) if k == "request_id" else
+                       type(v) is not (int if k == "timeout_sec" else str)
+                       for k, v in args.items())):
+            return self.error(key, -32602, "Invalid arguments")
+        with self.lock:
+            if key in self.pending:
+                return self.error(key, -32600, "Duplicate request ID")
+            if len(self.pending) >= self.worker.limit + 8:
+                return self.send(key, tool_result({"error": "Busy"}, True), modern=modern)
+            stop = threading.Event()
+            self.pending[key] = (stop, time.monotonic(), name)
+            threading.Thread(target=self.dispatch, args=(key, name, args, modern, stop)).start()
+
+    def serve(self):
+        try:
+            for line in sys.stdin.buffer:
+                try:
+                    self.handle(json.loads(line.decode("utf-8")))
+                except (ValueError, RecursionError):
+                    self.error(None, -32700, "Parse error")
+        finally:
+            with self.lock:
+                self.silent.update(self.pending)
+                for stop, _, _ in self.pending.values():
+                    stop.set()
+
 
 if __name__ == "__main__":
-    main()
+    if os.getenv("OLLAMA_BRIDGE_WORKER"):
+        sys.exit("Nested delegation disabled")
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    Server(Worker(HERE, json.loads((HERE / "settings.json").read_bytes()))).serve()

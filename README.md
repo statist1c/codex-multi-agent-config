@@ -1,111 +1,305 @@
-# codex-multi-agent-config
+# Codex local workers for Windows 11 and Linux
 
-**Make your OpenAI Plus subscription last longer: let the premium model plan, let free local models do the heavy IO.**
+[![Bridge tests](https://github.com/statist1c/codex-multi-agent-config/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/statist1c/codex-multi-agent-config/actions/workflows/test.yml)
+[Download ZIP](https://github.com/statist1c/codex-multi-agent-config/archive/refs/heads/main.zip) · [Hardware results](docs/windows-validation.md) · [Source audit](docs/audit.md)
 
-Every Codex turn burns your plan's quota — and most of those tokens never needed a premium model. Reading files, mapping a codebase, writing boilerplate, running tests and waiting on them: that's the bulk of a typical session, and it's exactly the kind of work a free 4B model running on your own GPU can do.
+Keep your chosen Codex Desktop or CLI model for decisions and final review.
+Delegate bounded tasks such as searching a repository, summarizing logs or
+writing unit tests to a local Ollama model through MCP. If you already use
+GPT-6.3 Astra (`gpt-6.3-astra`), the installer keeps that selection, your
+ChatGPT login and existing MCP servers. No WSL or paid API key is required.
 
-This repo ships a working setup that splits the work:
+**Windows defaults** are Smart Hybrid, `gpt-oss:20b`, a 16K context budget
+and one read-only worker. File edits require explicit opt-in.
 
+**What was verified.** The Codex Desktop app-server used the bridge to
+run a local worker on Windows 11. The worker analyzed logs,
+translated Bulgarian text and generated Python code and tests. The model
+also made mistakes, including summing the wrong column in a log.
+[The validation report](docs/windows-validation.md) covers the failures and
+retests. Automatic tool selection in Desktop chats and changes to five-hour
+or weekly Codex allowances were not measured.
+
+## Windows quick start
+
+You need Windows PowerShell 5.1 or PowerShell 7, Python 3.11+ with SQLite,
+[Codex](https://developers.openai.com/codex/) Desktop or a current native CLI,
+and [Ollama for Windows](https://docs.ollama.com/windows). Use your normal
+Windows account. You can use the local model without signing in to Ollama.
+
+### 1. Download and preview
+
+Clone the repository or extract the ZIP linked above. Open PowerShell in
+the extracted folder if you downloaded the ZIP and skip the first two commands.
+Replace the example path with an existing trusted project outside `CODEX_HOME`.
+
+```powershell
+git clone https://github.com/statist1c/codex-multi-agent-config.git
+Set-Location codex-multi-agent-config
+$project = 'D:\Work\My App'
+.\install.ps1 -Workspace $project -DryRun
 ```
-        you
-         │
-   ┌─────▼──────────────────────────────────────────┐
-   │  main thread — your Plus model (Astra/gpt-5.6) │
-   │  plans, decides, writes the final answer       │
-   └─────┬───────────────────────────────┬──────────┘
-         │ delegate_ollama_agent(task)   │ (optional) spawn_agent
-         ▼                               ▼
-   ┌─────────────────────┐    ┌──────────────────────────┐
-   │ local Ollama worker │    │ OpenAI sub-agents        │
-   │ headless codex exec │    │ (gpt-5.6-terra roles)    │
-   │ on your GPU — FREE  │    │ burns quota, best quality│
-   └─────────────────────┘    └──────────────────────────┘
+
+Review the reported workspace, model and files. If prerequisites are missing,
+`-InstallMissing` opts into WinGet for missing Python, Codex CLI or Ollama
+packages. Reopen PowerShell after PATH changes. Dry-run never installs
+packages. If your script policy blocks PowerShell scripts, use the
+[direct Python commands](#linux-and-direct-python).
+
+### 2. Start local inference
+
+If your local server already runs with the desired settings, leave it running.
+Otherwise, quit the Ollama tray app to free the default port and run the
+following in a **second PowerShell window**. Keep this window open.
+These settings last for this process only. To reuse models stored on another
+drive, set `OLLAMA_MODELS` to the directory containing `blobs` and `manifests`
+before starting the server.
+
+```powershell
+# Optional example for a model library on another drive
+# $env:OLLAMA_MODELS = 'D:\Codex\Ollama\models'
+$env:OLLAMA_HOST = '127.0.0.1:11434'
+$env:OLLAMA_CONTEXT_LENGTH = '16384'
+$env:OLLAMA_NUM_PARALLEL = '1'
+$env:OLLAMA_NO_CLOUD = '1'
+ollama serve
 ```
 
-- **Main thread (premium):** requirements, decisions, architecture, final synthesis. This is what your subscription is actually for.
-- **IO workers (free):** file reads, codebase exploration, repetitive file writing, running CLIs/builds/tests and summarizing their output. Runs on Ollama, costs **zero** quota.
+Back in the first window, run `ollama list`. If `gpt-oss:20b` is missing,
+run `ollama pull gpt-oss:20b` only if you accept the
+[roughly 14 GB download](https://ollama.com/library/gpt-oss:20b).
+The installer never downloads models.
 
-In our testing, a single delegated file-read round trip took ~40 seconds on a `qwen3.5:4b` local worker — work that would have burned tens of thousands of premium tokens if the main thread had done it inline. A read-heavy exploration session (the kind that eats a 5-hour Plus window) is exactly where this pays off.
+### 3. Install and verify
 
-## What's in the box
+Close Codex sessions before changing the configuration. The installer backs
+up changed files and merges the bridge registration and delegation policy.
 
-| File | Purpose |
-|---|---|
-| `mcp/ollama_bridge.py` | Zero-dependency MCP server that runs headless `codex exec` workers on local Ollama models |
-| `AGENTS.md` | **Max-savings policy** — all IO delegated to local workers (default) |
-| `AGENTS.hybrid.md` | Hybrid policy — OpenAI sub-agents when quota is healthy, local workers as automatic fallback |
-| `agents/*.toml` | Codex agent roles for the hybrid mode (`explorer`/`worker`/`default` on gpt-5.6-terra) |
-| `config-snippet.toml` | The `[mcp_servers.ollama_bridge]` block for your `config.toml` |
-| `install.sh` | Copies everything into `~/.codex/` and registers the MCP server |
+```powershell
+.\install.ps1 -Workspace $project
+.\diagnostics.ps1
+# Optional short benchmark with one initial and two warm requests
+.\benchmark.ps1 -Contexts 16384,16384,16384
+```
 
-## Quick start
+Restart Codex Desktop or open a fresh CLI session with the same `CODEX_HOME`.
+Open the approved project. If the CLI is on PATH, `codex mcp get ollama_bridge`
+shows the registration. Try this in a new chat.
 
-Prerequisites: [Ollama](https://ollama.com) installed and running, Codex (desktop app or CLI), Python 3.
+> Call ollama_health, then use the local worker in read-only mode to find the
+> project’s entry points. Give me the file paths and verify one yourself.
+
+Look for a `delegate_ollama_agent` call and a short report. Use `worker_status`
+to check the outcome. Workers run as separate CLI processes and do not appear
+as Desktop subthreads.
+
+### Settings
+
+Run the installer again to change a setting. Unspecified settings persist.
+The first installation scopes tasks to the specified workspace or, if omitted,
+the current directory. Each installation serves one root. Explicitly pass
+`cwd` within that root for every delegation. Writes require an absolute `cwd`.
+Restart Codex after changes.
+
+```powershell
+.\install.ps1 -Mode smart -Model gpt-oss:20b -Context 16384 -Workers 1 -TimeoutSec 900
+.\install.ps1 -AllowWrite                 # opt in for this trusted workspace
+.\install.ps1 -ReadOnly                   # disable worker edits again
+.\install.ps1 -CodexHome 'D:\Codex Home' -Workspace 'D:\Work\Project A' -DryRun
+```
+
+- All scripts honor `-CodexHome`, then `CODEX_HOME`, then `~/.codex`. Set
+  Desktop and CLI to the same home separately. `-CodexHome` only targets
+  this installation. The interpreter and bridge paths are absolute.
+- Automatic CLI lookup checks PATH, common npm native binaries and the
+  Windows Desktop Store package. `-CodexPath 'C:\Tools\codex.exe'` pins a
+  trusted binary. Avoid versioned Desktop paths if automatic lookup works.
+  The environment override `OLLAMA_BRIDGE_CODEX` works when passed to the server.
+- `-OllamaHost http://127.0.0.1:11434` changes the loopback port. Pass the
+  same host to diagnostics and benchmarks or let them read the stored value.
+- `-TimeoutSec` caps each task at 1–3600 seconds. A call may request less.
+  MCP allows 60 extra seconds for preflight, metrics and cleanup. Read-only
+  calls can use 1–8 slots. A writer must reserve every slot. Busy calls fail
+  promptly. Use the same model for parallel reads to avoid VRAM churn.
+- `-WindowsSandbox elevated` is the default Windows fallback for the worker.
+  Configure [Windows sandbox support](https://learn.chatgpt.com/docs/windows/windows-sandbox)
+  first. If elevated setup is unavailable and policy permits, try
+  `-WindowsSandbox unelevated`. This legacy mode has weaker network isolation.
+  The Windows tests exercised both modes.
+
+## Delegation modes
+
+| Mode | Routine work | Difficult work |
+| --- | --- | --- |
+| `smart` (recommended, Windows default) | Prefer the local worker | Primary agent |
+| `max` (Linux installer default) | Delegate all suitable routine work locally | Primary agent |
+| `hybrid` (original) | Subscription sub-agents first, local fallback on limits or request | Primary agent |
+
+The installer merges a policy into global `AGENTS.md`. These are instructions
+for Codex. Project rules, explicit user requests, account features and the
+model's judgment affect tool choice. There is no automatic quota meter.
+Hybrid adds missing upstream role templates using `gpt-5.6-terra` where
+available. Existing role files are preserved. Model availability varies by account.
+
+Local work includes source searches, file and log summaries, telemetry
+analysis, translation, documentation, boilerplate, routine changes, refactors,
+test generation and permitted builds or tests. The primary agent owns
+architecture, advanced reverse engineering, security decisions, critical
+debugging and final verification. A successful process can still give a wrong
+answer. Review changes and test results, including any `failed_commands`.
+`needs_review` means the worker returned a report after one or more failed
+commands. Check for partial edits before retrying. `success` only measures
+execution and cannot guarantee factual accuracy.
+
+## Hardware and benchmarking
+
+### Measured on an RTX 5080 Laptop GPU
+
+Ollama 0.40.25 reported 100% GPU residency at all three context sizes
+with GPT-OSS-20B and one worker. Warm speeds are the mean of two short
+generations per size, rounded to the nearest token per second.
+
+| Context | Warm tokens/s | Peak device VRAM |
+| ---: | ---: | ---: |
+| 8K | 111 | 12,580 MiB |
+| **16K** | **111** | **12,780 MiB** |
+| 32K | 109 | 13,180 MiB |
+
+The first 16K request took 102 seconds including initial setup. Generation speed alone cannot predict how long a coding task will take.
+[See the full test procedure and cold starts](docs/windows-validation.md).
+
+### Choosing a model and context
+
+Start with one worker on a 16 GB NVIDIA GPU and 32 GB RAM. Extra RAM helps
+other applications and CPU offload. It does not increase VRAM. Leave room for
+the OS, context cache and other GPU users. On smaller GPUs try a smaller
+tool-capable model such as `qwen3:4b` or upstream's `gemma4:e4b`. Supply a
+local, explicitly tagged model that advertises tools and supports Ollama's
+Responses API. Alternative models require their own tests.
+
+`-Context` sets the Codex worker budget (2048–131072). Set the **server**
+context separately as shown above and verify `loaded_context`. The Responses
+API can use a different context from the benchmark. [Ollama recommends at
+least 64K for Codex](https://docs.ollama.com/integrations/codex). The 16K
+starting point is a memory experiment. Keep tasks small and check for
+truncation. Benchmark larger windows only with adequate memory.
+
+The benchmark uses a fixed short generation with `num_ctx` for each requested
+size. Repeat a size to compare the initial request with a warm run. Compare load milliseconds,
+tokens per second, reported context and VRAM bytes from
+[Ollama ps](https://docs.ollama.com/api/ps). `gpu_offload: true` indicates
+some GPU residency. Compare `vram_bytes` with `size_bytes` and inspect
+`ollama ps` for partial CPU offload. The short probe measures generation
+and allocation. It does not validate long-context accuracy or agent quality.
+
+### Monitoring and cancellation
+
+| MCP tool | Purpose |
+| --- | --- |
+| `delegate_ollama_agent(task, cwd?, model?, sandbox?, timeout_sec?)` | Run a local task and return status, bounded summary and metrics |
+| `list_ollama_models` | Discover candidate local tags. Dispatch verifies the selected model. |
+| `ollama_health` | Check CLI, model, memory and residency |
+| `worker_status` | List running IDs on this connection and historical totals across this home |
+| `cancel_worker(request_id)` | Cancel a running request on the same connection. MCP cancellation and EOF also stop work. |
+| `record_cloud_escalation` | Count a reported escalation without submitting any work |
+
+`diagnostics.ps1` reads local counters from `ollama-bridge/statistics.sqlite3`.
+It reports delegation counts, outcomes, elapsed time, latest metrics and
+available Codex JSON token counts. Benchmark input/output counts, speed and
+load time come from [Ollama generation](https://docs.ollama.com/api/generate).
+GPU utilization, VRAM and RAM are sampled device-wide roughly every two
+seconds. Peaks may miss short activity or include other processes. NVIDIA
+readings require `nvidia-smi`. Missing counters mean unknown. Escalations are
+self-reported. Statistics contain no prompts or worker reports.
+
+**Local token counts do not measure OpenAI allowance savings.** The primary
+agent still spends tokens planning, delegating, reading summaries and reviewing.
+No conversion to five-hour or weekly savings is assumed.
+
+## Security and recovery
+
+- Use trusted projects, binaries and a trusted local Ollama instance. The bridge
+  rejects remote endpoints, redirects, cloud tags, remote aliases reported by
+  Ollama and models lacking local metadata or tools. It has no paid fallback.
+  The worker uses the built-in `ollama` provider, a pinned local Responses
+  URL, isolated Codex home, filtered environment and private UTF-8 stdin.
+  It disables MCP, sub-agents, web search and approval escalation.
+- Requests cannot select unrestricted access. The bridge resolves directories,
+  including links and junctions. Codex enforces shell permissions. Read-only
+  and workspace-write can still allow reads outside the project. This is
+  unsuitable for hostile repositories or secret material. Tool results return
+  to the primary cloud session. Never include secrets. Locks coordinate this
+  installation only. Avoid simultaneous external edits. Cancellation stops
+  processes and cannot undo already written files.
+- Keep backups private. `config.toml` can contain sensitive settings. The
+  installer writes timestamped before-images and SHA-256 manifests under
+  `CODEX_HOME/ollama-bridge-backups`. It never reads or copies `auth.json`.
+  Invalid TOML, conflicting unmanaged registrations and edited managed files
+  stop the operation. Manually reconcile an old upstream registration first.
+- With Codex closed, choose uninstall to remove managed changes or rollback
+  to undo one transaction. Preview either with `-DryRun`.
+
+```powershell
+.\uninstall.ps1 -DryRun
+.\uninstall.ps1
+.\rollback.ps1 -DryRun   # here this previews undoing the uninstall
+.\rollback.ps1
+```
+
+Rollback verifies file contents and works newest first. `-Backup` optionally
+requires the latest timestamp by name. Repeat to unwind earlier installs.
+Uninstall preserves later edits outside managed blocks. Backups, statistics,
+lock files and empty directories remain for recovery. On elevated Windows
+the dedicated `ollama-bridge/sandbox-home` retains service-managed setup
+files across tasks. Task databases and reports use temporary storage.
+Do not log in with the worker home or modify its Windows permissions.
+Configuration rollback leaves installed packages, model downloads and worker
+edits in place.
+
+## Linux and direct Python
 
 ```bash
-git clone https://github.com/impacte-tech/codex-multi-agent-config
-cd codex-multi-agent-config
-./install.sh              # max-savings mode (or: ./install.sh --mode hybrid)
-ollama pull qwen3.5:4b    # the default worker
+./install.sh --workspace "$HOME/src/my-app" --mode smart --dry-run
+./install.sh --workspace "$HOME/src/my-app" --mode smart
+python3 -I -B -S manage.py diagnostics
+python3 -I -B -S manage.py benchmark --contexts 16384 8192
+python3 -I -B -S manage.py uninstall --dry-run
 ```
 
-Then **fully restart Codex** (quit the desktop app / end CLI sessions — config loads at startup).
+Use `python -I -B -S manage.py install --workspace "D:\Work\My App"` on
+Windows without PowerShell. Run `manage.py --help` for flags. Linux requires
+a functioning Codex sandbox with permitted user namespaces and bubblewrap.
 
-## Using it
+## Troubleshooting
 
-Just ask for IO work normally. The policy in `AGENTS.md` tells the main thread to delegate:
+| Symptom | Check |
+| --- | --- |
+| Missing tool | Restart Codex, check MCP settings, workspace trust, home and executable paths. Older clients may need an upgrade. |
+| Local model absent | Check `ollama list`, the exact tag, endpoint, tool support and server version. The bridge never pulls on demand. |
+| Worker cannot run a command | Check Windows sandbox setup, inherited directory permissions, security policy and write opt-in. Avoid nesting sandboxes. |
+| Timeouts or unexpected output | Check context, other GPU users, `ollama ps` and available memory. Split tasks before raising the timeout. |
+| Config conflict | Review the reported file and backups. Keep user-owned entries intact. Restart after any change. |
 
-- *"Explore how auth is handled in this repo and report the entry points"* → read-only local worker
-- *"Write the boilerplate test files for these 5 modules"* → workspace-write local worker
-- *"Run the test suite and summarize what fails"* → worker that waits and reports
+## Testing
 
-Steer it explicitly when you want:
+```powershell
+python -m unittest discover -s tests -v
+# Optional. Run from a normal terminal in a trusted checkout.
+$env:TEST_CODEX_CLI = (Get-Command codex.exe).Source
+$env:TEST_WINDOWS_SANDBOX = '1'
+python -m unittest discover -s tests -v
+```
 
-- *"Delegate that to lfm2.5:8b"* — pick the worker model
-- *"Run two delegations in parallel"* — independent tasks at once
+CI runs Python 3.11 and 3.14 on Windows and Ubuntu with loopback fixtures.
+The optional integration uses the actual CLI with simulated Responses events,
+calls an installed tool through Codex app-server and tests sandbox boundaries
+with disposable file writes. Those tests use no model or subscription. The
+[separate hardware exercise](docs/windows-validation.md) used real inference.
+Before deployment, run diagnostics, benchmark and verify a local read and a
+disposable edit on your hardware.
 
-Watch it work in a terminal with `ollama ps` — you'll see the worker model loaded in VRAM. That's your quota staying untouched.
+## Credits
 
-## Why an MCP bridge? (the part that cost us a day)
-
-You'd think native sub-agents could do this. They can't — and it's deliberate:
-
-- `spawn_agent` sub-agents **always inherit the parent session's model provider**. On a Plus account that's the OpenAI backend, which rejects any non-OpenAI model slug (`The 'qwen3.5:4b' model is not supported when using Codex with a ChatGPT account`).
-- Custom agent files (`~/.codex/agents/*.toml`) are applied as **bounded role overrides**: only `model`, `model_reasoning_effort`, `developer_instructions`, personality, service tier, features and skills survive. There is no `model_provider` in the whitelist (verified in Codex ≥ 0.15x source; older 0.145-era builds were more permissive).
-- The model catalog has no provider field either.
-
-So there is no supported way to point a spawned sub-agent at a local provider. The bridge sidesteps the whole question: it's an MCP tool the main thread calls, and each call spawns a **headless `codex exec`** that runs as its own main thread on the `ollama` provider — a full agent loop with shell/file tools, for free.
-
-## Gotchas we hit (so you don't have to)
-
-- **`codex exec` reads stdin when it's not a TTY.** Spawned from an MCP server, it inherits the MCP pipe and blocks forever waiting for EOF. The bridge passes `stdin=DEVNULL`. Symptom: worker finishes its task in seconds, then hangs until timeout with no session log.
-- **Workers must run with `mcp_servers={}`** — otherwise each worker loads your MCP servers again (slow startup, a shutdown deadlock, and recursive delegation).
-- **`tool_timeout_sec = 1800`** on the MCP server: Codex's default per-tool timeout will kill long delegations.
-- **`wire_api = "chat"` is rejected** by recent Codex. Don't define a custom ollama provider at all — `ollama` is a reserved built-in provider id; the bridge just passes `-c model_provider=ollama`.
-- **Recursion guard**: workers get an env flag so a worker can never delegate to another worker.
-- **First call per model is slow** (weights into VRAM); Ollama unloads idle models after ~5 min, so expect a reload after pauses.
-- **Sandbox**: workers inherit the sandbox you pass (`read-only` for reads, `workspace-write` for writes). On Linux, Codex's bubblewrap sandbox needs user namespaces — if your environment lacks them, pass `sandbox: "danger-full-access"` per call.
-
-## Modes
-
-**Max savings (default `AGENTS.md`)** — every mechanical task goes to a local worker. Your premium tokens are spent only on planning and the final synthesis. Best quota stretch; worker quality is local-model quality.
-
-**Hybrid (`AGENTS.hybrid.md`)** — OpenAI sub-agents (`gpt-5.6-terra` roles) do the IO when your quota is healthy, and the policy instructs an automatic switch to local workers when delegations start failing on usage limits. Better output quality, quota still protected by the fallback.
-
-Switching is one file: `cp AGENTS.hybrid.md ~/.codex/AGENTS.md` (or let `install.sh --mode hybrid` do it).
-
-## Tested with
-
-- Codex desktop app (bundled CLI 0.153.4) and Codex CLI 0.145.0
-- Ollama 0.32.9 with `qwen3.5:4b` and `lfm2.5:8b` (any tool-capable Ollama model works)
-- Linux; the bridge is plain Python 3 stdlib — no dependencies
-
-## Honest limitations
-
-- Local workers are **weaker and slower** than your Plus model. They're for mechanical IO — reads, boilerplate, test runs — not for design decisions. The policy keeps planning and final synthesis on the premium model.
-- Bridge workers run as separate processes, so they don't appear as sub-agent threads in the app UI; you'll see their activity via `ollama ps` and the tool result in the chat.
-- Delegations still consume your machine's GPU/RAM, not your quota.
-
-## License
-
-MIT — do whatever you want with it.
+Based on [impacte-tech/codex-multi-agent-config](https://github.com/impacte-tech/codex-multi-agent-config)
+at `5ccb229`. Thanks to the upstream authors for the MCP delegation pattern,
+policies, role definitions and Linux installer. Upstream declares the MIT license.

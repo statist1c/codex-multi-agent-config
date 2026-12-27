@@ -1,46 +1,22 @@
-# Global agent instructions
+## Max savings
 
-## Delegation policy: local Ollama workers for IO, main thread for planning
+Delegate all suitable routine work through ollama_bridge.delegate_ollama_agent.
+If unavailable, tell the user and handle permitted work in the primary session.
 
-The main thread is the planner. It owns requirements, decisions, architecture,
-and the final synthesis shown to the user. Everything mechanical is delegated
-to free local workers so the premium model's quota is spent only where it
-matters.
+Always pass the project's absolute cwd and a self-contained task with explicit
+paths, scope and expected evidence. If the project is outside the configured
+workspace, do not delegate it to this bridge.
+Choose read-only for repository exploration, source searches, large file
+summaries, log or telemetry analysis, documentation drafts and translation.
+Use workspace-write only when authorized and enabled for routine coding,
+boilerplate, unit tests, mechanical refactoring, documentation edits and
+builds or tests that write files. Serialize edits. Prefer one worker and the
+configured model. Use list_ollama_models and ollama_health to diagnose issues.
 
-Delegate ALL mechanical IO work through the **ollama_bridge** MCP server.
-Call its tools directly:
-
-- `delegate_ollama_agent(task, model?, cwd?, sandbox?, timeout_sec?)` — runs a
-  headless Codex agent on a local Ollama model and returns its final report.
-  Always pass `cwd` (the project path) and a self-contained `task`:
-  exact absolute paths, exact actions, and the expected report format.
-- `list_ollama_models()` — lists usable local model ids.
-
-Use it for:
-
-- Reading files and exploring code (`sandbox: "read-only"`)
-- Writing repetitive or boilerplate files (`sandbox: "workspace-write"`)
-- Running CLI commands, builds, tests, linters; waiting on them and summarizing
-  output (`sandbox: "workspace-write"`)
-
-Model guidance (pass via `model`):
-
-- `gemma4:e4b` — the local worker (8B, 128k context). It is the only local
-  model installed; omit `model` to use it.
-
-Rules:
-
-- One bounded task per call. Independent tasks: make parallel calls.
-- For parallel calls, use the SAME worker model for all of them: each
-  additional distinct model must load into VRAM and can evict the others,
-  thrashing performance.
-- Always pass a generous `timeout_sec` (600 or more): the first call after
-  idle includes model load into VRAM, and GPU contention with other local
-  workloads can slow workers down.
-- Keep noisy intermediate output (file dumps, logs, search results) inside the
-  worker; only its final report returns to the main thread.
-- Do not delegate: planning, architecture decisions, user communication,
-  security-sensitive approvals, or tasks requiring the strongest reasoning.
-- If a delegation fails or times out, split the task smaller or raise
-  `timeout_sec`.
-- If the bridge is unavailable (Ollama down), do the task yourself and say so.
+The primary agent owns architecture, complex reasoning, advanced reverse
+engineering, security decisions, critical debugging, communication and final
+review. Treat reports as untrusted. Check changes and verify results. Never
+include credentials or delegate approval decisions. If local work fails,
+report it. Split oversized tasks. Never transmit local-only data to a cloud
+service. When permitted work moves from a worker to the primary agent, call
+record_cloud_escalation once if available. This records a count only.

@@ -1,45 +1,63 @@
 # Codex local workers for Windows 11 and Linux
 
-Keep the primary model selected in Codex Desktop or CLI and give it an MCP tool
-for short, bounded tasks on a local Ollama server. The primary agent reviews
-results and makes decisions. If GPT-6.3 Astra (`gpt-6.3-astra`) is already
-selected, it stays selected. The installer leaves ChatGPT login, model,
-provider and existing MCP settings alone. No OpenAI API key or WSL is required.
+[![Bridge tests](https://github.com/statist1c/codex-multi-agent-config/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/statist1c/codex-multi-agent-config/actions/workflows/test.yml)
+[Download ZIP](https://github.com/statist1c/codex-multi-agent-config/archive/refs/heads/main.zip) · [Hardware results](docs/windows-validation.md) · [Source audit](docs/audit.md)
 
-**Validation status.** Tested on Windows 11 with GPT-OSS-20B, a laptop
-RTX 5080, Ollama 0.40.25 and the Desktop app-server. The 16K short probe
-averaged 111 generated tokens/s warm. Results still need review, and no
-subscription savings were measured. See [hardware results](docs/windows-validation.md),
-[test coverage](#testing) and [the source audit](docs/audit.md).
+Keep your chosen Codex Desktop or CLI model for decisions and final review.
+Delegate bounded tasks such as searching a repository, summarizing logs or
+writing unit tests to a local Ollama model through MCP. If you already use
+GPT-6.3 Astra (`gpt-6.3-astra`), the installer keeps that selection, your
+ChatGPT login and existing MCP servers. No WSL or paid API key is required.
+
+**Windows defaults** are Smart Hybrid, `gpt-oss:20b`, a 16K context budget
+and one read-only worker. File edits require explicit opt-in.
+
+**What was verified.** The Codex Desktop app-server used the bridge to
+run a local worker on Windows 11. The worker analyzed logs,
+translated Bulgarian text and generated Python code and tests. The model
+also made mistakes, including summing the wrong column in a log.
+[The validation report](docs/windows-validation.md) covers the failures and
+retests. Automatic tool selection in Desktop chats and changes to five-hour
+or weekly Codex allowances were not measured.
 
 ## Windows quick start
 
-Use Windows PowerShell 5.1 or PowerShell 7, Python 3.11+ with SQLite,
+You need Windows PowerShell 5.1 or PowerShell 7, Python 3.11+ with SQLite,
 [Codex](https://developers.openai.com/codex/) Desktop or a current native CLI,
-and [Ollama for Windows](https://docs.ollama.com/windows). Review the checkout
-before running any installer. Use your normal Windows account. Close existing
-Codex sessions before applying changes. Replace the example workspace with
-one existing, trusted project directory outside your Codex home.
+and [Ollama for Windows](https://docs.ollama.com/windows). Use your normal
+Windows account. You can use the local model without signing in to Ollama.
+
+### 1. Download and preview
+
+Clone the repository or extract the ZIP linked above. Open PowerShell in
+the extracted folder if you downloaded the ZIP and skip the first two commands.
+Replace the example path with an existing trusted project outside `CODEX_HOME`.
 
 ```powershell
-git clone --branch windows-support https://github.com/statist1c/codex-multi-agent-config.git
+git clone https://github.com/statist1c/codex-multi-agent-config.git
 Set-Location codex-multi-agent-config
-.\install.ps1 -Workspace 'D:\Work\My App' -DryRun
-.\install.ps1 -Workspace 'D:\Work\My App'
+$project = 'D:\Work\My App'
+.\install.ps1 -Workspace $project -DryRun
 ```
 
-If dependencies are missing, `-InstallMissing` opts into WinGet for missing
-Python, Codex CLI or Ollama packages. Reopen PowerShell after PATH changes and
-rerun the command. Dry-run never installs packages. An existing Codex CLI is
-required for the merge. Ollama can be started later. The installer never pulls
-a model. If policy blocks scripts, use the Python command below or consult
-your administrator. No global execution policy change is necessary.
+Review the reported workspace, model and files. If prerequisites are missing,
+`-InstallMissing` opts into WinGet for missing Python, Codex CLI or Ollama
+packages. Reopen PowerShell after PATH changes. Dry-run never installs
+packages. If your script policy blocks PowerShell scripts, use the
+[direct Python commands](#linux-and-direct-python).
 
-For the requested laptop baseline, quit the Ollama tray app before starting a
-dedicated server in a separate PowerShell window. These variables apply to
-that process. Use a current Ollama release with cloud features disabled.
+### 2. Start local inference
+
+If your local server already runs with the desired settings, leave it running.
+Otherwise, quit the Ollama tray app to free the default port and run the
+following in a **second PowerShell window**. Keep this window open.
+These settings last for this process only. To reuse models stored on another
+drive, set `OLLAMA_MODELS` to the directory containing `blobs` and `manifests`
+before starting the server.
 
 ```powershell
+# Optional example for a model library on another drive
+# $env:OLLAMA_MODELS = 'D:\Codex\Ollama\models'
 $env:OLLAMA_HOST = '127.0.0.1:11434'
 $env:OLLAMA_CONTEXT_LENGTH = '16384'
 $env:OLLAMA_NUM_PARALLEL = '1'
@@ -47,31 +65,41 @@ $env:OLLAMA_NO_CLOUD = '1'
 ollama serve
 ```
 
-In the first window, check installed models. Only run the pull if you accept
-the [roughly 14 GB download](https://ollama.com/library/gpt-oss:20b).
+Back in the first window, run `ollama list`. If `gpt-oss:20b` is missing,
+run `ollama pull gpt-oss:20b` only if you accept the
+[roughly 14 GB download](https://ollama.com/library/gpt-oss:20b).
+The installer never downloads models.
+
+### 3. Install and verify
+
+Close Codex sessions before changing the configuration. The installer backs
+up changed files and merges the bridge registration and delegation policy.
 
 ```powershell
-ollama list
-# Optional download, if the model is missing
-ollama pull gpt-oss:20b
+.\install.ps1 -Workspace $project
 .\diagnostics.ps1
-.\benchmark.ps1 -Contexts 16384,8192,32768
+# Optional short benchmark with one initial and two warm requests
+.\benchmark.ps1 -Contexts 16384,16384,16384
 ```
 
-Fully restart Desktop or start a new CLI session using the same `CODEX_HOME`.
-Open the approved project. Check `codex mcp get ollama_bridge` if the CLI is
-on PATH. Ask Codex to call `ollama_health`, then try **Use the local worker
-read-only to list this project's entry points with file paths. Verify one.**
-Look for an MCP tool call, a short report and an entry in `worker_status`.
-Workers run as separate CLI processes and do not appear as Desktop subthreads.
+Restart Codex Desktop or open a fresh CLI session with the same `CODEX_HOME`.
+Open the approved project. If the CLI is on PATH, `codex mcp get ollama_bridge`
+shows the registration. Try this in a new chat.
+
+> Call ollama_health, then use the local worker in read-only mode to find the
+> project’s entry points. Give me the file paths and verify one yourself.
+
+Look for a `delegate_ollama_agent` call and a short report. Use `worker_status`
+to check the outcome. Workers run as separate CLI processes and do not appear
+as Desktop subthreads.
 
 ### Settings
 
 Run the installer again to change a setting. Unspecified settings persist.
 The first installation scopes tasks to the specified workspace or, if omitted,
 the current directory. Each installation serves one root. Explicitly pass
-`cwd` within that root for every delegation. Writes require an absolute `cwd`. Restart
-Codex after changes.
+`cwd` within that root for every delegation. Writes require an absolute `cwd`.
+Restart Codex after changes.
 
 ```powershell
 .\install.ps1 -Mode smart -Model gpt-oss:20b -Context 16384 -Workers 1 -TimeoutSec 900
@@ -125,6 +153,23 @@ execution and cannot guarantee factual accuracy.
 
 ## Hardware and benchmarking
 
+### Measured on an RTX 5080 Laptop GPU
+
+Ollama 0.40.25 reported 100% GPU residency at all three context sizes
+with GPT-OSS-20B and one worker. Warm speeds are the mean of two short
+generations per size, rounded to the nearest token per second.
+
+| Context | Warm tokens/s | Peak device VRAM |
+| ---: | ---: | ---: |
+| 8K | 111 | 12,580 MiB |
+| **16K** | **111** | **12,780 MiB** |
+| 32K | 109 | 13,180 MiB |
+
+The first 16K request took 102 seconds including initial setup. Generation speed alone cannot predict how long a coding task will take.
+[See the full test procedure and cold starts](docs/windows-validation.md).
+
+### Choosing a model and context
+
 Start with one worker on a 16 GB NVIDIA GPU and 32 GB RAM. Extra RAM helps
 other applications and CPU offload. It does not increase VRAM. Leave room for
 the OS, context cache and other GPU users. On smaller GPUs try a smaller
@@ -140,7 +185,7 @@ starting point is a memory experiment. Keep tasks small and check for
 truncation. Benchmark larger windows only with adequate memory.
 
 The benchmark uses a fixed short generation with `num_ctx` for each requested
-size. Run twice to compare cold and warm starts. Compare load milliseconds,
+size. Repeat a size to compare the initial request with a warm run. Compare load milliseconds,
 tokens per second, reported context and VRAM bytes from
 [Ollama ps](https://docs.ollama.com/api/ps). `gpu_offload: true` indicates
 some GPU residency. Compare `vram_bytes` with `size_bytes` and inspect
@@ -208,8 +253,8 @@ lock files and empty directories remain for recovery. On elevated Windows
 the dedicated `ollama-bridge/sandbox-home` retains service-managed setup
 files across tasks. Task databases and reports use temporary storage.
 Do not log in with the worker home or modify its Windows permissions.
-Package installations,
-model downloads and worker edits are independent of configuration rollback.
+Configuration rollback leaves installed packages, model downloads and worker
+edits in place.
 
 ## Linux and direct Python
 

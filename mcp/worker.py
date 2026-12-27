@@ -10,17 +10,8 @@ import time
 
 from local import (DEFAULT_CONTEXT, DEFAULT_HOST, DEFAULT_MODEL, Ollama, hardware,
                    integer, model_id, sample_hardware, statistics)
+from projects import registry, workspace
 from runtime import WINDOWS, codex_binary, run_tree, worker_slot
-
-
-def workspace(root, cwd=None):
-    if not Path(root).is_absolute():
-        raise ValueError("An absolute workspace root is required")
-    base = Path(root).resolve(strict=True)
-    path = (base / (cwd or ".")).resolve(strict=True)
-    if base == Path(base.anchor) or not path.is_dir() or not path.is_relative_to(base):
-        raise ValueError("Working directory outside permitted workspace")
-    return path
 
 
 @contextlib.contextmanager
@@ -115,10 +106,16 @@ class Worker:
     def __init__(self, state, settings):
         self.state = state
         self.settings = settings.copy() if (state / "settings.json").exists() else None
-        self.root = workspace(settings["workspace"])
-        if state.parent.is_relative_to(self.root) or self.root.is_relative_to(state.parent):
-            raise ValueError("Keep the workspace separate from CODEX_HOME")
-        self.write = settings.get("allow_write") is True
+        self.projects = registry(state, settings)
+        self.root = next(iter(self.projects))
+        self.write = any(self.projects.values())
+        self.tools = settings.get("tools") is True
+        self.sessions = settings.get("sessions") is True
+        self.corrections = integer(settings.get("corrections", 0), 0, 2)
+        self.keep_alive = integer(settings.get("keep_alive", 300), 1, 3600)
+        self.reasoning = settings.get("reasoning", "auto")
+        if self.reasoning not in ("auto", "low", "medium", "high"):
+            raise ValueError("Invalid reasoning level")
         self.limit = integer(settings.get("workers", 1), 1, 8)
         self.model = model_id(settings.get("model", DEFAULT_MODEL))
         self.context = integer(settings.get("context", DEFAULT_CONTEXT), 2048, 131072)
@@ -128,6 +125,26 @@ class Worker:
         if self.windows_sandbox not in ("elevated", "unelevated"):
             raise ValueError("Invalid Windows sandbox")
         self.api = Ollama(settings.get("host", DEFAULT_HOST))
+
+    def directory(self, args):
+        cwd = Path(args.get("cwd") or ".")
+        write = args.get("sandbox") == "workspace-write"
+        if not cwd.is_absolute():
+            if write or len(self.projects) != 1:
+                raise ValueError("An explicit absolute cwd is required")
+            cwd = self.root / cwd
+        for root, writable in self.projects.items():
+            if cwd.is_relative_to(root):
+                if write and not writable:
+                    raise ValueError("Sandbox unavailable for this project")
+                return workspace(root, cwd)
+        raise ValueError("Outside trusted workspaces")
+
+    def current(self):
+        if self.settings is not None:
+            current = self.state / "settings.json"
+            if not current.exists() or json.loads(current.read_bytes()) != self.settings:
+                raise ValueError("Bridge settings changed. Restart the MCP server.")
 
     def health(self):
         return {"codex": codex_binary(self.override), "endpoint": self.api.url,
@@ -170,7 +187,7 @@ class Worker:
             raise ValueError("An explicit absolute cwd is required for edits")
         model = model_id(args.get("model", self.model))
         deadline = start + integer(args.get("timeout_sec", self.timeout), 1, self.timeout)
-        cwd = workspace(self.root, args.get("cwd"))
+        cwd = self.directory(args)
         binary = codex_binary(self.override)
         shell = ("Windows PowerShell. Its output may corrupt non-ASCII text. "
                  "For text reads prefer this UTF-8 command with the actual filename: "
@@ -192,10 +209,7 @@ class Worker:
             "what failed. Give a brief final report with evidence, no credentials.\nTask: " + task
         )
         with worker_slot(self.state, self.limit, sandbox == "workspace-write"):
-            if self.settings is not None:
-                current = self.state / "settings.json"
-                if not current.exists() or json.loads(current.read_bytes()) != self.settings:
-                    raise ValueError("Bridge settings changed. Restart the MCP server.")
+            self.current()
             self.api.verify(model)
             if time.monotonic() >= deadline:
                 raise TimeoutError()

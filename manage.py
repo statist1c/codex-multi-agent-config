@@ -16,13 +16,14 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "mcp"))
 from local import DEFAULT_CONTEXT, DEFAULT_HOST, DEFAULT_MODEL, Ollama, hardware, statistics
 from runtime import codex_binary, executable, lease, worker_slot
+import projects
 import workloads
 from worker import Worker, workspace
 
 STATE = "ollama-bridge"
 ARCHIVE = "ollama-bridge-backups"
 SHARED = ("config.toml", "AGENTS.md")
-MODULES = ("ollama_bridge.py", "local.py", "worker.py", "runtime.py", "workloads.py")
+MODULES = ("ollama_bridge.py", "local.py", "worker.py", "runtime.py", "workloads.py", "projects.py")
 POLICIES = {"smart": "AGENTS.smart.md", "max": "AGENTS.md", "hybrid": "AGENTS.hybrid.md"}
 ROLES = ("default", "explorer", "worker")
 FILES = (*SHARED, *(f"agents/{name}.toml" for name in ROLES),
@@ -124,13 +125,18 @@ def plan(home, options):
     old = json.loads(read(state / "settings.json")) if owner else {}
     values = {"model": DEFAULT_MODEL, "context": DEFAULT_CONTEXT, "workers": 1,
               "timeout": 900, "mode": "smart", "host": DEFAULT_HOST,
-              "windows_sandbox": "elevated", "allow_write": False, **old}
-    for key in (*values, "workspace", "codex"):
+              "windows_sandbox": "elevated", "allow_write": False, "tools": False,
+              "sessions": False, "corrections": 0, "keep_alive": 300, "reasoning": "auto", **old}
+    projects.update(values, options)
+    for key in (*values, "codex"):
+        if key in ("workspace", "allow_write", "additional"):
+            continue
         if (value := getattr(options, key, None)) is not None:
             values[key] = value
-    values["workspace"] = str(workspace(values.get("workspace", str(Path.cwd().resolve()))))
     worker = Worker(state, values)
     print("Workspace:", worker.root, "| Policy:", values["mode"], "| Model:", worker.model)
+    for project, write in worker.projects.items():
+        print("Trusted:", project, "workspace-write" if write else "read-only")
     print("Codex:", codex_binary(worker.override))
     print("Ollama:", executable("ollama") or "CLI not found. Start a local server before use.")
     print("Existing config:", original["config.toml"] is not None,
@@ -276,13 +282,19 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["prerequisites", "install", "uninstall", "rollback", "diagnostics", "benchmark"])
     parser.add_argument("--home", default=os.getenv("CODEX_HOME") or str(Path.home() / ".codex"))
-    parser.add_argument("--workspace", type=lambda p: str(Path(p).resolve(strict=True)))
+    roots = parser.add_mutually_exclusive_group()
+    for flag in ("workspace", "add-workspace", "remove-workspace"):
+        roots.add_argument("--" + flag)
+    roots.add_argument("--list-workspaces", action="store_true")
+    for flag in ("tools", "sessions"):
+        parser.add_argument("--" + flag, action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--reasoning", choices=["auto", "low", "medium", "high"])
     parser.add_argument("--mode", choices=POLICIES)
     parser.add_argument("--allow-write", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--windows-sandbox", choices=["elevated", "unelevated"])
     for key in ("backup", "host", "model", "codex"):
         parser.add_argument("--" + key)
-    for key in ("workers", "context", "timeout"):
+    for key in ("workers", "context", "timeout", "corrections", "keep-alive"):
         parser.add_argument("--" + key, type=int)
     parser.add_argument("--suite", action="store_true")
     parser.add_argument("--contexts", nargs="+", type=int)
@@ -292,6 +304,15 @@ def main():
         print(json.dumps({key: bool(executable(key)) for key in ("codex", "ollama")}))
         return
     home = Path(options.home).expanduser().resolve()
+    if options.list_workspaces:
+        settings = json.loads(read(home / STATE / "settings.json") or b"{}")
+        if settings:
+            print("Primary:", settings["workspace"], "write:", settings.get("allow_write", False))
+            for item in settings.get("additional", []):
+                print("Additional:", item["path"], "write:", item["write"])
+        else:
+            print("No installation found")
+        return
     if options.action in ("diagnostics", "benchmark"):
         inspect_service(home, options)
     else:

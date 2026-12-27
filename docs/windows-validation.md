@@ -84,3 +84,68 @@ This exercise did not drive the graphical Desktop UI or measure automatic routin
 by a subscription model. It did not measure five-hour or weekly allowance savings.
 Local token counts include repeated context across calls and cannot be converted
 into cloud quota.
+
+## Smart Hybrid 2.0
+
+Same Windows laptop, driver 621.47, Desktop CLI 0.180.0-alpha.5.1 and model
+as above. The dedicated loopback Ollama server used a 16K serving default.
+With the model initially unloaded, run
+`.\benchmark.ps1 -Suite -Contexts 8192,16384,32768,65536` in the test home.
+Each requested size was confirmed via `/api/ps`. [Raw measurements](rtx5080-suite.jsonl)
+contain the 20 local calls. These are direct generations with low reasoning,
+seed 42, temperature 0 and a 768-token output limit.
+
+| Loaded | Exact arrays | First load (s) | Mean warm tokens/s | Peak VRAM (MiB) | Peak RAM (MiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8,192 | 4/5 | 34.78 | 111.34 | 12,582 | 19,154 |
+| 16,384 | 4/5 | 7.48 | 109.94 | 12,782 | 18,627 |
+| 32,768 | 4/5 | 6.26 | 105.42 | 13,182 | 18,609 |
+| 65,536 | 4/5 | 6.71 | 100.94 | 13,982 | 18,753 |
+
+Each group started with an Android Kotlin permissions expression. The mean
+is the arithmetic average of the next four generation rates. All sizes had
+equal resident and VRAM bytes. Memory peaks are device-wide samples.
+The order was fixed and the first load is especially sensitive to cold startup.
+These short tasks exercise allocation, not retrieval across a full 64K prompt.
+
+Android, Python interval arithmetic, Windows PowerShell filtering and synthetic
+BMW MGU registration tracking matched at all sizes. None of the four direct
+generations matched the 120-row log answer. The model-free log tool measured
+7 matches and 7 numeric fields totaling 28 ms, first and last on lines 17 and
+119. In the fixture those line numbers equal the IDs. No vehicle was involved.
+
+### Desktop app-server and real inference
+
+Used a temporary installation with two disposable roots, one writable and one
+read-only. The Desktop app-server discovered seven tools. Direct calls showed
+the following behavior.
+
+- The log, unittest and Git operations ran without inference. The test runner
+  passed a one-test fixture. A separate restricted-token test caught an
+  attempted file write and returned the failure.
+- At low effort and an 8K worker budget, two log counts returned 7 after one
+  retry each. Both required review due to failed shell commands. Medium
+  effort at 16K returned 7 in 4.071 s and passed an exact-text check. High
+  effort at 16K passed a simple arithmetic check. These tasks cannot rank
+  reasoning levels.
+- A 32K high-effort trial with a 16K server reverted to 16K and timed out
+  at 120 s. That prompted a serving-capacity guard. Repeating the oversized
+  budget after the fix failed before launch in 0.038 s. An 8K task can
+  still use a resident 16K runner.
+- One named exploration reported the test method in 3.845 s. The identical
+  request on an unchanged tree reused that report in 0.036 s. This single
+  cache hit does not predict speed on larger repositories.
+- Medium effort produced a new Python addition function. A syntax check
+  passed. Independent checks matched all 441 integer pairs from −10 through
+  10. A write request against the second project was rejected before launch.
+- With the runner unloaded, reading the new file and identifying the function
+  took 9.583 s including 5.189 s of preload wall time. Ollama supplied no
+  load-duration metric for that empty prompt. Reinstall was idempotent and
+  four rollback operations restored the initial isolated configuration.
+
+Local automated testing with native CLI and Windows sandbox switches ran
+44 tests, with 42 passes and two symlink tests skipped for Windows permissions.
+The junction test ran. CI uses simulated inference on Windows and Ubuntu.
+No paid API call, automated cloud routing test or paired Astra allowance
+measurement was performed. Use the [paired protocol](../README.md#compare-astra-only-and-smart-hybrid)
+for observations on your own account.

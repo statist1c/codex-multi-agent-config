@@ -32,3 +32,40 @@ Reviewed [Codex configuration](https://developers.openai.com/codex/config-advanc
 [context and residency](https://docs.ollama.com/faq),
 [generate metrics](https://docs.ollama.com/api/generate) and
 [GPT-OSS 20B](https://ollama.com/library/gpt-oss:20b).
+
+## Smart Hybrid 2.0 review
+
+Audited the Windows port at `d3b2857` before editing the separate
+`smart-hybrid-v2` branch. The baseline local suite ran 29 tests with four
+optional cases skipped. Existing provider pinning, filtered subprocess
+environment, Windows job object, Linux process group and backup transaction
+remain in use. No new model provider, orchestrator or package is required.
+
+| Area | Finding and change |
+| --- | --- |
+| Worker and local client | Fixed low effort and an independent CLI context could conceal an undersized server. Validate effort against Ollama metadata where available. Coordinate with serving capacity, check post-run allocation and expose compaction warnings. Never derive context pressure from cumulative token totals. |
+| Scheduling | Preserve one slot by default. Allocation changes reserve remaining slots. Refuse under 1,536 MiB available RAM, growth under 768 MiB available VRAM or clearly oversized cold loads given known combined memory. Heuristics cannot guarantee fit. Other installations, apps and server users do not share these locks. |
+| Installer and runtime | Previous single-root settings upgrade through the same hashed transaction. Approval is per disjoint canonical local directory. Reject symlinks, junctions and Codex home overlap. Require an absolute cwd across roots and re-read settings under the task lease. |
+| MCP and verification | Existing six tools remain available. The optional seventh tool uses fixed operations. Git and unittest use the native Codex read-only sandbox. Ordinary parsing uses bounded regular files directly. The filesystem is assumed trusted and stable during access. Path validation cannot prevent malicious concurrent replacement. |
+| Evidence and escalation | Previously a report could count as success with no checks. Now distinguish named checks, review, partial output and failed correction. Never retry writes. A recommendation to escalate makes no remote request. |
+| Statistics | Preserve existing SQLite events. Separate category checks from actual scored benchmark answers and explicit handoff counts. Timing and local tokens are independent of subscription usage. |
+
+### Why keep the CLI ephemeral?
+
+[Codex non-interactive execution](https://developers.openai.com/codex/noninteractive/)
+supports resume. On this build `codex exec resume --help` does not expose
+the same explicit sandbox and working-directory controls as a fresh launch.
+Persisting full transcripts also retains paths, commands and tool output.
+[Ollama Responses compatibility](https://docs.ollama.com/api/openai-compatibility)
+does not provide stateful Responses continuation or a per-request context
+size. Use fresh workers and an opt-in bounded local report cache instead.
+File and Git fingerprints include the index, refs and project configuration.
+A named report can be stale for dependencies outside the tree or after a
+model is replaced under the same tag. Keep the cache disabled for sensitive
+projects and use fresh independent checks.
+
+A live experiment also showed that an [Ollama generate](https://docs.ollama.com/api/generate)
+preload alone cannot force a larger window on the Responses route. Prefer an
+explicit server setting and reject known oversize requests. The
+[hardware report](windows-validation.md#smart-hybrid-20) records the failed
+trial and retest. Silent truncation remains possible on older backends.

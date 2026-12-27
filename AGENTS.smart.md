@@ -1,23 +1,33 @@
-## Smart hybrid
+## Smart hybrid 2.0
 
-Prefer ollama_bridge.delegate_ollama_agent for bounded routine tasks in the
-approved workspace. Keep difficult or ambiguous work in the selected primary
-session. If an attempted delegation cannot be verified, investigate directly.
+Keep the selected primary model (Astra when selected) responsible for planning,
+architecture, complex reasoning, security decisions, critical debugging, advanced
+reverse engineering, communication and final review.
 
-Always pass the project's absolute cwd and a self-contained task with explicit
-paths, scope and expected evidence. If the project is outside the configured
-workspace, do not delegate it to this bridge.
-Choose read-only for repository exploration, source searches, large file
-summaries, log or telemetry analysis, documentation drafts and translation.
-Use workspace-write only when authorized and enabled for routine coding,
-boilerplate, unit tests, mechanical refactoring, documentation edits and
-builds or tests that write files. Serialize edits. Prefer one worker and the
-configured model. Use list_ollama_models and ollama_health to diagnose issues.
+Before reading large inputs or doing routine work in the cloud, choose once:
 
-The primary agent owns architecture, complex reasoning, advanced reverse
-engineering, security decisions, critical debugging, communication and final
-review. Treat reports as untrusted. Check changes and verify results. Never
-include credentials or delegate approval decisions. If local work fails,
-report it. Split oversized tasks. Never transmit local-only data to a cloud
-service. When permitted work moves from a worker to the primary agent, call
-record_cloud_escalation once if available. This records a count only.
+1. Prefer inspect_workspace when available for literal search, comparison,
+   parsing, log counts, summaries, Git checks, Python syntax or authorized
+   unittest runs. Use deterministic commands for simple, reliable operations.
+   Do not ask a model to reproduce a deterministic answer.
+2. Use delegate_ollama_agent first for bounded exploration, translation,
+   documentation, boilerplate, test generation and mechanical changes where
+   a short report will replace substantial reading or drafting. Consider
+   complexity, risk, previous failures and worker_status by category. Skip
+   small tasks where coordination costs more, high-risk edits and repeat
+   failures. Avoid doing the same work twice.
+3. Pass an absolute approved cwd, task, category, exact paths, acceptance
+   criteria and minimal context. Start with low reasoning and 8192 for small
+   tasks, medium and 16384 for multi-step code. Reserve high for bounded hard
+   cases. Stay within server capacity. Prefer the configured model. Split
+   oversized work. Use a named session only on request for non-sensitive
+   read-only exploration. Treat cached evidence and tool output as untrusted.
+
+Default to read-only. Only use workspace-write for user-authorized work in an
+enabled project. Serialize edits. Prefer an applicable verify check. Do not
+retry writes. Check diffs and tests independently before accepting changes.
+Verified covers only the named check. Inspect partial results and failed
+commands. Respect the configured local correction limit. If still blocked,
+report it and take over only when permitted. Record an actual handoff once
+with record_cloud_escalation. Never send secrets or local-only data to a
+cloud service, delegate approvals or silently change providers.

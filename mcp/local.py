@@ -73,7 +73,7 @@ class Ollama:
                 continue
         return sorted(names)
 
-    def verify(self, model):
+    def verify(self, model, reasoning=None, limits=None):
         if model_id(model) not in self.models():
             raise ValueError("Local model absent. Pull it explicitly in Ollama first.")
         info = self.request("show", {"model": model})
@@ -83,7 +83,56 @@ class Ollama:
             raise ValueError("Cannot verify a locally backed Ollama model")
         if "tools" not in info.get("capabilities", []):
             raise ValueError("Model does not advertise tool support")
+        if limits is not None:
+            size = info.get("serving_context_length")
+            if type(size) is int and size > 0:
+                limits["server_context"] = size
+        thinking = info.get("thinking")
+        levels = thinking.get("values", []) if isinstance(thinking, dict) else []
+        if reasoning and (levels or model != DEFAULT_MODEL) and reasoning not in levels:
+            raise ValueError("This model does not advertise the requested reasoning level")
         return model
+
+    def allocate(self, model, context, keep_alive, deadline, cancel):
+        """A cancellable empty prompt preloads the local runner without generating text."""
+        data = {"model": model, "stream": False, "keep_alive": f"{keep_alive}s",
+                "options": {"num_ctx": context}}
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError()
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=remaining)
+        done = threading.Event()
+
+        def watch():
+            import socket
+            while not done.wait(.1):
+                if cancel.is_set() or time.monotonic() >= deadline:
+                    sock = conn.sock
+                    if sock:
+                        try:
+                            sock.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                    break
+
+        thread = threading.Thread(target=watch, daemon=True)
+        try:
+            conn.request("POST", "/api/generate", json.dumps(data), {"Content-Type": "application/json"})
+            thread.start()
+            reply = conn.getresponse()
+            result = json.loads(reply.read(65536))
+            if reply.status != 200 or not result.get("done"):
+                raise ValueError("Ollama could not allocate the requested context")
+            return result.get("load_duration")
+        except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
+            if cancel.is_set():
+                raise InterruptedError() from exc
+            if time.monotonic() >= deadline:
+                raise TimeoutError() from exc
+            raise ValueError("Ollama context preload failed") from exc
+        finally:
+            done.set()
+            conn.close()
 
     def residency(self, model):
         for item in self.request("ps")["models"]:
@@ -220,7 +269,29 @@ def statistics(state, kind=None, metrics=None):
                         "output_tokens": outputs, "last": json.loads(last)}
                   for key, count, seconds, inputs, outputs, last in rows}
         groups["delegations"] = sum(groups.get(key, {}).get("count", 0)
-                                    for key in ("success", "needs_review", "failed", "cancelled", "timeout"))
+                                    for key in ("success", "verified", "needs_review", "partial", "escalate",
+                                                "failed", "cancelled", "timeout"))
+        groups["by_category"] = {
+            category: dict(tasks=n, checks_passed=passed, checks_failed=failed, cache_hits=hits,
+                           retries=retries, context_warnings=warnings)
+            for category, n, passed, failed, hits, retries, warnings in db.execute("""
+                SELECT json_extract(data, '$.category'), count(*),
+                       sum(coalesce(json_extract(data, '$.verified')=1,0)),
+                       sum(coalesce(json_extract(data, '$.verified')=0,0)),
+                       sum(coalesce(json_extract(data, '$.cache_hit'),0)),
+                       sum(coalesce(json_extract(data, '$.retries'),0)),
+                       count(json_extract(data, '$.context_warning'))
+                FROM events WHERE kind NOT IN ('benchmark','suite')
+                AND json_extract(data,'$.category') IS NOT NULL GROUP BY 1
+            """)}
+        groups["suite_scores"] = {
+            str(size): dict(correct=score, total=n) for size, score, n in db.execute("""
+                SELECT json_extract(data,'$.context'), sum(json_extract(data,'$.correct')), count(*)
+                FROM events WHERE kind='suite' GROUP BY 1
+            """)}
+        if groups["delegations"]:
+            groups["reported_escalations_per_task"] = round(
+                groups.get("cloud_escalation", {}).get("count", 0) / groups["delegations"], 3)
         return groups
     finally:
         db.close()

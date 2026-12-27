@@ -78,10 +78,12 @@ def lease(path):
 
 
 @contextlib.contextmanager
-def worker_slot(state, limit, write):
+def worker_slot(state, limit, write, held=None):
     # All servers using this install share slots. Writers reserve every slot.
     with contextlib.ExitStack() as stack:
         for index in range(limit):
+            if index == held:
+                continue
             try:
                 stack.enter_context(lease(state / f"worker-{index}.lock"))
             except BlockingIOError:
@@ -93,7 +95,7 @@ def worker_slot(state, limit, write):
         else:
             if not write:
                 raise ValueError("All local worker slots are busy")
-        yield
+        yield index
 
 
 def _windows_job(proc):

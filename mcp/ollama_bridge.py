@@ -11,10 +11,11 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import checks
 from local import statistics
-from worker import Worker
+from worker import Worker, CATEGORIES
 
-INFO = {"name": "ollama-bridge", "version": "2.0.0"}
+INFO = {"name": "ollama-bridge", "version": "2.1.0"}
 MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
@@ -31,12 +32,32 @@ def tool(name, description, properties=None, required=()):
 
 def catalog(worker):
     modes = ["read-only", "workspace-write"] if worker.write else ["read-only"]
+    optional = []
+    if worker.tools:
+        optional.append(tool("inspect_workspace",
+            "Local deterministic operations without a model. Use absolute cwd, relative path. "
+            "search: literal query. compare: path and other. logs/summary: optional substring query "
+            "and integer key=value field. json: dotted field. csv: column. xml: tag. syntax: Python. "
+            "git: tracked staged/unstaged checks. tests: trusted Python unittest discovery in read-only sandbox.",
+            {"operation": {"type": "string", "enum": checks.OPS},
+             **{k: {"type": "string", "maxLength": 1024}
+                for k in ("cwd", "path", "other", "query", "field")}}, ["operation", "cwd"]))
     return [
+        *optional,
         tool(DELEGATE, "Run one local Ollama task. Pass a self-contained task and a "
-             "directory inside the approved workspace. Verify the returned report.",
+             "directory inside an approved workspace. Reasoning and context are optional. "
+             "Use verify=syntax with a relative Python target or exact with the expected text. "
+             "Check the returned report.",
              {"task": {"type": "string", "minLength": 1, "maxLength": 65536},
               "cwd": {"type": "string"}, "model": {"type": "string", "default": worker.model},
               "sandbox": {"type": "string", "enum": modes, "default": "read-only"},
+              "category": {"type": "string", "enum": CATEGORIES},
+              "reasoning": {"type": "string", "enum": ["low", "medium", "high"]},
+              "context": {"type": "integer", "minimum": 2048, "maximum": 131072},
+              "corrections": {"type": "integer", "minimum": 0, "maximum": worker.corrections},
+              **({"session": {"type": "string", "maxLength": 48}} if worker.sessions else {}),
+              **({"verify": {"type": "string", "enum": ["syntax", "git", "tests", "exact"]},
+                  "target": {"type": "string", "maxLength": 1024}} if worker.tools else {}),
               "timeout_sec": {"type": "integer", "minimum": 1, "maximum": worker.timeout}},
              ["task"]),
         tool("list_ollama_models", "List local model tags. Tool support is checked at dispatch."),
@@ -51,6 +72,13 @@ def catalog(worker):
 def tool_result(data, failed=False):
     return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
             "structuredContent": data, "isError": failed}
+
+
+def valid(spec, value):
+    if spec["type"] == "integer":
+        return type(value) is int and spec["minimum"] <= value <= spec["maximum"]
+    return (isinstance(value, str) and len(value) <= spec.get("maxLength", 65536)
+            and ("enum" not in spec or value in spec["enum"]))
 
 
 class Server:
@@ -79,7 +107,7 @@ class Server:
     def cancel(self, key, silent=False):
         with self.lock:
             entry = self.pending.get(key)
-            if not entry or (not silent and entry[2] != DELEGATE):
+            if not entry or (not silent and entry[2] not in (DELEGATE, "inspect_workspace")):
                 return False
             if silent:
                 self.silent.add(key)
@@ -87,11 +115,14 @@ class Server:
             return True
 
     def call(self, name, args, stop):
+        if name == "inspect_workspace":
+            data = self.worker.inspect(args, stop)
+            return tool_result(data, data.get("passed") is False)
         if name == DELEGATE:
             data = self.worker.execute(args, stop)
             # A worker can recover after a shell error. Preserve the final report and
             # flag it for review without suggesting an automatic retry of edits.
-            return tool_result(data, data["status"] not in ("success", "needs_review"))
+            return tool_result(data, data["status"] not in ("success", "needs_review", "verified", "partial"))
         if name == "list_ollama_models":
             return tool_result({"models": self.worker.api.models()})
         if name == "ollama_health":
@@ -103,12 +134,14 @@ class Server:
             return tool_result({"recorded": True})
         with self.lock:
             running = [{"request_id": k, "seconds": round(time.monotonic() - started, 2)}
-                       for k, (_, started, method) in self.pending.items() if method == DELEGATE]
+                       for k, (_, started, method) in self.pending.items() if method in (DELEGATE, "inspect_workspace")]
         return tool_result({"running": running, "statistics": statistics(self.worker.state)})
 
     def dispatch(self, key, name, args, modern, stop):
         try:
             result = self.call(name, args, stop)
+        except (InterruptedError, TimeoutError):
+            result = tool_result({"error": "Operation cancelled or timed out"}, True)
         except ValueError as exc:
             result = tool_result({"error": str(exc)}, True)
         except Exception:
@@ -165,8 +198,7 @@ class Server:
         schema = self.tools[name]["inputSchema"]
         if (args.keys() - schema["properties"].keys() or set(schema["required"]) - args.keys()
                 or any(type(v) not in (int, str) if k == "request_id" else
-                       type(v) is not (int if k == "timeout_sec" else str)
-                       for k, v in args.items())):
+                       not valid(schema["properties"][k], v) for k, v in args.items())):
             return self.error(key, -32602, "Invalid arguments")
         with self.lock:
             if key in self.pending:

@@ -23,7 +23,7 @@ from worker import Worker, workspace
 STATE = "ollama-bridge"
 ARCHIVE = "ollama-bridge-backups"
 SHARED = ("config.toml", "AGENTS.md")
-MODULES = ("ollama_bridge.py", "local.py", "worker.py", "runtime.py", "workloads.py", "projects.py")
+MODULES = ("ollama_bridge.py", "local.py", "worker.py", "runtime.py", "workloads.py", "projects.py", "checks.py", "sessions.py")
 POLICIES = {"smart": "AGENTS.smart.md", "max": "AGENTS.md", "hybrid": "AGENTS.hybrid.md"}
 ROLES = ("default", "explorer", "worker")
 FILES = (*SHARED, *(f"agents/{name}.toml" for name in ROLES),

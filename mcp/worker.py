@@ -164,8 +164,10 @@ class Worker:
             return checks.inspect(self, cwd, args, stop, time.monotonic() + min(self.timeout, 60))
 
     def health(self):
+        limits = {}
+        self.api.verify(self.model, limits=limits)
         return {"codex": codex_binary(self.override), "endpoint": self.api.url,
-                "model": self.api.verify(self.model), "context": self.context,
+                "model": self.model, "context": self.context, **limits,
                 "workers": self.limit, "allow_write": self.write, "tools": self.tools,
                 "sessions": self.sessions, "corrections": self.corrections, "keep_alive": self.keep_alive,
                 **self.api.residency(self.model), **hardware()}
@@ -181,7 +183,8 @@ class Worker:
             elif metrics.get("exhausted"):
                 status = "escalate"
             elif (metrics.get("failed_commands") or metrics.get("verified") is False
-                  or metrics.get("check_unavailable") or metrics.get("residency_warning")):
+                  or metrics.get("check_unavailable") or metrics.get("residency_warning")
+                  or metrics.get("no_tracked_diff")):
                 status = "needs_review"
             else:
                 status = "verified" if metrics.get("verified") else "success"
@@ -279,7 +282,7 @@ class Worker:
             snapshot = hardware()
             for field in ("ram_free_mib", "vram_free_mib"):
                 metrics[field] = snapshot.get(field)
-            pressure(snapshot, resident, capacity)
+            pressure(snapshot, resident, capacity, metrics.get("model_mib"))
             checks.checkpoint(cancel, deadline)
             loaded = resident.get("loaded_context") or 0
             metrics["warm"] = loaded == capacity if "server_context" in metrics else loaded >= context
@@ -304,6 +307,9 @@ class Worker:
                 checks.checkpoint(cancel, deadline)
                 metrics["retries"] = attempt
                 report, turn = self.turn(binary, cwd, model, context, effort, sandbox, prompt, deadline, cancel)
+                if not report:
+                    metrics.update(turn)
+                    raise ValueError("Worker returned no report. Check context and sandbox setup.")
                 for key, value in turn.items():
                     if key.endswith("_tokens") or key in ("samples", "failed_commands"):
                         metrics[key] = metrics.get(key, 0) + value
@@ -322,6 +328,8 @@ class Worker:
                             result = checks.inspect(self, cwd, {"operation": verify, "path": args.get("target")},
                                                     cancel, deadline)
                             metrics["verified"] = result["passed"]
+                            if verify == "git" and not any(result["output"]):
+                                metrics["no_tracked_diff"] = True
                         except (TimeoutError, InterruptedError):
                             raise
                         except (ValueError, OSError):
@@ -367,6 +375,8 @@ class Worker:
                                     events, deadline, cancel)
                 metrics = {**peaks, **usage(events)}
             if code or not last.is_file():
+                if metrics.get("context_warning"):
+                    return None, metrics
                 raise ValueError(f"Codex worker exited {code} without a verified result. "
                                  "Check CLI, Ollama context and sandbox setup.")
             with last.open(encoding="utf-8", errors="replace") as stream:

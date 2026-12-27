@@ -169,12 +169,13 @@ sys.exit(subprocess.run(sys.argv[1:], input=data).returncode)
 """
 
 
-def run_tree(command, cwd, env, prompt, output, deadline, cancel):
+def run_tree(command, cwd, env, prompt, output, deadline, cancel, *, capture_errors=False):
     if WINDOWS:
         command = [sys.executable, "-I", "-S", "-c", _GATE, *command]
     proc = subprocess.Popen(
         command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=output,
-        stderr=subprocess.DEVNULL, start_new_session=not WINDOWS, creationflags=HIDDEN,
+        stderr=subprocess.STDOUT if capture_errors else subprocess.DEVNULL,
+        start_new_session=not WINDOWS, creationflags=HIDDEN,
     )
     close_job = None
     try:
@@ -184,6 +185,8 @@ def run_tree(command, cwd, env, prompt, output, deadline, cancel):
         while True:
             if cancel.is_set():
                 raise InterruptedError("Task cancelled")
+            if capture_errors and os.fstat(output.fileno()).st_size > 4 * 1024 * 1024:
+                raise ValueError("Sandbox output exceeded the capture limit")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Worker timeout")

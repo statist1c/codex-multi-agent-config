@@ -11,6 +11,9 @@ def plain(path):
             path.drive.startswith("\\") or any(":" in p or p.endswith((" ", "."))
                                                  for p in path.parts[1:]))):
         raise ValueError("Invalid local path")
+    if os.name == "nt" and (os.path.isreserved(path) if hasattr(os.path, "isreserved")
+                            else path.is_reserved()):
+        raise ValueError("Reserved Windows path")
     for item in (*reversed(path.parents), path):
         st = item.lstat()
         if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:

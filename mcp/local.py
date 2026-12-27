@@ -62,19 +62,22 @@ class Ollama:
         finally:
             connection.close()
 
-    def models(self):
+    def models(self, sizes=None):
         names = []
         for item in self.request("tags")["models"]:
             if item.get("remote_host") or item.get("remote_model"):
                 continue
             try:
                 names.append(model_id(item["name"]))
+                if sizes is not None and type(item.get("size")) is int:
+                    sizes[item["name"]] = item["size"]
             except ValueError:
                 continue
         return sorted(names)
 
     def verify(self, model, reasoning=None, limits=None):
-        if model_id(model) not in self.models():
+        sizes = {}
+        if model_id(model) not in self.models(sizes):
             raise ValueError("Local model absent. Pull it explicitly in Ollama first.")
         info = self.request("show", {"model": model})
         if (info.get("remote_host") or info.get("remote_model")
@@ -84,6 +87,8 @@ class Ollama:
         if "tools" not in info.get("capabilities", []):
             raise ValueError("Model does not advertise tool support")
         if limits is not None:
+            if model in sizes:
+                limits["model_mib"] = sizes[model] >> 20
             size = info.get("serving_context_length")
             if type(size) is int and size > 0:
                 limits["server_context"] = size
@@ -145,8 +150,9 @@ class Ollama:
         return {"resident": False, "gpu_offload": None}
 
     def benchmark(self, model, context, case=None):
-        self.verify(model)
-        pressure(hardware(), self.residency(model), context)
+        limits = {}
+        self.verify(model, limits=limits)
+        pressure(hardware(), self.residency(model), context, limits.get("model_mib"))
         start = time.monotonic()
         with sample_hardware() as peaks:
             result = self.request("generate", {
@@ -172,10 +178,15 @@ class Ollama:
                 **self.residency(model), **peaks}
 
 
-def pressure(snapshot, residency, context):
+def pressure(snapshot, residency, context, model_mib=None):
     """Conservative admission thresholds, not a prediction of KV-cache size."""
     if snapshot.get("ram_free_mib", 2048) < 1536:
         raise ValueError("Insufficient free system RAM. Free memory before retrying.")
+    # Reject clearly oversized cold loads even before KV cache and runtime overhead.
+    ram, vram = snapshot.get("ram_free_mib"), snapshot.get("vram_free_mib")
+    if model_mib and not residency.get("resident") and ram is not None and vram is not None:
+        if model_mib > ram + vram - 1536:
+            raise ValueError("Insufficient combined free memory for the local model")
     growing = (residency.get("loaded_context") or 0) < context
     if growing and snapshot.get("vram_free_mib", 1024) < 768:
         raise ValueError("Low available VRAM. Close other GPU workloads or reduce context.")

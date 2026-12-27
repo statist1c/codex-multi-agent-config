@@ -172,11 +172,13 @@ def sandbox_check(worker, cwd, op, stop, deadline):
         for args in commands:
             checkpoint(stop, deadline)
             with tempfile.TemporaryFile(dir=scratch) as out:
-                code = run_tree([*cmd, "--", *args], cwd, env, " ", out, deadline, stop)
+                code = run_tree([*cmd, "--", *args], cwd, env, " ", out, deadline, stop, capture_errors=True)
                 codes.append(code)
                 size = out.tell()
                 out.seek(max(0, size - 3000))
-                output.append(out.read(3000).decode("utf-8", "replace")[-(2400 if op == "tests" else 600):])
+                lines = out.read(3000).decode("utf-8", "replace").splitlines()
+                text = "\n".join(line for line in lines if not line.startswith("WARNING: proceeding,"))
+                output.append(text[-(2400 if op == "tests" else 600):])
         ok = not any(codes)
         return dict(passed=ok, exit_codes=codes, output=output,
                     failures=[line[:200] for line in "\n".join(output).splitlines()
@@ -210,10 +212,12 @@ def inspect(worker, cwd, args, stop, deadline):
                     return dict(equal=True)
                 offset += len(left)
     if op == "syntax":
+        if path.suffix != ".py":
+            raise ValueError("Use a Python file")
         try:
-            compile(path.read_bytes(), "<project>", "exec", dont_inherit=True)
+            compile(path.read_text(encoding="utf-8-sig"), "<project>", "exec", dont_inherit=True)
             return dict(passed=True)
-        except (SyntaxError, ValueError, RecursionError) as exc:
+        except (SyntaxError, ValueError, RecursionError, OverflowError) as exc:
             return dict(passed=False, line=getattr(exc, "lineno", None))
     if op in ("json", "csv", "xml"):
         return extract(path, op, field)

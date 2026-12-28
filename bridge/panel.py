@@ -19,6 +19,7 @@ if __name__ == "__main__":
 import control
 import profiles
 import outcomes
+import updates
 import service
 import shortcuts
 from local import hardware, statistics
@@ -91,6 +92,7 @@ class Panel:
     def __init__(self, state, plugin=None):
         self.state, self.plugin = control.safe_dir(state), plugin
         self.last_error = None
+        self.checked = False
 
     def worker(self):
         values, revision = control.load(self.state)
@@ -118,10 +120,13 @@ class Panel:
 
     def snapshot(self, cwd=None, period="all", project=None):
         w, rev = self.worker()
+        if not self.checked:
+            self.checked = True
+            updates.schedule(self.state)
         values = {**control.DEFAULTS, **w.values}
         state, api = self.state, w.api
         version = service.online(api)
-        data = dict(versions=control.VERSIONS, revision=rev, endpoint=api.url, version=version, paused=(state/"paused").exists(),
+        data = dict(updates=updates.status(state), versions=control.VERSIONS, revision=rev, endpoint=api.url, version=version, paused=(state/"paused").exists(),
                     owner=service.ownership(state, api), models=[], loaded=[], cwd=cwd,
                     hardware=hardware(), error=self.last_error, slots=activity(state), tasks=activity(state, "task"),
                     login=(state/"login.json").exists(), shortcuts=(state/"shortcuts.json").exists(),
@@ -162,7 +167,9 @@ class Panel:
                     if len(prompt) > 1600 or ctypes.windll.user32.MessageBoxW(
                             None, prompt, "Codex Local Accelerator", 0x10134) != 6:
                         raise ValueError("Approval declined")
-                if action == "reset":
+                if action.startswith("update-"):
+                    result = updates.command(self.state, action, changes)
+                elif action == "reset":
                     outcomes.reset(self.state)
                     result = "Earlier history excluded from routing."
                 elif action == "export":

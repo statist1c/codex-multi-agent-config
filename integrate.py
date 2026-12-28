@@ -125,7 +125,8 @@ def plan(home, before, source, action, options):
         if key not in old and before[key] is not None:
             raise ValueError(f"Refusing unowned file {module}")
         desired[key] = (ROOT / "bridge" / module).read_bytes()
-    record.update(versions=control.VERSIONS, blocks={}, product=dict(market=str(source), version=VERSION))
+    record.update(versions=control.VERSIONS, blocks={}, product=dict(market=str(source), version=VERSION, files=options.get("files", {}),
+                                                          previous=options.get("previous")))
     record.setdefault("absent", [])
     record.setdefault("owned", {}).update({name:digest(data) for name,data in desired.items()
                                            if name.startswith("ollama-bridge/")})
@@ -133,12 +134,12 @@ def plan(home, before, source, action, options):
     return desired
 
 
-def apply(home, source, action, options=None):
+def apply(home, source, action, options=None, lock=True):
     """The CLI owns plugin cache and registration. Never edit private Codex databases."""
     home.mkdir(parents=True, exist_ok=True)
     state = control.safe_dir(home / manage.STATE)
     control.safe_dir(home/"agents")
-    with control.lock(state), worker_slot(state, 8, True):
+    with (control.lock(state) if lock else contextlib.nullcontext()), (worker_slot(state, 8, True) if lock else contextlib.nullcontext()):
         before = {name:read(home/name) for name in FILES}
         desired = plan(home, before, source, action, options or {})
         expected = unrelated(manage.config(desired.get("config.toml", before["config.toml"])))

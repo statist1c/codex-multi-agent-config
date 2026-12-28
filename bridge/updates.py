@@ -1,0 +1,227 @@
+"""Bounded GitHub release checks. No shell, API key or automatic unsigned execution."""
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import threading
+import time
+from urllib.parse import urlsplit, urljoin
+
+import control
+from runtime import WINDOWS, HIDDEN, lease, worker_slot
+from storage import encode, read, replace, digest
+
+REPO = "statist1c/codex-multi-agent-config"
+API = f"https://api.github.com/repos/{REPO}/releases?per_page=30"
+LIMIT = 64 << 20
+VERSION = control.VERSIONS["product"]
+DEFAULT = dict(check=True, download=False, experimental=False, notify=True, interval=24)
+CHANNEL = "update-state.json"
+# There is no authorized signing identity pinned in this release.
+PUBLISHER_THUMBPRINT = None
+
+
+def version(text):
+    match = re.fullmatch(r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?",text)
+    if not match:
+        raise ValueError("Invalid version")
+    pre = match[4]
+    parts = tuple((0,int(p)) if p.isdigit() else (1,p) for p in pre.split(".")) if pre else ()
+    return (*map(int,match.groups()[:3]),not pre,parts)
+
+
+def fetch(url, limit, progress=None):
+    if url != API and not url.startswith(f"https://github.com/{REPO}/releases/download/"):
+        raise ValueError("Unexpected release URL")
+    for _ in range(4):
+        parts=urlsplit(url)
+        if (parts.scheme!="https" or parts.netloc not in
+                ("api.github.com","github.com","release-assets.githubusercontent.com","objects.githubusercontent.com")):
+            raise ValueError("Untrusted redirect")
+        conn=http.client.HTTPSConnection(parts.netloc,timeout=12)
+        try:
+            conn.request("GET",parts.path+("?"+parts.query if parts.query else ""),
+                         headers={"User-Agent":"CodexLocalAccelerator/"+VERSION})
+            r=conn.getresponse()
+            if r.status in (301,302,303,307,308):
+                url=urljoin(url,r.getheader("Location"))
+                continue
+            if r.status in (403,429):
+                raise ValueError("GitHub rate limited. Try later.")
+            if r.status!=200 or int(r.getheader("Content-Length",0))>limit:
+                raise ValueError("Release unavailable or oversized")
+            data=bytearray()
+            while chunk:=r.read(65536):
+                data.extend(chunk)
+                if len(data)>limit:
+                    raise ValueError("Release too large")
+                if progress:
+                    progress(len(data))
+            return bytes(data)
+        finally:
+            conn.close()
+    raise ValueError("Too many redirects")
+
+
+def choose(releases, experimental=False):
+    candidates=[]
+    for item in releases:
+        tag=item["tag_name"]
+        if item.get("draft") or not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?",tag):
+            continue
+        if not experimental and (item.get("prerelease") or "-" in tag):
+            continue
+        notes=item.get("body") or ""
+        minimum=re.search(r"(?m)^Minimum accelerator version ([0-9.]+)$",notes)
+        if minimum and version(minimum[1])>version(VERSION):
+            continue
+        target=tag[1:]
+        name=(f"CodexLocalAccelerator-Setup-{target}-x64.exe" if WINDOWS
+              else f"CodexLocalAccelerator-Linux-{target}.tar.gz")
+        asset=next((x for x in item["assets"] if x["name"]==name),None)
+        if not asset or not 0<asset["size"]<=LIMIT:
+            continue
+        url=f"https://github.com/{REPO}/releases/download/{tag}/{name}"
+        if asset["browser_download_url"]!=url or not re.fullmatch(r"sha256:[0-9a-f]{64}",asset.get("digest") or ""):
+            continue
+        candidates.append(dict(latest=target,available=version(target)>version(VERSION),notes=notes[:4000],
+                               size=asset["size"],sha=asset["digest"][7:],url=url))
+    return max(candidates,key=lambda x:version(x["latest"]),default={"available":False})
+
+
+def state_info(state):
+    config=json.loads(read(state/"update-options.json") or b"{}")
+    return {**DEFAULT,**config},json.loads(read(state/CHANNEL) or b"{}")
+
+
+def product(state):
+    return json.loads(read(state/"installed.json") or b"{}").get("product",{})
+
+
+def status(state):
+    settings, result = state_info(state)
+    installed = product(state)
+    return dict(options=settings, result=result, maintenance=bool(installed), previous=installed.get("previous"),
+                auto_install=False, signing_available=bool(PUBLISHER_THUMBPRINT))
+
+
+def verify(path, info):
+    if (path.resolve()!=path or path.stat().st_nlink!=1 or path.stat().st_size!=info["size"]
+            or info["size"]>LIMIT or digest(read(path))!=info["sha"]):
+        raise ValueError("Package checksum or size mismatch")
+    if not WINDOWS:
+        return "Checksum matched. Manual Linux installation only."
+    shell=Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
+    code=("$s=Get-AuthenticodeSignature -LiteralPath $env:CLA_FILE;"
+          "Write-Output ($s.Status.ToString()+'|'+$s.SignerCertificate.Thumbprint)")
+    line=subprocess.check_output([str(shell),"-NoProfile","-NonInteractive","-Command",code],
+        env=dict(os.environ,CLA_FILE=str(path)),creationflags=HIDDEN,timeout=15,text=True).strip()
+    if line=="NotSigned|":
+        return "Unsigned. SHA-256 matched. Manual approval required."
+    if not line.startswith("Valid|"):
+        raise ValueError("Invalid Authenticode signature")
+    return "Valid Authenticode signature. Publisher approval required."
+
+
+def check(state, download=False):
+    with lease(state/"update.lock"):
+        settings,_=state_info(state)
+        info=dict(checked=int(time.time()),status="Checking")
+        flag=state/"cancel-update"
+        flag.unlink(missing_ok=True)
+        def save():
+            replace(state/CHANNEL,encode(info))
+        def progress(n):
+            if flag.exists():
+                raise ValueError("Cancelled")
+            info.update(received=n,status="Downloading")
+            save()
+        save()
+        try:
+            info.update(choose(json.loads(fetch(API,3<<20)),settings["experimental"]))
+            info["status"]="Available" if info["available"] else "No compatible newer release"
+            if info["available"] and (download or settings["download"]):
+                if shutil.disk_usage(state).free<info["size"]+(128<<20):
+                    raise ValueError("Insufficient staging space")
+                folder=control.safe_dir(state/"updates")
+                path=folder/("setup.exe" if WINDOWS else "linux.tar.gz")
+                data=fetch(info["url"],info["size"],progress)
+                if len(data)!=info["size"] or digest(data)!=info["sha"]:
+                    raise ValueError("Download truncated or incorrect SHA-256")
+                if flag.exists():
+                    raise ValueError("Cancelled")
+                replace(path,data)
+                info.update(verification=verify(path,info),status="Ready for review")
+        except ValueError as exc:
+            info["status"]=str(exc)[:160]
+        except Exception:
+            info["status"]="Network or verification failure. Retry later."
+        finally:
+            save()
+
+
+def schedule(state, manual=False, download=False):
+    settings,last=state_info(state)
+    if not manual and (not settings["check"] or time.time()-last.get("checked",0)<settings["interval"]*3600):
+        return
+    def run():
+        try:
+            check(state,download)
+        except BlockingIOError:
+            pass
+    threading.Thread(target=run,daemon=True).start()
+
+
+def command(state, action, changes):
+    if action=="update-options":
+        if (not isinstance(changes,dict) or changes.keys()!=DEFAULT.keys() or
+                type(changes["interval"]) is not int or not 1<=changes["interval"]<=720 or
+                any(type(v) is not bool for k,v in changes.items() if k!="interval")):
+            raise ValueError("Invalid update preferences")
+        with lease(state/"update.lock"):
+            replace(state/"update-options.json",encode(changes))
+            replace(state/CHANNEL,None)
+        return "Updated release preferences"
+    if action=="update-cancel":
+        (state/"cancel-update").touch()
+        return "Cancellation requested"
+    if action in ("update-check","update-download"):
+        schedule(state,True,action=="update-download")
+        return "Check underway. Refresh to see the result."
+    if not WINDOWS:
+        raise ValueError("Use the Linux maintenance script")
+    with lease(state/"update.lock"), worker_slot(state,8,True):
+        owner=product(state)
+        if not owner:
+            raise ValueError("Use the full installer for maintenance")
+        args=["/home="+str(state.parent)]
+        if action in ("update-repair","update-rollback"):
+            key="Maintenance.exe" if action=="update-repair" else "Previous.exe"
+            exe=Path(owner["market"])/key
+            if not owner["files"].get(key) or digest(read(exe))!=owner["files"][key]:
+                raise ValueError("Owned installer unavailable. Use the release recovery guide.")
+            args.append("/repair" if action=="update-repair" else "/restore")
+        elif action=="update-install":
+            settings,info=state_info(state)
+            if info.get("status")!="Ready for review":
+                raise ValueError("Download and verify first")
+            latest=choose(json.loads(fetch(API,3<<20)),settings["experimental"])
+            if not latest["available"] or info["sha"]!=latest["sha"]:
+                raise ValueError("Release changed. Check again.")
+            exe=state/"updates/setup.exe"
+            message=verify(exe,latest)
+            import ctypes
+            question=f"{message}\\nOpen GitHub release {latest['latest']}?\\nSHA-256 {latest['sha']}"
+            if ctypes.windll.user32.MessageBoxW(None,question,"Review installer",0x134)!=6:
+                raise ValueError("Cancelled")
+            if digest(read(exe))!=latest["sha"]:
+                raise ValueError("Staged package changed")
+        else:
+            raise ValueError("Unknown update action")
+        subprocess.Popen([str(exe),*args],cwd=state,stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    return "Installer opened. Finish setup and reopen Codex to verify activation."

@@ -30,7 +30,7 @@ details{margin:12px 0}summary{cursor:pointer;font-weight:600}footer{margin-top:2
 const $=s=>document.querySelector(s), embedded=window.parent!==window, token=location.hash.slice(1);
 if(!embedded) history.replaceState(null,'','/');
 let state, tab='Overview', busy=false, period='all', project=null, seq=0;
-const pending=new Map(), tabs=['Overview','Projects','Settings','Statistics'];
+const pending=new Map(), tabs=['Overview','Projects','Settings','Statistics','Maintenance'];
 function rpc(method,params){
  return new Promise((resolve,reject)=>{
   const id=++seq;
@@ -86,8 +86,9 @@ function render(){
  const s=state;$('#badge').textContent='';node($('#badge'),'span',s.settings.enabled?'Acceleration on':'Acceleration off','pill '+(s.settings.enabled?'green':''));
  $('nav').replaceChildren();for(const t of tabs)button($('nav'),t,()=>{tab=t;note('');render()}).setAttribute('aria-current',tab===t);
  $('#view').replaceChildren();
+ if(s.updates.options.notify&&s.updates.result.available)node($('#view'),'p','A release is available. Review Maintenance.');
  if(s.error)node($('#view'),'p','Last error · '+s.error,'warn');
- ({Overview:overview,Projects:projects,Settings:settings,Statistics:stats})[tab](s)
+ ({Overview:overview,Projects:projects,Settings:settings,Statistics:stats,Maintenance:maintenance})[tab](s)
 }
 function overview(s){
  const a=section('Ollama server'),g=grid(a),h=s.hardware,c=s.settings;
@@ -162,6 +163,27 @@ function projects(s){
   },'primary');
   button(actions,'Remove Project',()=>approve('Forget this grant? Files will stay intact.\n'+item.path,'remove',{path:item.path}),'danger')
  }
+}
+function maintenance(s){
+ const a=section('Updates and maintenance'),g=grid(a),u=s.updates,v=u.options,t=u.result;
+ cell(g,'Installed product',s.versions.product);cell(g,'Bridge / plugin',s.versions.bridge+' / '+(s.installation==='Plugin'?s.versions.plugin:'direct'));
+ cell(g,'Compatible release',t.latest||'None found');cell(g,'Channel',v.experimental?'Preview + stable':'Stable');
+ cell(g,'Last check',t.checked?new Date(t.checked*1000).toLocaleString():'Pending');cell(g,'Status',t.status);
+ cell(g,'Download',t.received?t.received+' / '+t.size+' bytes':'—',t.received/t.size*100);
+ cell(g,'Previous setup',u.previous||'None');if(t.verification)node(a,'p',t.verification,'warn');
+ const h=grid(a),opts={};for(const [k,l] of Object.entries({check:'Automatic checks',download:'Automatic downloads',experimental:'Include previews',notify:'Notify on updates'}))opts[k]=check(h,l,v[k]);
+ const hours=number(h,'Check interval · hours',v.interval);
+ node(a,'p','Automatic installation unavailable without a pinned publisher. Updates require your approval. Reopen Codex after maintenance.','muted');
+ const x=row(a);button(x,'Save Preferences',()=>approve('Change GitHub release preferences?','update-options',{interval:+hours.value,...Object.fromEntries(Object.entries(opts).map(([k,i])=>[k,i.checked]))}));
+ button(x,'Refresh',()=>run());sep(a);
+ const y=row(a);for(const [k,l] of [['check','Check for Updates'],['download','Download Update'],['cancel','Cancel Update'],['install','Update Now'],['repair','Repair Installation'],['rollback','Rollback']]){
+  if(['install','repair','rollback'].includes(k)&&(!s.windows||!u.maintenance))continue;
+  if(k==='rollback'&&!u.previous)continue;
+  button(y,l,()=>approve(l+'?','update-'+k))
+ }
+ const d=node(a,'details');node(d,'summary','View Release Notes');node(d,'pre',t.notes||'No release notes retrieved.');
+ const about=section('About');node(about,'p','Codex Local Accelerator · statist1c · Smart Hybrid Bridge');
+ node(about,'p','Protocol '+s.versions.protocol+' · Settings '+s.versions.settings+' · Statistics '+s.versions.statistics);
 }
 function stats(s){
  const a=section('Local measurements'),r=grid(a),v=s.stats,o=v.outcomes||{};

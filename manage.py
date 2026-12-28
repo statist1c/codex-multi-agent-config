@@ -203,7 +203,7 @@ def plan(home, options):
         f"args = {json.dumps(args, ensure_ascii=False)}\n"
         f"tool_timeout_sec = {worker.timeout + 60}"
     )
-    policy = (ROOT / POLICIES[values["mode"]]).read_text(encoding="utf-8")
+    policy = (ROOT / POLICIES.get(values["mode"],"AGENTS.smart.md")).read_text(encoding="utf-8")
     blocks = {"config.toml": block("config.toml", snippet), "AGENTS.md": block("AGENTS.md", policy)}
     for name in SHARED:
         desired[name] += blocks[name]
@@ -268,7 +268,8 @@ def maintain(home, options):
 
 def inspect_service(home, options):
     state = home / STATE
-    settings = json.loads(read(state / "settings.json") or b"{}")
+    import control
+    settings = control.unpack(json.loads(read(state / "settings.json") or b"{}"))
     api = Ollama(options.host or settings.get("host", DEFAULT_HOST))
     model = options.model or settings.get("model", DEFAULT_MODEL)
     if options.action == "diagnostics":
@@ -281,16 +282,20 @@ def inspect_service(home, options):
     else:
         if not (home / OWNER).is_file():
             raise ValueError("Install the bridge before benchmarking")
+        import service, worker
+        target=worker.Worker(state,settings)
+        target.api=api
         with worker_slot(state, 8, True):
+            target.current()
             for size in options.contexts or [settings.get("context", DEFAULT_CONTEXT)]:
                 if options.retrieval:
                     for effort in options.retrieval:
-                        result = api.benchmark(model, size, effort=effort)
+                        result = service.measure(target,model, size, effort=effort)
                         statistics(state, "retrieval", result)
                         print(json.dumps(result), flush=True)
                     continue
                 for case in (workloads.CASES if options.suite else [None]):
-                    result = api.benchmark(model, size, case)
+                    result = service.measure(target,model, size, case)
                     statistics(state, "suite" if case else "benchmark", result)
                     print(json.dumps(result), flush=True)
 

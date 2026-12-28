@@ -1,3 +1,11 @@
+# Codex Local Accelerator 2.4.0 · Preview
+
+- Added Auto and optional Local-First, bounded read-only text generation, shorter routing guidance and exact log ID evidence.
+- Added host project discovery, reviewed test recommendations, activation switches and separate edit permissions.
+- Added live progress and cancellation, activity history, hardware and model controls, scored benchmarks, preferences, Gaming and optional tray startup.
+- Added a publication journal and restrictive compatibility settings for older release rollback.
+- Prepared an opt-in signing job. Windows binaries remain unsigned. [Validation](docs/validation-24.md) · [Code signing policy](docs/signing.md)
+
 # Codex Local Accelerator 2.3.1 · Windows preview
 
 - Fixed a Windows PowerShell module conflict when a panel launched from PowerShell 7 verifies an update. Use the system Authenticode module and stop with a specific error if Windows cannot load it.

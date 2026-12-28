@@ -46,6 +46,7 @@ def feedback(state, project, delegation_id, outcome, reason="unknown"):
             data = dict(delegation_id=delegation_id, project=project, outcome=outcome, reason=reason,
                         session_id=item.get("session_id"))
             db.execute("INSERT INTO events VALUES(?,?,?)", (int(time.time()),kind,json.dumps(data)))
+        notice(state,outcome,**data)
         return {"recorded": True}
     finally:
         db.close()
@@ -88,10 +89,14 @@ def recommend(worker, category, complexity, context, reasoning, override="auto")
     from local import hardware
     answer = lambda route, why, n=0: dict(recommendation=route, basis=why, samples=n,
                                           context=context, reasoning=reasoning)
+    if worker.values.get("mode")=="cloud" and complexity!="exact":
+        return answer("primary","Cloud Only")
     if complexity == "critical":
         return answer("primary","Sensitive or complex task")
     if complexity == "exact" and worker.tools:
         return answer("deterministic","Exact processing is available")
+    if worker.values.get("paused_inference") or worker.values.get("performance")=="gaming":
+        return answer("primary","Inference paused")
     if override == "primary" or worker.values.get("mode") == "hybrid" and override == "auto":
         return answer("primary","Explicit preference or cloud-first policy")
     if (worker.state / "paused").exists():
@@ -102,6 +107,10 @@ def recommend(worker, category, complexity, context, reasoning, override="auto")
         if worker.model not in ids:
             return answer("primary","Local model unavailable or lacks version identity")
         snapshot = hardware()
+        resident=worker.api.residency(worker.model) if worker.values.get("mode")=="auto" else {}
+        if resident.get("resident") and worker.values.get("automatic_hardware",True) and (
+                resident.get("cpu_offload") and worker.values.get("gpu",True)):
+            return answer("primary","CPU offload detected. Check model and GPU capacity first.")
         if snapshot.get("ram_free_mib",4096) < 2048 or (
                 snapshot.get("vram_free_mib",2048) < 768 and not worker.api.residency(worker.model)["resident"]):
             return answer("primary","Memory pressure")
@@ -136,8 +145,114 @@ def recommend(worker, category, complexity, context, reasoning, override="auto")
         if (decision in ("rejected","corrected") or status in ("timeout","failed","partial","escalate")
                 or item.get("verified") is False or item.get("failed_commands")):
             bad += 1
-        elif escalation or item.get("retries") or item.get("seconds",0) > 90:
+        elif item.get("command_review") or item.get("context_warning"):
+            bad += .75
+        elif escalation or item.get("retries") or item.get("seconds",0)>90 or item.get("coordination_seconds",0)>10:
             bad += .25
     if bad/n >= .4:
         return answer("primary","Repeated failures or costly corrections in recent matching work",n)
     return answer("local","Routine task without a repeated failure pattern. Verify the report.",n)
+
+
+# The activity view spans stdio processes. Only non-content fields go into the timeline.
+SAFE = {"project","category","model","context","reasoning","device","loaded_context","preload_ms",
+        "delegation_id","input_tokens","output_tokens","cached_input_tokens","verified","seconds",
+        "outcome","route","operation","recommendation","partial_publication","generation_wall_seconds"}
+
+
+def connect(state):
+    from contextlib import closing
+    target=state/"activity.sqlite3"
+    if target.resolve()!=target or target.exists() and target.stat().st_nlink!=1:
+        raise ValueError("Invalid activity database")
+    db=sqlite3.connect(target,timeout=2)
+    db.execute("CREATE TABLE IF NOT EXISTS active(id TEXT PRIMARY KEY,started REAL,stage TEXT,data TEXT,cancel INTEGER)")
+    db.execute("CREATE TABLE IF NOT EXISTS recent(at REAL,kind TEXT,data TEXT)")
+    return closing(db)
+
+
+def notice(state,kind,**data):
+    try:
+        with connect(state) as db,db:
+            db.execute("INSERT INTO recent VALUES(?,?,?)",(time.time(),kind,json.dumps(
+                {k:v for k,v in data.items() if k in SAFE})))
+            db.execute("DELETE FROM recent WHERE rowid <= (SELECT max(rowid)-120 FROM recent)")
+    except (OSError,ValueError,sqlite3.Error):
+        pass
+
+
+def timeline(state):
+    result=[]
+    with connect(state) as db:
+        with db:
+            db.execute("DELETE FROM active WHERE started<?",(time.time()-3700,))
+        for key,start,stage,data,cancel in db.execute("SELECT * FROM active ORDER BY started LIMIT 16"):
+            result.append(dict(json.loads(data),delegation_id=key,started=start,stage=stage,cancelling=bool(cancel)))
+        recent=[dict(json.loads(data),at=at,kind=kind) for at,kind,data in db.execute(
+            "SELECT at,kind,data FROM recent ORDER BY rowid DESC LIMIT 100")]
+    return dict(active=result,recent=recent)
+
+
+def cancel_task(state,key):
+    with connect(state) as db,db:
+        if not db.execute("UPDATE active SET cancel=1 WHERE id=?",(key,)).rowcount:
+            raise ValueError("Task already finished")
+    return "Cancellation requested"
+
+
+class Activity:
+    """Cooperative cancellation, including when a second panel runs in another process."""
+    def __init__(self,state,stop,metrics):
+        self.state,self.stop,self.data=state,stop,metrics
+        self.key=metrics["delegation_id"]
+        self.check_at=0
+        self.started=time.time()
+
+    def stage(self,stage):
+        with connect(self.state) as db,db:
+            db.execute("""INSERT INTO active VALUES(?,?,?,?,0) ON CONFLICT(id) DO UPDATE
+                SET stage=excluded.stage,data=excluded.data""",
+                (self.key,self.started,stage,json.dumps({k:v for k,v in self.data.items() if k in SAFE})))
+        notice(self.state,stage,**self.data)
+
+    def is_set(self):
+        if time.monotonic()>=self.check_at:
+            self.check_at=time.monotonic()+.2
+            with connect(self.state) as db:
+                if db.execute("SELECT cancel FROM active WHERE id=?",(self.key,)).fetchone()==(1,):
+                    self.stop.set()
+        return self.stop.is_set()
+
+    def close(self):
+        with connect(self.state) as db,db:
+            db.execute("DELETE FROM active WHERE id=?",(self.key,))
+
+
+def sizing(worker,category,context=None,effort=None,minimum=0):
+    code=category in ("coding","android","tests","mgu","python")
+    budget=context or min(worker.context,max(minimum,16384 if code else 8192))
+    effort=effort or (worker.reasoning if worker.reasoning!="auto" else "medium" if code else "low")
+    return budget,effort
+
+
+def guidance(worker,category="general",complexity="routine",context=None,effort=None,override="auto"):
+    """Bounded advice, never grants or mutates preferences."""
+    budget,effort=sizing(worker,category,context,effort)
+    route=recommend(worker,category,complexity,budget,effort,override)
+    if route["recommendation"]=="local":
+        from control import admission
+        try:
+            admission(worker.values)
+        except ValueError as exc:
+            route.update(recommendation="primary",basis=str(exc))
+    return dict(route,model=worker.model,tools=worker.tools,corrections=min(worker.corrections,1),
+                keep_alive=worker.keep_alive,device="Ollama · verify residency")
+
+
+def efficiency(db):
+    result={}
+    for field in ("model","device","route"):
+        result["by_"+field]=dict(db.execute(f"""SELECT json_extract(data,'$.{field}'), count(*)
+            FROM events WHERE kind IN ({','.join('?' for _ in KINDS)})
+            AND json_extract(data,'$.{field}') IS NOT NULL GROUP BY 1 LIMIT 40""",KINDS))
+    return result

@@ -138,6 +138,9 @@ def serve(state):
         env.update(OLLAMA_MODELS=str(folder))
         temp = safe_dir(folder.parent / "tmp")
         env.update(TEMP=str(temp), TMP=str(temp))
+    if not values.get("gpu",True):
+        env.update(CUDA_VISIBLE_DEVICES="-1",ROCR_VISIBLE_DEVICES="-1",HIP_VISIBLE_DEVICES="-1",
+                   OLLAMA_VULKAN="0")
     env.update(OLLAMA_HOST=api.url, OLLAMA_NO_CLOUD="1", OLLAMA_NUM_PARALLEL="1",
                OLLAMA_MAX_LOADED_MODELS="1", OLLAMA_CONTEXT_LENGTH=str(values["context"]),
                OLLAMA_KEEP_ALIVE=str(values["keep_alive"])+"s" if values.get("idle", True) else "-1")
@@ -155,7 +158,7 @@ def serve(state):
                         if path != Path(binary).resolve():
                             raise ValueError("Executable mismatch")
                         replace(state / "server.json", encode(dict(pid=child.pid, url=api.url,
-                                created=born, exe=str(path), file=fingerprint(path))))
+                                gpu=values.get("gpu",True),created=born, exe=str(path), file=fingerprint(path))))
                     break
                 time.sleep(.15)
             else:
@@ -240,6 +243,9 @@ def stop(worker):
 def action(worker, name):
     with worker_slot(worker.state, 8, True):
         worker.current()
+        if name in ("load","auto","benchmark"):
+            from control import admission
+            admission(getattr(worker,"values",{}))
         if name in ("stop", "restart"):
             result = stop(worker)
             if name == "stop":
@@ -248,6 +254,8 @@ def action(worker, name):
             return start(worker, name == "auto")
         if name == "free":
             return unload(worker)
+        if name in ("load","benchmark"):
+            permitted(worker)
         if name == "load":
             import threading
             from local import pressure
@@ -256,14 +264,130 @@ def action(worker, name):
             pressure(hardware(),worker.api.residency(worker.model),worker.context,limits.get("model_mib"))
             worker.api.allocate(worker.model,worker.context,worker.keep_alive,time.monotonic()+120,threading.Event())
             result=worker.api.residency(worker.model)
+            permitted(worker,result)
             if not result.get("resident"):
                 raise ValueError("Residency not confirmed")
             return result
         if name == "benchmark":
-            result = worker.api.benchmark(worker.model, worker.context)
+            result = measure(worker,worker.model,worker.context)
             statistics(worker.state, "benchmark", result)
             return result
         raise ValueError("Unknown server action")
+
+
+def permitted(w,resident=None):
+    """Check policy before preloading and require affirmative placement before generation."""
+    from control import admission,device
+    values=getattr(w,"values",{})
+    admission(values)
+    gpu,cpu=values.get("gpu",True),values.get("cpu",True)
+    if not gpu:
+        if not ownership(w.state,w.api) or json.loads(read(w.state/"server.json")).get("gpu",True):
+            raise ValueError("CPU only requires restarting the dedicated managed server with GPU off")
+        if resident is not None and device(resident)!="CPU":
+            raise ValueError("CPU placement could not be verified")
+    if not cpu and resident is not None and (device(resident)!="GPU" or resident.get("cpu_offload") is not False):
+        raise ValueError("Full GPU placement required. Reduce context or free VRAM.")
+
+
+def measure(w,model,context,case=None,effort=None,stop=None):
+    import threading
+    permitted(w)
+    stop=stop or threading.Event()
+    if not w.values.get("gpu",True) or not w.values.get("cpu",True):
+        from local import pressure
+        limits={}
+        w.api.verify(model,effort,limits)
+        pressure(hardware(),w.api.residency(model),context,limits.get("model_mib"))
+        w.api.allocate(model,context,w.keep_alive,time.monotonic()+120,stop)
+        permitted(w,w.api.residency(model))
+    result=w.api.benchmark(model,context,case,effort,stop)
+    permitted(w,result)
+    return result
+
+
+def details(w,model):
+    limits={}
+    w.api.verify(model,limits=limits)
+    info=w.api.request("show",{"model":model})
+    maximum=max((v for k,v in info.get("model_info",{}).items()
+                 if k.endswith(".context_length") and type(v) is int),default=None)
+    return dict(model=model,quantization=info.get("details",{}).get("quantization_level"),
+                maximum=maximum,runtime=online(w.api),**limits)
+
+
+def identity(w,model):
+    import devices
+    hw=devices.report()
+    return dict(details(w,model),**{k:hw.get(k) for k in ("gpu","cpu","vram_mib","nvidia_driver","ram_mib")},
+                permissions=[w.values.get(k,True) for k in ("gpu","cpu")])
+
+
+def history(state):
+    return json.loads(read(state/"benchmarks.json") or b"[]")
+
+
+def start_benchmark(w,options):
+    import threading,uuid,workloads,outcomes,control
+    from local import integer,model_id
+    mode=options.get("suite","quick")
+    model=model_id(options.get("model",w.model))
+    context=integer(options.get("context",w.context),2048,65536)
+    cases={"quick":["python"],"complete":list(workloads.CASES),"retrieval":["retrieval"]}.get(mode)
+    if not cases or mode=="retrieval" and context<8192:
+        raise ValueError("Select a supported benchmark. Retrieval requires at least 8K.")
+    permitted(w)
+    key=uuid.uuid4().hex
+    job=outcomes.Activity(w.state,threading.Event(),dict(delegation_id=key,model=model,context=context,category="benchmark"))
+    def run():
+        try:
+            with worker_slot(w.state,8,True),worker_slot(w.state,8,True,prefix="task"):
+                w.current()
+                job.stage("Benchmark · inventory")
+                config=identity(w,model)
+                samples=[]
+                for i,case in enumerate(cases,1):
+                    if job.is_set():
+                        raise InterruptedError()
+                    w.current()
+                    job.stage(f"Benchmark · {i}/{len(cases)} · {case}")
+                    result=measure(w,model,context,case if case!="retrieval" else None,
+                                   "low" if case=="retrieval" else None,job)
+                    if job.is_set():
+                        raise InterruptedError()
+                    result["device"]=control.device(result)
+                    statistics(w.state,"benchmark",result)
+                    samples.append(result)
+                if job.is_set():
+                    raise InterruptedError()
+                record=dict(id=key,at=int(time.time()),config=config,context=context,suite=mode,samples=samples)
+                replace(w.state/"benchmarks.json",encode([record,*history(w.state)[:14]]))
+                job.stage("Benchmark complete · refresh results")
+        except InterruptedError:
+            job.stage("Benchmark cancelled")
+        except (ValueError,OSError,KeyError,TypeError):
+            job.stage("Benchmark failed · check server, task slots, device and model")
+        finally:
+            job.close()
+    with worker_slot(w.state,8,True):
+        w.current()
+        details(w,model)
+    threading.Thread(target=run,daemon=True).start()
+    return "Benchmark requested. Follow or cancel in Activity and refresh results when complete."
+
+
+def recommendation(w,key):
+    item=next((x for x in history(w.state) if x["id"]==key),None)
+    if not item or item["suite"]!="complete" or len(item["samples"])<5:
+        raise ValueError("Run a complete benchmark first")
+    settings=item["config"]
+    if (time.time()-item["at"]>30*86400 or not settings.get("model_digest") or
+            identity(w,settings["model"])!=settings):
+        raise ValueError("Stale results. Repeat after model, runtime or device changes.")
+    if not all(s.get("correct") and s["device"]=="GPU" and s.get("tokens_per_second")
+               and s.get("loaded_context",0)>=item["context"] for s in item["samples"]):
+        raise ValueError("Require correct answers and confirmed GPU residency at this context")
+    return dict(model=settings["model"],context=item["context"],workers=1)
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@ NAME = "Codex Local Accelerator"
 VERSION = engine.VERSION
 EXE = "Maintenance.exe"
 OLDER = "Previous.exe"
-DATA = ("settings.json", "statistics.sqlite3", "evidence.sqlite3", "ollama.log",
+DATA = ("benchmarks.json", "activity.sqlite3", "observed.json", "settings.json", "statistics.sqlite3", "evidence.sqlite3", "ollama.log",
         "ollama.previous.log", "usage-summary.json", "server.json", "last-start", "paused",
         "maintenance.json", "update-state.json", "update-options.json", "installed.json")
 
@@ -216,7 +216,7 @@ def deploy(home, opts):
             w = manage.Worker(state, control.load(state)[0])
             if service.ownership(state,w.api):
                 raise ValueError("Stop the managed server first. External services are left alone.")
-            for marker, kind in [("menu","menu"),("shortcuts",False),("login",True)]:
+            for marker, kind in [("menu","menu"),("shortcuts",False),("login",True),("tray","tray")]:
                 if (state/(marker+".json")).exists():
                     shortcuts.update(state,kind,False,base,check=True)
         # Run the ownership and config preflight before any side effects.
@@ -230,7 +230,7 @@ def deploy(home, opts):
                         raise ValueError("Concurrent package change")
                     if files.get(name) != snapshot[name]:
                         replace(target(base,name),files.get(name))
-                for flag, kind, marker in [(opts.menu,"menu","menu"),(opts.desktop,False,"shortcuts"),(opts.login,True,"login")]:
+                for flag, kind, marker in [(opts.menu,"menu","menu"),(opts.desktop,False,"shortcuts"),(opts.login,True,"login"),(getattr(opts,"traylogin",False),"tray","tray")]:
                     if flag and not (state/(marker+".json")).exists():
                         changed_links.append(kind)
                         shortcuts.update(state,kind,True,base)
@@ -253,7 +253,7 @@ def deploy(home, opts):
                     engine.cli(home,"add",engine.PLUGIN)
             raise
         if removing:
-            for marker, kind in [("menu","menu"),("shortcuts",False),("login",True)]:
+            for marker, kind in [("menu","menu"),("shortcuts",False),("login",True),("tray","tray")]:
                 if (state/(marker+".json")).exists():
                     shortcuts.update(state,kind,False,base)
             register(home,base,True)
@@ -272,6 +272,8 @@ def deploy(home, opts):
             with contextlib.suppress(OSError):
                 replace(state/"maintenance.json",encode(dict(action=action,version=VERSION,result="verified",at=int(time.time()))))
         print(action,"verified",VERSION)
+    if WINDOWS and not removing and getattr(opts,"tray",False):
+        shortcuts.tray(state,True)
     if opts.open and WINDOWS and not removing:
         subprocess.Popen([str(Path(sys.executable).with_name("pythonw.exe")),"-I","-B","-S",str(state/"panel.py"),
                           "panel",str(state)],creationflags=HIDDEN,stdin=subprocess.DEVNULL,
@@ -285,7 +287,7 @@ def main():
     for name in ("directory","setup","models","endpoint"):
         parser.add_argument("--"+name)
     parser.add_argument("--context",type=int)
-    for name in ("auto","menu","desktop","login","migrate","open","restore"):
+    for name in ("auto","menu","desktop","login","tray","traylogin","migrate","open","restore"):
         parser.add_argument("--"+name,action="store_true")
     parser.add_argument("--purge",choices=["DELETE-ACCELERATOR-DATA"])
     options=parser.parse_args()

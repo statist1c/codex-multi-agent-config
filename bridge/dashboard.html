@@ -21,8 +21,21 @@ input:checked:before{transform:translateX(14px)}.path,pre{font:13px/1.6 Consolas
 pre:not(:empty),#feedback:not(:empty){border-radius:9px;background:#dcf4ea;padding:12px;margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 #feedback.error{background:#ffe5de;color:#8f2820}.warn{color:#8f2820}hr{border:0;border-top:1px solid #e4ece9;margin:17px 0}
 details{margin:12px 0}summary{cursor:pointer;font-weight:600}footer{margin-top:22px;color:#607775;font-size:12px}
+textarea{font:13px/1.5 Consolas,monospace;width:100%;height:130px;border-radius:8px}
+section>p,details>p,details>label,section>label{margin:9px 0}
+details>button,section>button{margin:6px 6px 6px 0}
+:focus-visible{outline:3px solid #269987;outline-offset:3px}
+:root[data-theme=dark]{color-scheme:dark;--dark-bg:#111b20;--dark-card:#1b292e;--dark-text:#e3efef;--dark-muted:#acc6c6;--dark-border:#425559}
+@media(prefers-color-scheme:dark){:root[data-theme=system]{color-scheme:dark;--dark-bg:#111b20;--dark-card:#1b292e;--dark-text:#e3efef;--dark-muted:#acc6c6;--dark-border:#425559}}
+body{background:var(--dark-bg,#f2f5f4);color:var(--dark-text,#1a3534)}
+section,button:not(.primary),input:not([type=checkbox]),select{background:var(--dark-card,white);border-color:var(--dark-border,#cedbd7)}
+small,.muted,label,label.check,nav button,footer{color:var(--dark-muted,#516969)}
+nav [aria-current=true]{color:var(--dark-text,#075b50);border-bottom-color:#14aa93}
+button:not(.primary):hover{background:var(--dark-border,#e2f5ec)}
+pre:not(:empty),#feedback:not(:empty){color:#12382d}
+.warn,.danger{color:var(--dark-text,#8f2820)}
 </style></head>
-<body><main><header><div class="symbol">»</div><div><h1>Codex Local Accelerator</h1><small>Smart Hybrid 2.3 · Local controls</small></div><div id="badge" class="end"></div></header>
+<body><main><header><div class="symbol">»</div><div><h1>Codex Local Accelerator</h1><small>Smart Hybrid 2.4 · Local controls</small></div><div id="badge" class="end"></div></header>
 <nav></nav><div id="feedback" aria-live="polite">Connecting to the local bridge…</div><div id="view"></div>
 <footer>Local inference via Ollama · Tool results shared with your primary model may enter the cloud conversation.</footer>
 </main><script>
@@ -30,7 +43,7 @@ details{margin:12px 0}summary{cursor:pointer;font-weight:600}footer{margin-top:2
 const $=s=>document.querySelector(s), embedded=window.parent!==window, token=location.hash.slice(1);
 if(!embedded) history.replaceState(null,'','/');
 let state, tab='Overview', busy=false, period='all', project=null, seq=0;
-const pending=new Map(), tabs=['Overview','Projects','Settings','Statistics','Hardware','Maintenance'];
+const pending=new Map(), tabs=['Overview','Projects','Activity','Settings','Statistics','Hardware','Models','Benchmarks','Maintenance'];
 function rpc(method,params){
  return new Promise((resolve,reject)=>{
   const id=++seq;
@@ -47,7 +60,7 @@ function receive(result){
 }
 async function run(action='refresh',changes={}){
  if(busy)return;
- const request={action,changes,period,project,revision:state?.revision};
+ const request={action,changes,period,project,revision:state?.revision,ui:state?.ui};
  busy=true;document.querySelectorAll('button,input,select').forEach(e=>e.disabled=true);note('Working…');
  try{
   let data;
@@ -58,11 +71,13 @@ async function run(action='refresh',changes={}){
    data=await r.json()
   }
   if(data.failure)throw Error(data.failure);
+  if(action==='recommendation'){data.recommendation=data.result;data.result='Review measured candidate below'}
+  if(action==='usage'){data.limits=data.result;data.result='Observed account usage. Changes include unrelated work.'}
   if(action==='hardware'){
    data.sample=data.result;data.result='Device counters sampled at '+new Date().toLocaleTimeString()
   }
-  state=data;render();note(typeof data.result==='object'&&data.result?JSON.stringify(data.result,null,2):data.result||'');
- }catch(e){note(e.message+' Refresh to check the latest state.',true)}
+  state=data;render();note(action==='detect'?'Detection complete':typeof data.result==='object'&&data.result?JSON.stringify(data.result,null,2):data.result||'');
+ }catch(e){if(state)render();note(e.message+' Refresh to check the latest state.',true)}
  finally{busy=false;document.querySelectorAll('button,input,select').forEach(e=>e.disabled=false)}
 }
 function node(parent,tag,text='',cls=''){
@@ -86,17 +101,76 @@ function approve(message,action,changes={}){
  if(embedded||confirm(message))run(action,changes)
 }
 function render(){
- const s=state;$('#badge').textContent='';node($('#badge'),'span',s.settings.enabled?'Acceleration on':'Acceleration off','pill '+(s.settings.enabled?'green':''));
+ const s=state;document.documentElement.dataset.theme=s.settings.theme;$('#badge').textContent='';node($('#badge'),'span',s.settings.enabled?'Acceleration on':'Acceleration off','pill '+(s.settings.enabled?'green':''));
  $('nav').replaceChildren();for(const t of tabs)button($('nav'),t,()=>{tab=t;note('');render()}).setAttribute('aria-current',tab===t);
  $('#view').replaceChildren();
  if(s.updates.options.notify&&s.updates.result.available)node($('#view'),'p','A release is available. Review Maintenance.');
+ if(s.interrupted)node($('#view'),'p',s.interrupted+' interrupted publications. Inspect staging files and publication records before editing.','warn');
  if(s.error)node($('#view'),'p','Last error · '+s.error,'warn');
- ({Overview:overview,Projects:projects,Settings:settings,Statistics:stats,Hardware:hardware,Maintenance:maintenance})[tab](s)
+ ({Overview:overview,Projects:projects,Activity:activity,Settings:settings,Statistics:stats,Hardware:hardware,Models:models,Benchmarks:benchmarks,Maintenance:maintenance})[tab](s)
+}
+let activityType='',activityProject='';
+function activity(s){
+ const a=section('Local activity'),bar=row(a),paused=s.settings.paused_inference;
+ button(bar,paused?'Resume inference':'Pause new delegations',()=>run('settings',{paused_inference:!paused}));
+ button(bar,'Refresh',()=>run());button(bar,'Open diagnostics',()=>run('diagnostics'));
+ button(bar,'Free GPU memory',()=>approve('Unload the selected model?','free'));
+ node(a,'p','Local tasks only · stage and elapsed time are observed. No prompts or source code.','muted');
+ const live=node(a,'div');live.id='live';
+ const b=section('Recent events'),filters=row(b);
+ const scope=select(filters,'Project',[['','All projects'],...s.projects.map(p=>[p.id,p.name])],activityProject);
+ const kind=select(filters,'Event',[['','All events'],...new Set(s.timeline.recent.map(v=>v.kind))],activityType);
+ scope.onchange=kind.onchange=()=>{activityType=kind.value;activityProject=scope.value;drawActivity(s.timeline)};
+ node(b,'div').id='recent';drawActivity(s.timeline)
+}
+function drawActivity(t){
+ const live=$('#live'),recent=$('#recent');if(!live||!recent)return;
+ live.replaceChildren();recent.replaceChildren();
+ const projectName=v=>state.projects.find(i=>i.id===v.project)?.name||'Global';
+ for(const item of t.active){
+  sep(live);node(live,'b',projectName(item)+' · '+item.stage+' · '+Math.max(0,Math.floor(Date.now()/1000-item.started))+' s');
+  node(live,'p',item.delegation_id,'path');
+  const g=grid(live);
+  for(const k of ['category','model','device','reasoning','context','loaded_context','preload_ms','input_tokens','output_tokens'])cell(g,k.replaceAll('_',' '),item[k]);
+  if(item.cancelling)node(live,'p','Cancellation requested');else button(live,'Cancel task',()=>approve('Interrupt this local task? Review any already published files.','cancel',{id:item.delegation_id}),'danger')
+ }
+ if(!t.active.length)node(live,'p','No active local tasks');
+ for(const item of t.recent){
+  if(activityType&&item.kind!==activityType||activityProject&&item.project!==activityProject)continue;
+  const text=[new Date(item.at*1000).toLocaleTimeString(),projectName(item),item.kind,item.operation,item.recommendation,item.category,item.device,item.seconds!=null?item.seconds+' s':'',item.verified===true?'Check passed':item.verified===false?'Check failed':'',item.partial_publication?'Partially published':''].filter(Boolean).join(' · ');
+  node(recent,'p',text)
+ }
+}
+async function poll(){
+ if(!state||busy||document.hidden||tab!=='Activity')return;
+ busy=true;
+ try{
+  const request={action:'activity'};
+  const data=embedded?receive(await rpc('tools/call',{name:'accelerator_panel_action',arguments:{request:JSON.stringify(request)}})):
+    await (await fetch('/action',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(request)})).json();
+  if(data.timeline){state.timeline=data.timeline;drawActivity(data.timeline)}
+ }catch(e){note('Live refresh unavailable. Reopen the panel.',true)}finally{busy=false}
+}
+async function pulse(){await poll();setTimeout(pulse,1000*(state?.settings.refresh||5))}
+setTimeout(pulse,3000)
+function performanceControls(s,parent){
+ const names={auto:'Intelligent Auto',balanced:'Balanced',savings:'Maximum Savings',quality:'Maximum Quality',gaming:'Gaming',battery:'Battery Saver',custom:'Custom'};
+ node(parent,'p','Performance · '+names[s.settings.performance]+(s.settings.performance==='gaming'?' · Local inference paused':''),'muted');
+ const panel=node(parent,'details');node(panel,'summary','Performance profiles');
+ for(const [key,changes] of Object.entries(s.presets)){
+  const line=row(panel),msg=key==='gaming'?'Pause and unload until you leave Gaming':Object.entries(changes).map(([k,v])=>k.replaceAll('_',' ')+' → '+v).join(' · ')||'Keep individual preferences';
+  button(line,names[key],()=>key==='gaming'?approve(msg,'settings',{performance:key}):run('settings',{performance:key,...changes}));
+  node(line,'small',msg)
+ }
+ if(s.settings.performance==='gaming')button(parent,'Restore previous profile',()=>run('settings',{performance:s.previous_profile}),'primary')
 }
 function overview(s){
  const a=section('Ollama server'),g=grid(a),h=s.hardware,c=s.settings;
  cell(g,s.endpoint,s.version?'Online · '+s.version:'Offline');cell(g,'Ownership',s.owner?'Managed · PID '+s.owner:s.version?'External':'No listener verified');
  cell(g,'Active tasks',s.tasks?s.tasks+' active':s.slots?'Busy':'Idle · 0');cell(g,'Start on demand',s.paused?'Paused':c.auto_start?'Enabled':'Off');
+ const demand=check(a,'Start on demand',c.auto_start);
+ demand.onchange=()=>{demand.checked=c.auto_start;run('settings',{auto_start:!c.auto_start})};
+ performanceControls(s,a);
  const actions=row(a);
  for(const [op,title] of [['start','Start Server'],['stop','Stop Server'],['restart','Restart Server'],['load','Load Model'],['free','Free GPU Memory'],['refresh','Refresh Status']]){
   button(actions,title,()=>op==='refresh'?run():approve(title+' at '+s.endpoint+'? Check for external workloads first.',op),op==='start'?'primary':op==='stop'?'danger':'')
@@ -114,11 +188,11 @@ function overview(s){
  cell(m,'GPU residency · CPU offload',s.size_bytes&&s.vram_bytes!=null?Math.round(s.vram_bytes*100/s.size_bytes)+'% · '+(s.cpu_offload?'Yes':'No'):'—');
  node(b,'p',h.recommendation,'muted');
  const t=section(s.installation+' · '+s.sandbox);node(t,'p',s.projects.length?'Review project access and local usage in the tabs above.':'Add a trusted folder in Projects. New folders begin read-only.','muted');sep(t);
- const f=row(t);button(f,'View Logs',()=>run('logs'));button(f,'Run Diagnostics',()=>run('diagnostics'));button(f,'Run Benchmark',()=>approve('Load the selected model and measure local generation?','benchmark'));
+ const f=row(t);button(f,'View Logs',()=>run('logs'));button(f,'Run Diagnostics',()=>run('diagnostics'));button(f,'Run Benchmark',()=>{tab='Benchmarks';render()});
 }
-const modes=[['smart','Smart Hybrid'],['max','Maximum Savings'],['hybrid','Original Hybrid']],levels=['auto','low','medium','high'];
+const modes=[['auto','Auto · recommended'],['local-first','Local-First'],['smart','Smart Hybrid'],['max','Maximum Savings'],['hybrid','Cloud First'],['cloud','Cloud Only']],levels=['auto','low','medium','high'];
 function fields(g,v,local){
- const opts=a=>local?[['','Inherit'],...a]:a;
+ const opts=a=>local?[['','Use global default'],...a]:a;
  const inputs={
  mode:select(g,'Operating mode',opts(modes),v.mode),
  reasoning:select(g,'Reasoning',opts(levels),v.reasoning),
@@ -127,45 +201,186 @@ function fields(g,v,local){
  tools:select(g,'Deterministic tools',opts([['true','On'],['false','Off']]),v.tools)};
  return ()=>Object.fromEntries(Object.entries(inputs).filter(([,i])=>i.value!=='').map(([k,i])=>[k,k==='tools'?i.value==='true':['context','corrections'].includes(k)?Number(i.value):i.value]))
 }
+const confidential=['models_dir','codex','host','windows_sandbox','enabled','sessions','auto_start','discovery','gpu','cpu','release_disable'];
+function exportText(a,title,data){
+ const d=node(a,'details');node(d,'summary',title);
+ const area=node(d,'textarea');area.value=JSON.stringify(data,null,2);area.readOnly=true;
+ button(d,'Select for copying',()=>area.select())
+}
+function savePreferences(s,options,review=false){
+ const changed=Object.fromEntries(Object.entries(options).filter(([k,v])=>s.settings[k]!==v));
+ const keys=Object.keys(changed);
+ if(!keys.length){note('Already up to date');return}
+ if(review||keys.some(k=>confidential.includes(k)))approve('Review settings\n'+keys.map(k=>k+'   '+s.settings[k]+' → '+changed[k]).join('\n'),'settings',changed);
+ else run('settings',changed)
+}
+function advanced(s,a){
+ const d=node(a,'details');node(d,'summary','Advanced configuration');
+ const inputs={},v=s.settings;
+ node(d,'p','Stop managed Ollama before changing its loopback endpoint or library. Blank paths use automatic discovery. Only select a trusted Codex executable.','muted');
+ for(const [k,l] of Object.entries({host:'Ollama address and port',models_dir:'Model directory',codex:'Trusted Codex executable'})){
+  const i=node(node(d,'label',l),'input');i.value=v[k];inputs[k]=i
+ }
+ if(s.windows)inputs.windows_sandbox=select(d,'Windows sandbox · MXC recommended',['mxc','elevated','unelevated'],v.windows_sandbox);
+ button(d,'Review advanced changes',()=>savePreferences(s,Object.fromEntries(Object.entries(inputs).map(([k,i])=>[k,i.value])),true));
+ const safe=Object.fromEntries(Object.entries(v).filter(([k])=>!confidential.includes(k)&&k!=='model'));
+ exportText(d,'Export portable preferences · paths, models and permissions excluded',safe);
+ const area=node(node(d,'label','Import portable preferences'),'textarea');
+ button(d,'Review import',()=>{
+  try{
+   const obj=JSON.parse(area.value);
+   if(!obj||Array.isArray(obj)||typeof obj!=='object'||Object.keys(obj).some(k=>!Object.hasOwn(safe,k)))throw Error();
+   savePreferences(s,obj,true)
+  }catch{note('Use an exported portable settings object.',true)}
+ });
+ button(d,'Restore defaults',()=>savePreferences(s,s.defaults,true),'danger');
+ if(Object.keys(s.previous).length)button(d,'Undo last settings change',()=>savePreferences(s,s.previous,true))
+}
+function models(s){
+ const a=section('Local model library');
+ node(a,'p','Only installed Ollama models are listed. Inspect a model to verify local backing, tool support and capacity. No model downloads.','muted');
+ if(!s.models.length)node(a,'p','Start Ollama or install a local tool model first.');
+ for(const m of s.models){
+  const b=section(m),r=row(b);
+  node(r,'b',m===s.settings.model?'Selected coding model':'Alternative');
+  node(r,'span',s.loaded.includes(m)?'Loaded':'Unloaded','pill');
+  button(r,'Inspect compatibility',()=>run('model-info',{model:m}));
+  if(m!==s.settings.model)button(r,'Use for coding',()=>approve('Select '+m+' for future local work?','settings',{model:m}))
+ }
+}
+function benchmarks(s){
+ const a=section('Benchmark local inference'),v=s.settings,g=grid(a);
+ const m=select(g,'Installed model',s.models,v.model),ctx=select(g,'Context',[8192,16384,32768,65536],Math.min(65536,v.context));
+ node(a,'p','Uses the running Ollama server and synthetic fixtures. Permitted weight placement · '+[v.gpu?'GPU':'',v.cpu?'CPU':''].filter(Boolean).join(' + ')+'. May replace a loaded model and occupy RAM and VRAM. Finish local tasks first. No downloads. Cancel from Activity.');
+ node(a,'p','Quick scores Python. Complete covers five tasks. Retrieval checks exact synthetic context. Intel embedding and concurrent stress tests are outside the installed runtime.','muted');
+ if(s.version&&s.models.length){
+  const r=row(a);
+  for(const [suite,title] of [['quick','Quick benchmark'],['complete','Complete benchmark'],['retrieval','Context retrieval']])
+   button(r,title,()=>approve('Run '+title+' on '+m.value+' at '+ctx.value+'? This reserves local worker slots and may evict the loaded model.','run-suite',{suite,model:m.value,context:+ctx.value}))
+ }
+ button(a,'Refresh results',()=>run());
+ if(s.recommendation){
+  const b=section('Measured candidate · five successful GPU checks');
+  const inputs=Object.entries(s.recommendation).map(([k,v])=>[k,v,check(b,k+' → '+v,true)]);
+  button(b,'Apply selected recommendations',()=>savePreferences(s,Object.fromEntries(inputs.filter(x=>x[2].checked).map(([k,v])=>[k,v])),true));
+  button(b,'Keep current',()=>run())
+ }
+ const b=section('Recent results · last 15 runs');
+ exportText(b,'Export benchmark measurements',s.benchmarks);
+ for(const t of s.benchmarks){
+  const r=t.samples,ok=r.filter(x=>x.correct).length;
+  sep(b);node(b,'b',t.config.model+' · '+t.context+' · '+t.suite+' · '+new Date(t.at*1000).toLocaleString());
+  node(b,'p',ok+'/'+r.length+' correct · '+r.map(x=>x.device+' '+(x.tokens_per_second??'—')+' tok/s').join(' / '));
+  const d=node(b,'details');node(d,'summary','Hardware, timings and samples');node(d,'pre',JSON.stringify(t,null,2));
+  if(t.suite==='complete')button(b,'Check freshness and recommend',()=>run('recommendation',{id:t.id}))
+ }
+}
 function settings(s){
  const v=s.settings,a=section('Acceleration defaults'),g=grid(a),read=fields(g,v,false);
+ const theme=select(g,'Appearance',['system','dark','light'],v.theme),interval=number(g,'Refresh activity · seconds',v.refresh),timeout=number(g,'Worker timeout · seconds',v.timeout);
+ node(a,'p','Auto uses local performance evidence. Local-First prefers bounded local processing with no shell when you supply files. Smart Hybrid prioritizes routine local work. Maximum Savings prefers more local work. Cloud First uses local fallback. Cloud Only permits deterministic tools and blocks model inference.','muted');
  const model=select(g,'Local model',[...new Set([v.model,...s.models])],v.model);
  const workers=number(g,'Worker limit · 1–8',v.workers),ttl=number(g,'Keep alive · 1–3600 seconds',v.keep_alive);
  sep(a);const r=grid(a),toggles={};
- for(const [k,l] of Object.entries({enabled:'Enable accelerator',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle',release_disable:'Free model on global disable'}))toggles[k]=check(r,l,v[k]);
+ for(const [k,l] of Object.entries({enabled:'Enable accelerator',discovery:'Discover Codex projects',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle',release_disable:'Free model on global disable'}))toggles[k]=check(r,l,v[k]);
  node(a,'p','Keep one worker on a 16 GB GPU. Restart managed Ollama for serving capacity and default idle changes. Cache use requires an explicit named session.','muted');sep(a);
  button(a,'Save Settings',()=>{
-  let changes={...read(),model:model.value,workers:Number(workers.value),keep_alive:Number(ttl.value)};
+  let changes={...read(),theme:theme.value,refresh:+interval.value,timeout:+timeout.value,model:model.value,workers:Number(workers.value),keep_alive:Number(ttl.value)};
   for(const [k,i] of Object.entries(toggles))changes[k]=i.checked;
-  approve('Apply these global defaults? Review automatic startup and evidence retention.', 'settings',changes)
+  savePreferences(s,changes)
  },'primary');
+ advanced(s,a);
+ if(s.installation==='Plugin'){
+  const opt=check(a,'Managed routing instructions for new Codex chats',s.routing);
+  opt.onchange=()=>{opt.checked=s.routing;approve((s.routing?'Remove':'Add')+' managed routing instructions in global AGENTS.md? Personal text stays intact.','routing',{enabled:!s.routing})};
+ }
  if(s.windows){
   const b=section('Windows integration');node(b,'p','Optional shortcuts for this Windows user. Remove before uninstalling.','muted');sep(b);
-  const x=row(b);for(const [k,l] of [['login','Start at Windows Login'],['shortcuts','Desktop shortcuts']]){
+  const x=row(b);for(const [k,l] of [['tray','Windows tray'],['tray_login','Start tray at login'],['login','Start Ollama at login'],['shortcuts','Desktop shortcuts']]){
    const i=check(x,l,s[k]);i.onchange=()=>{const enabled=i.checked;i.checked=!enabled;approve((enabled?'Enable ':'Disable ')+l+'?',k,{enabled})}
   }
  }
 }
+let search='',filter='All',hide=false;
 function projects(s){
- const a=section('Trusted projects');node(a,'p','Confirm the canonical path before granting access. No drive scanning.','muted');sep(a);
- const r=row(a),p=node(r,'input');p.placeholder='Absolute project directory';p.style.flex='1';p.value=s.cwd||'';
- function add(path){if(path)approve('Trust for local read access?\n'+path,'add',{path})}
- button(r,'Add Project Directory',()=>add(p.value),'primary');
- if(s.cwd)button(r,'Add Current Project',()=>add(s.cwd));
- button(r,'Refresh Projects',()=>run());
- for(const item of s.projects){
-  const b=section(item.name);node(b,'p',item.path,'path');node(b,'p','Trusted · '+(item.enabled&&s.settings.enabled?'Read enabled':'Inactive')+' · '+item.tasks+' tasks · '+(item.overrides.mode||s.settings.mode)+' · Profiles '+(item.profiles.join(', ')||'none'),'muted');sep(b);
-  const controls=row(b),enabled=check(controls,'Accelerate project',item.enabled),write=check(controls,'Allow local writes',item.write);
-  const d=node(b,'details');node(d,'summary','Overrides and test profiles');const read=fields(grid(d),item.overrides,true);
-  node(d,'p','Approved profiles execute project code in the sandbox.','warn');
-  const g=grid(d),picks=s.profiles.map(k=>[k,check(g,k,item.profiles.includes(k))]);
-  const actions=row(b);
-  button(actions,'Save Project',()=>{
+ const a=section('Projects'),r=row(a),p=node(r,'input');
+ p.placeholder='Absolute project directory';p.style.flex='1';p.value=s.cwd||'';
+ const review=path=>{if(path)approve('Inspect manifests and test metadata once? No execution.\n'+path,'detect',{path})};
+ button(r,'Add Project Directory',()=>review(p.value),'primary');
+ if(s.cwd)button(r,'Add Current Project',()=>review(s.cwd));
+ button(r,'Refresh Projects',()=>run('discover'));
+ node(a,'p',s.discovery_status+' · Discovery grants no access. Moved folders need fresh approval.','muted');
+ if(s.result?.fingerprint && s.result?.path){
+  const v=s.result,d=section('Review '+v.path);
+  node(d,'p',v.technologies.join(' · ')||'No recognized project metadata');
+  const grants=grid(d),picks=v.recommended.map(k=>[k,check(grants,k+' · '+v.reasons[k],true)]);
+  for(const [k,i] of picks)i.parentElement.title=s.profile_help[k];
+  if(!s.projects.some(x=>x.path===v.path))button(d,'Trust read access & approve selection',()=>{
    const profiles=picks.filter(([,i])=>i.checked).map(([k])=>k);
-   approve('Apply permissions to '+item.path+'?\nWrite access '+write.checked+'\nExecutable profiles '+profiles.join(', '),'project',{path:item.path,enabled:enabled.checked,write:write.checked,profiles,overrides:read()})
-  },'primary');
-  button(actions,'Remove Project',()=>approve('Forget this grant? Files will stay intact.\n'+item.path,'remove',{path:item.path}),'danger')
+   approve('Trust for local read access?\n'+v.path+'\nSandboxed project execution · '+(profiles.join(', ')||'None'),'add',
+     {path:v.path,profiles,identity:v.identity,fingerprint:v.fingerprint})
+  },'primary')
  }
+ const bar=row(a),q=node(bar,'input');q.type='search';q.placeholder='Search by project or path';q.value=search;
+ const f=select(bar,'Show',['All','Enabled','Disabled','Discovered','Recent'],filter),h=check(bar,'Hide unavailable',hide);
+ const commands=row(a),selected=new Set();
+ const toggle=(paths,enabled)=>{if(paths.length)run('toggle',{paths,enabled})};
+ for(const value of [true,false])button(commands,value?'Enable selected':'Disable selected',()=>toggle([...selected],value));
+ button(commands,'Disable all acceleration',()=>run('settings',{enabled:false}),'danger');
+ const list=node($('#view'),'div'),now=Date.now()/1000;
+ function draw(){
+  list.replaceChildren();selected.clear();search=q.value;filter=f.value;hide=h.checked;
+  for(const item of [...s.projects,...s.discovered]){
+   if(!item.path.toLowerCase().includes(search.toLowerCase())||hide&&!item.available||
+      filter==='Enabled'&&!item.enabled||filter==='Disabled'&&item.enabled||filter==='Discovered'&&item.id||
+      filter==='Recent'&&!(item.recent>now-604800))continue;
+   const b=node(list,'section'),line=row(b);
+   if(item.id&&item.available){
+    const selectBox=check(line,'Select',false);
+    selectBox.onchange=()=>selectBox.checked?selected.add(item.path):selected.delete(item.path)
+   }
+   node(line,'h2',item.name);
+   node(line,'span',!item.available?'Unavailable':!item.id?'Untrusted':item.write?'Read + write':'Read only','pill '+(item.id?'green':''));
+   node(b,'p',item.path,'path');
+   node(b,'small',item.source+(item.recent?' · '+new Date(item.recent*1000).toLocaleDateString():''));
+   if(!item.id){if(item.available)button(line,'Review access',()=>review(item.path));continue}
+   if(item.available){
+    const sw=check(line,'Accelerate project',item.enabled);sw.parentElement.classList.add('end');
+    sw.onchange=()=>{sw.checked=item.enabled;toggle([item.path],!item.enabled)};
+   }
+   const visible=item.available&&item.enabled&&s.settings.enabled;
+   node(b,'p',(visible?(item.technologies.join(' · ')||'Unknown type'):'Inactive')+' · '+item.tasks+' tasks · '+(modes.find(([k])=>k===(item.overrides.mode||s.settings.mode))?.[1]||'Use global default'));
+   if(visible)node(b,'p','Recommended · '+(item.recommended.join(', ')||'None')+'   /   Effective · '+(item.effective.join(', ')||'None'),'muted');
+   if(item.stale)node(b,'p','Executable configuration changed. Review the profiles before running them.','warn');
+   const d=node(b,'details');node(d,'summary','Permissions and overrides');
+   if(visible){
+    const write=check(d,'Allow local writes',item.write);write.parentElement.title='Grant edit access to explicitly named project files.';
+    const read=fields(grid(d),item.overrides,true);
+    const mode=select(d,'Test execution',[['auto','Auto · recommended'],['manual','Manual selection'],['disabled','Disable test execution']],item.profile_mode);
+    node(d,'p','Approved profiles can run sandboxed project code. Auto uses the approved subset that matches current metadata.','muted');
+    const g=grid(d),picks=s.profiles.map(k=>{
+     const i=check(g,k,item.approved.includes(k));
+     i.parentElement.title=s.profile_help[k]+' · '+(item.reasons[k]||'No matching evidence');
+     return [k,i]
+    });
+    const buttons=row(d);
+    button(buttons,'Detect Again',()=>run('detect',{path:item.path}));
+    button(buttons,'Apply Recommended Profiles',()=>{mode.value='auto';for(const [k,i] of picks)i.checked=item.recommended.includes(k)&&!item.denied.includes(k)});
+    button(buttons,'Save Project',()=>{
+     const profiles=picks.filter(([,i])=>i.checked).map(([k])=>k);
+     const denied=picks.filter(([k,i])=>!i.checked&&(item.approved.includes(k)||item.denied.includes(k))).map(([k])=>k);
+     const change={path:item.path,enabled:item.enabled,write:write.checked,profiles,overrides:read(),denied,profile_mode:mode.value,fingerprint:item.fingerprint};
+     const extra=profiles.filter(k=>item.stale||!item.approved.includes(k)||item.profile_mode==='disabled'||item.profile_mode==='auto'&&mode.value==='manual');
+     const risks=[write.checked&&!item.write?'Read only → allow edits to explicitly named files':'',extra.length&&mode.value!=='disabled'?'Permit sandboxed execution · '+extra.join(', '):''].filter(Boolean);
+     if(risks.length)approve(item.name+'\n'+item.path+'\n'+risks.join('\n'),'project',change);
+     else run('project',change)
+    },'primary')
+   }
+   button(d,'Forget project',()=>approve('Forget this registration? Project files will stay intact.\n'+item.path,'remove',{path:item.path}),'danger')
+  }
+  if(!list.children.length)node(list,'p','No matching projects. Add a directory or refresh the project list.','muted')
+ }
+ q.oninput=f.onchange=h.onchange=draw;draw()
 }
 function hardware(s){
  const a=section('Hardware and experimental features'),h=s.hardware,g=grid(a);
@@ -185,6 +400,11 @@ function hardware(s){
    cell(f,'Dedicated · MiB',d.DedicatedUsage_MiB);cell(f,'Shared · MiB',d.SharedUsage_MiB)
   }
  }
+ const p=section('Permitted inference devices'),v=s.settings;
+ const auto=check(p,'Automatic hardware recommendations · avoid CPU spill in Auto',v.automatic_hardware);
+ const gpu=check(p,'Allow GPU inference · NVIDIA preferred',v.gpu),cpu=check(p,'Allow CPU inference and partial offload',v.cpu);
+ node(p,'p','CPU-only requires a managed server restart. GPU-only checks weight placement before generation. Both off blocks inference. Tests and Windows graphics remain available.','muted');
+ button(p,'Apply hardware policy',()=>savePreferences(s,{gpu:gpu.checked,cpu:cpu.checked,automatic_hardware:auto.checked},true));
  const b=section('Intel AI Boost and integrated graphics');
  node(b,'p','Experimental inference and indexing are disabled. No model or runtime is installed by this option. Device discovery does not establish inference support.');
 }
@@ -217,7 +437,14 @@ function stats(s){
  filter.onchange=time.onchange=()=>{project=filter.value||null;period=time.value;run()};
  sep(a);const g=grid(a);
  for(const [k,x] of Object.entries({'Delegated':v.delegations, 'Reports produced':v.reports,'Accepted':v.review?.accepted||0,'Corrected':v.review?.corrected||0,'Rejected':v.review?.rejected||0,'No review':v.review?.unknown||0,'Missing token data':v.missing_usage,'Cached CLI inputs':v.cached_input_tokens,'Warm · s':v.warm_seconds,'Cold · s':v.cold_seconds,'Mean check · s':v.mean_verification_s,'Mean coordination · s':v.mean_coordination_s,'Linked escalations':v.correlated,'Verified':o.verified||0,'Failed':o.failed||0,'Deterministic':o.deterministic||0,'Input tokens':v.input_tokens,'Output tokens':v.output_tokens,'Worker seconds':v.worker_seconds,'CLI generation · s':v.generation_wall_seconds,'Mean task · s':v.average_seconds,'Retries':v.retries,'Reported escalations':o.cloud_escalation||0,'Cache hits':v.cache_hits,'Peak VRAM · MiB':v.peak_vram_mib,'Peak GPU · %':v.peak_gpu_percent,'Mean load · ms':v.mean_load_ms??v.mean_preload_ms}))cell(g,k,x);
- for(const [k,m] of [['Context',v.context],['Reasoning',v.reasoning],['Outcomes',o]]){sep(a);node(a,'b',k);node(a,'p',Object.entries(m||{}).map(([k,n])=>k+' × '+n).join(' · ')||'No samples')}
+ const archive=node(a,'details');node(archive,'summary','Local data retention');
+ const days=number(archive,'Keep recent days · 30–3650',90);
+ node(archive,'p','Statistics are retained until you prune them. A local backup stays in the bridge backups folder. Activity is limited to 120 events.');
+ button(archive,'Archive and prune',()=>approve('Back up statistics and remove entries older than '+days.value+' days?','retention',{days:+days.value}),'danger');
+ button(a,'Read Codex limits',()=>run('usage'));
+ if(Array.isArray(s.limits))for(const item of s.limits)if(item?.windowDurationMins)node(a,'p',item.windowDurationMins/60+' h window · '+item.usedPercent+'% used');
+ if(v.cold_seconds>10)node(a,'p','Cold starts average '+v.cold_seconds+' s. Prefer exact tools for small tasks.','muted');
+ for(const [k,m] of [['Model',v.by_model],['Device',v.by_device],['Execution path',v.by_route],['Context',v.context],['Reasoning',v.reasoning],['Outcomes',o]]){sep(a);node(a,'b',k);node(a,'p',Object.entries(m||{}).map(([k,n])=>k+' × '+n).join(' · ')||'No samples')}
  const by=grid(a);for(const [k,item] of Object.entries(v.categories||{}))cell(by,k,`Tasks ${item.tasks} · Passed ${item.checks_passed||0}`);
  button(a,'Reset routing history',()=>approve('Ignore previous results for routing? Statistics remain intact.','reset'));
  button(a,'Export summary',()=>approve('Save numeric counters in the local state directory?','export'));
@@ -226,10 +453,10 @@ function stats(s){
 if(embedded){
  window.addEventListener('message',e=>{
   if(e.source!==parent||e.data?.jsonrpc!=='2.0')return;
-  const x=e.data;
+  if(e.source!==window.parent)return;const x=e.data;
   if(x.method==='ui/notifications/tool-result'){try{state=receive(x.params);render();note('')}catch(e){note(e.message,true)}}
   else if(!x.method)pending.get(x.id)?.(x)
  });
- rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.3.1'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(()=>parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')).catch(e=>note(e.message,true))
+ rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.4.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(()=>parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')).catch(e=>note(e.message,true))
 }else run()
 </script></body></html>

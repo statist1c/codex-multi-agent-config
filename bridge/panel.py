@@ -18,6 +18,7 @@ if __name__ == "__main__":
 
 import control
 import profiles
+import projects
 import outcomes
 import updates
 import devices
@@ -29,7 +30,9 @@ from worker import Worker
 
 RESOURCE = dict(uri="ui://accelerator/dashboard-v2.html", name="Local Accelerator",
                 mimeType="text/html;profile=mcp-app")
-POLICY = {"smart": "Use deterministic tools for exact work and local inference for substantial routine work.",
+POLICY = {"local-first":"Use inspect_workspace for exact work. Delegate routine tasks first with source_files when bounded. Verify results.","smart": "Use deterministic tools for exact work and local inference for substantial routine work.",
+          "auto": "Inspect exact data locally. Delegate bounded routine work with source_files. Keep difficult decisions with primary.",
+          "cloud": "Cloud Only. Deterministic local checks allowed, local inference disabled.",
           "hybrid": "Prefer the primary model. Use local fallback when requested or constrained.",
           "max": "Prefer local processing for all suitable routine work. Verify the result."}
 STARTED = int(time.time())
@@ -71,6 +74,7 @@ def diagnose(worker):
                   sandbox=worker.windows_sandbox if WINDOWS else "Linux", desktop=None)
     try:
         binary = codex_binary(worker.override)
+        result["executable"] = binary
         result["cli"] = subprocess.check_output([binary, "--version"], timeout=8, creationflags=HIDDEN,
                                                 stderr=subprocess.DEVNULL, text=True).strip()[:100]
         if WINDOWS:
@@ -94,6 +98,8 @@ class Panel:
         self.state, self.plugin = control.safe_dir(state), plugin
         self.last_error = None
         self.checked = False
+        self.refresh_after = 0
+        self.ui_key = secrets.token_urlsafe(32)
 
     def worker(self):
         values, revision = control.load(self.state)
@@ -108,11 +114,20 @@ class Panel:
                     online=bool(service.online(w.api)), model=w.model,
                     auto_start=w.values.get("auto_start", False), paused=(self.state/"paused").exists())
         if cwd:
+            if w.values.get("discovery", True):
+                projects.observe(self.state,cwd)
             if not Path(cwd).is_absolute():
                 raise ValueError("Provide the absolute project directory")
             try:
                 scoped = w.for_request({"cwd": cwd})
                 mode = scoped.values.get("mode", "smart")
+                try:
+                    control.admission(scoped.values)
+                    data["inference"]=True
+                except ValueError as exc:
+                    data.update(inference=False,reason=str(exc),paused=True)
+                if data.get("inference"):
+                    data["inference"]=bool(active and not data["paused"] and (data["online"] or data["auto_start"]))
                 data.update(mode=mode, policy=POLICY[mode], tools=scoped.tools, context=scoped.context,
                             write=scoped.projects[next(p for p in scoped.projects if Path(cwd).is_relative_to(p))])
             except (OSError, ValueError):
@@ -125,13 +140,21 @@ class Panel:
             self.checked = True
             updates.schedule(self.state)
         values = {**control.DEFAULTS, **w.values}
+        for key in ("models_dir","codex"):
+            values[key]=values.get(key) or ""
+        values["windows_sandbox"]=w.windows_sandbox
+        if "mode" not in w.values:
+            values["mode"]="smart"
         state, api = self.state, w.api
         version = service.online(api)
         data = dict(updates=updates.status(state), versions=control.VERSIONS, revision=rev, endpoint=api.url, version=version, paused=(state/"paused").exists(),
                     owner=service.ownership(state, api), models=[], loaded=[], cwd=cwd,
                     hardware=hardware(), error=self.last_error, slots=activity(state), tasks=activity(state, "task"),
+                    routing="AGENTS.md" in json.loads(control.read(state/"installed.json") or b"{}").get("blocks",{}),
+                    tray=shortcuts.running(state),tray_login=(state/"tray.json").exists(),
                     login=(state/"login.json").exists(), shortcuts=(state/"shortcuts.json").exists(),
-                    windows=WINDOWS, settings={k: values[k] for k in control.GLOBAL},
+                    windows=WINDOWS,defaults={k:control.DEFAULTS[k] for k in control.GLOBAL},
+                    previous=values.get("previous_preferences",{}),settings={k: values[k] for k in control.GLOBAL},
                     sandbox=w.windows_sandbox, profiles=list(profiles.PROFILES),
                     installation="Plugin" if control.registered(state, True) else "Standalone",
                     stats=usage(state, period, project), projects=[])
@@ -140,13 +163,94 @@ class Panel:
                         **api.residency(w.model))
         elif service.listening(api.port):
             data["error"] = "Endpoint busy or incompatible"
-        for root, writable in w.projects.items():
-            prefs = dict(control.controls(values, root))
-            key = control.project_id(root)
-            data["projects"].append(dict(id=key, path=str(root), name=root.name, write=writable,
-                enabled=prefs.pop("enabled", True), overrides=prefs, profiles=w.profiles.get(str(root), []),
-                tasks=usage(state, period, key)["delegations"]))
+        data.update(benchmarks=service.history(state),interrupted=sum(1 for _ in state.glob("publication-*.json")),timeline=outcomes.timeline(state), presets=control.PRESETS,
+                    previous_profile=values.get("before_gaming","custom"))
+        data["profile_help"] = {key: label+" · Executes project code · "+(
+            "Requires write permission" if key in profiles.WRITERS else "Read-only sandbox")
+            for key,label in profiles.LABELS.items()}
+        data["discovered"] = []
+        data["discovery_status"] = "Automatic discovery off"
+        found = {}
+        if values.get("discovery",True):
+            if time.monotonic() >= self.refresh_after:
+                self.discovery = projects.inventory(state,w.override)
+                self.refresh_after = time.monotonic()+60
+            found,status = self.discovery
+            data["discovery_status"]=status
+            found = dict(found)
+            if projects.candidate(cwd,state):
+                found[Path(cwd)] = dict(path=cwd,source="Current",recent=int(time.time()))
+        for row in control.entries(values):
+            root=Path(row["path"])
+            trusted=root in w.projects
+            prefs=dict(control.controls(values,root))
+            enabled=prefs.pop("enabled",True)
+            key=control.project_id(root)
+            record=found.pop(root,{})
+            report={}
+            if trusted and enabled and values["enabled"]:
+                try:
+                    report=profiles.detect(root)
+                except (OSError,ValueError):
+                    pass
+            selection=profiles.selection(values,root,report)
+            if not report:
+                selection["effective"]=[]
+            data["projects"].append(dict(id=key,path=str(root),name=root.name,write=row.get("write",False),
+                available=trusted,source=record.get("source","Registered"),recent=record.get("recent"),
+                enabled=enabled and trusted, overrides=prefs, profiles=selection["approved"],
+                tasks=usage(state,period,key)["delegations"],**(report or dict(recommended=[],technologies=[],reasons={},fingerprint=None)),**selection))
+        for root,entry in found.items():
+            data["discovered"].append(dict(entry,name=root.name,available=projects.available(root,{})))
         return data
+
+    def permission(self, w, action, changes):
+        if action in ("add","project","remove","detect"):
+            path=changes.get("path","")
+            if not isinstance(path,str) or any(ord(c)<32 for c in path):
+                raise ValueError("Invalid directory")
+            before=next((x for x in control.entries(w.values) if x["path"]==path),{})
+            reasons=[]
+            if action=="detect" and not before:
+                reasons.append("Inspect project manifests and test metadata once. No code will run.")
+            if action=="add":
+                reasons.append("Trust for local read access. Worker reports may enter the cloud conversation.")
+            if action=="remove":
+                reasons.append("Forget this registration and its permissions. Files remain in place.")
+            if changes.get("write") and not before.get("write"):
+                reasons.append("Read only → allow local edits to explicitly named files.")
+            approved=set(w.profiles.get(path,[]))
+            selected=changes.get("profiles",[])
+            policy=w.values.get("profile_policy",{}).get(path,{})
+            if ("profile_mode" in changes and not changes.get("fingerprint") or policy.get("mode")=="disabled" or policy.get("mode")=="auto" and changes.get("profile_mode")=="manual"
+                    or policy.get("fingerprint")!=changes.get("fingerprint")):
+                approved.clear()
+            new=set(selected)-approved
+            if new and changes.get("profile_mode")!="disabled":
+                reasons.append("Permit sandboxed execution of project code · "+", ".join(sorted(new)))
+            return (Path(path).name+"\n"+path+"\n\n"+"\n".join(reasons)) if reasons else ""
+        if action=="settings":
+            gaming=changes.get("performance")=="gaming"
+            risks={"codex":"Trust this executable to run with local user privileges",
+                   "gpu":"Change GPU permission","cpu":"Change CPU permission","host":"Change the local endpoint","models_dir":"Change the model library",
+                   "windows_sandbox":"Change the Windows sandbox","auto_start":"Enable automatic server startup",
+                   "sessions":"Allow local evidence caching"}
+            questions=[f"{label} → {changes[k]}" for k,label in risks.items() if k in changes and
+                       changes[k]!=w.values.get(k,control.DEFAULTS.get(k))]
+            if gaming:
+                questions.append("Pause local generation and unload the selected model for Gaming?")
+            return "\n".join(questions)
+        if action in ("toggle","refresh","discover","diagnostics","logs","hardware","usage","models","update-check"):
+            return ""
+        return {"routing":("Add" if changes.get("enabled") else "Remove")+" managed routing instructions in global AGENTS.md?",
+                "retention":"Back up statistics and delete events older than "+str(changes.get("days"))+" days?",
+                "run-suite":"Use local memory for a synthetic "+str(changes.get("suite"))+" benchmark of "+
+                str(changes.get("model"))+" at "+str(changes.get("context"))+"? This can replace the loaded model.",
+                "stop":"Stop the managed Ollama server?","restart":"Restart the managed server?",
+                "free":"Unload the model? Other clients sharing this model may be affected.",
+                "benchmark":"Load the local model and run a benchmark? This consumes GPU memory.",
+                "reset":"Reset routing history? Statistics remain intact."}.get(action,
+                 "Confirm "+action.replace("-"," ")+" for the local accelerator?")
 
     def perform(self, request, cwd=None, embedded=False):
         action = request.get("action", "refresh")
@@ -154,7 +258,17 @@ class Panel:
         w, revision = self.worker()
         result = None
         try:
-            if action == "hardware":
+            if action=="activity":
+                return dict(timeline=outcomes.timeline(self.state))
+            if action=="discover":
+                self.refresh_after=0
+            elif action=="usage":
+                result=projects.metadata(self.state,"account/rateLimits/read",w.override)
+            elif action=="model-info":
+                result=service.details(w,changes.get("model",w.model))
+            elif action=="recommendation":
+                result=service.recommendation(w,changes.get("id"))
+            elif action == "hardware":
                 result = devices.report()
             elif action == "logs":
                 import re
@@ -173,16 +287,50 @@ class Panel:
                 if request.get("revision") != revision:
                     raise ValueError("Stale settings. Refresh before continuing.")
                 w.current()
-                if embedded:
-                    # Tool visibility is a client hint, never a permission boundary.
+                # A panel token travels in UI-only metadata. It never authorizes increased access.
+                if embedded and not secrets.compare_digest(str(request.get("ui","")).encode(),self.ui_key.encode()):
+                    raise ValueError("Use the interactive panel to make changes")
+                prompt=self.permission(w,action,changes)
+                if embedded and prompt:
                     if not WINDOWS:
                         raise ValueError("Use open_local_panel for changes on Linux")
-                    prompt = f"Approve {action} on {w.api.url}?\n{json.dumps(changes, ensure_ascii=True, indent=1)}"
+                    prompt += "\n\nContinue with this change?"
                     if len(prompt) > 1600 or ctypes.windll.user32.MessageBoxW(
                             None, prompt, "Codex Local Accelerator", 0x10134) != 6:
                         raise ValueError("Approval declined")
-                if action.startswith("update-"):
+                if action=="routing":
+                    result=control.policy(self.state,revision,changes.get("enabled"))
+                elif action=="run-suite":
+                    if activity(self.state) or activity(self.state,"task"):
+                        raise ValueError("Finish active tasks first")
+                    result=service.start_benchmark(w,changes)
+                elif action=="cancel":
+                    result=outcomes.cancel_task(self.state,changes.get("id"))
+                elif action=="detect":
+                    root=Path(changes["path"])
+                    if not projects.candidate(str(root),self.state):
+                        raise ValueError("Choose an individual project outside sensitive locations")
+                    existing=next((e for e in control.entries(w.values) if Path(e["path"])==root),None)
+                    if existing and (root not in w.projects or not control.controls(w.values,root).get("enabled",True)):
+                        raise ValueError("Project disabled or unavailable")
+                    result=dict(path=str(root),identity=projects.identity(root),**profiles.detect(root))
+                elif action.startswith("update-"):
                     result = updates.command(self.state, action, changes)
+                elif action=="retention":
+                    from local import integer
+                    import sqlite3,contextlib
+                    days=integer(changes.get("days"),30,3650)
+                    database=self.state/"statistics.sqlite3"
+                    if not database.is_file() or database.resolve()!=database or database.stat().st_nlink!=1:
+                        raise ValueError("No statistics database available")
+                    with control.lock(self.state),contextlib.closing(sqlite3.connect(database)) as db:
+                        archive=control.safe_dir(self.state.parent/control.ARCHIVE)
+                        target=archive/("statistics-"+secrets.token_hex(10)+".sqlite3")
+                        with contextlib.closing(sqlite3.connect(target)) as backup:
+                            db.backup(backup)
+                        with db:
+                            removed=db.execute("DELETE FROM events WHERE at<?",(int(time.time())-days*86400,)).rowcount
+                        result=f"Archived statistics and removed {removed} older events."
                 elif action == "reset":
                     outcomes.reset(self.state)
                     result = "Earlier history excluded from routing."
@@ -192,18 +340,44 @@ class Panel:
                     data = {k:v for k,v in summary.items() if type(v) in (float,int)}
                     replace(self.state/"usage-summary.json", encode(data))
                     result = "Saved anonymous counters in ollama-bridge/usage-summary.json"
-                elif action in ("settings", "project", "add", "remove"):
+                elif action in ("settings", "project", "add", "remove", "toggle"):
+                    if action=="settings":
+                        control.validate(changes,control.GLOBAL)
+                        if any(k in changes and changes[k]!=(w.values.get(k) or control.DEFAULTS[k])
+                               for k in ("host","models_dir")) and service.ownership(self.state,w.api):
+                            raise ValueError("Stop managed Ollama before changing its address or library")
+                        if any(k in changes and changes[k]!=w.values.get(k,True) for k in ("gpu","cpu")) and (
+                                activity(self.state) or activity(self.state,"task")):
+                            raise ValueError("Finish active work before changing permitted devices")
+                    if action=="settings" and changes.get("performance")=="gaming":
+                        if activity(self.state) or activity(self.state,"task"):
+                            raise ValueError("Finish or cancel active work before Gaming")
+                        if service.online(w.api) and w.api.residency(w.model)["resident"]:
+                            if not service.ownership(self.state,w.api):
+                                raise ValueError("Unload the externally managed model first")
+                            service.action(w,"free")
                     control.save(self.state, revision, action, changes)
+                    outcomes.notice(self.state,"Changed "+action,project=control.project_id(changes["path"])
+                                    if changes.get("path") else None)
                     result = "Saved. New requests use these settings."
                     if action == "settings" and changes.get("enabled") is False and changes.get("release_disable"):
                         try:
                             result = dict(saved=True,release=service.action(self.worker()[0],"free"))
                         except (ValueError,OSError) as exc:
                             result = dict(saved=True,release_error=str(exc))
+                elif action=="tray":
+                    if changes.get("enabled") is True:
+                        result=shortcuts.tray(self.state,True)
+                    else:
+                        (self.state/"exit-tray").touch()
+                        result="Exit requested. Allow up to 12 seconds."
+                elif action=="tray_login":
+                    result=shortcuts.update(self.state,"tray",changes["enabled"])
                 elif action in ("login", "shortcuts"):
                     result = shortcuts.update(self.state, action == "login", changes["enabled"])
                 elif action in ("start", "stop", "restart", "free", "load", "benchmark"):
                     result = service.action(w, action)
+                    outcomes.notice(self.state,action,model=w.model)
                 else:
                     raise ValueError("Unknown panel action")
                 self.last_error = None
@@ -293,7 +467,33 @@ def command(state, action):
     if action == "panel":
         browser(panel, block=True)
         return
-    if action == "diagnostics":
+    if action=="tray":
+        return shortcuts.tray(state)
+    w,rev=panel.worker()
+    if action=="indicator":
+        online=service.online(w.api)
+        active=len(outcomes.timeline(state)["active"])
+        paused=w.values.get("performance")=="gaming" or w.values.get("paused_inference") or (state/"paused").exists()
+        label="Disabled" if not w.values.get("enabled",True) else "Paused" if paused else (
+            "Offline" if not online else "Active" if active else
+            "Model loaded" if w.api.residency(w.model)["resident"] else "Online, idle")
+        result=f"{label} | {active} active"
+        if updates.status(state)["result"].get("available"):
+            result+=" | Update available"
+        if sys.stdout:
+            print(result)
+            return
+    elif action=="check":
+        updates.check(state)
+        result=updates.status(state)["result"]["status"]
+    elif action in ("enable","disable","pause","resume","game","restore"):
+        if action=="restore" and w.values.get("performance")!="gaming":
+            return
+        prefs={"enable":dict(enabled=True),"disable":dict(enabled=False,release_disable=w.values.get("release_disable",False)),
+               "pause":dict(paused_inference=True),"resume":dict(paused_inference=False),
+               "game":dict(performance="gaming"),"restore":dict(performance=w.values.get("before_gaming","custom"))}
+        result=panel.perform(dict(action="settings",changes=prefs[action],revision=rev))["result"]
+    elif action == "diagnostics":
         result = diagnose(panel.worker()[0])
     else:
         result = panel.snapshot() if action == "status" else service.action(panel.worker()[0], action)
@@ -307,7 +507,7 @@ if __name__ == "__main__":
     try:
         command(Path(sys.argv[2]), sys.argv[1])
     except Exception as error:
-        if WINDOWS and sys.argv[1] != "auto":
+        if WINDOWS and sys.argv[1] not in ("auto","indicator"):
             ctypes.windll.user32.MessageBoxW(None, str(error), "Local AI", 16)
         else:
             raise

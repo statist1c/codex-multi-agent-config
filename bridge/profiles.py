@@ -9,8 +9,8 @@ from projects import plain
 from runtime import WINDOWS, executable
 
 PROFILES = ("unittest", "pytest", "gradle", "android-test", "android-build", "npm",
-            "vitest", "jest", "cmake", "ctest", "cargo", "pester")
-WRITERS = {"gradle", "android-test", "android-build", "cmake", "cargo"}
+            "vitest", "jest", "cmake", "ctest", "cargo", "pester", "dotnet")
+WRITERS = {"gradle", "android-test", "android-build", "cmake", "cargo", "dotnet"}
 
 
 def configure(values, options):
@@ -39,6 +39,8 @@ def program(name):
 
 
 def command(profile, cwd, env):
+    if profile == "dotnet":
+        return [program("dotnet"),"test","--no-restore"]
     if profile == "pytest":
         return [sys.executable, "-I", "-B", "-m", "pytest", "-p", "no:cacheprovider", "-q"]
     if profile in ("gradle", "android-test", "android-build"):
@@ -81,3 +83,161 @@ def totals(text):
     for count, label in re.findall(r"(\d+)\s+(passed|failed|skipped)\b", text, re.I):
         counts[label.lower()] = int(count)
     return counts or None
+
+
+# Presentation and detection never supply command lines to the executor.
+LABELS = {
+    "unittest": "Python standard library · unittest discovery from the project root",
+    "pytest": "Python with pytest · python -m pytest -p no:cacheprovider -q",
+    "gradle": "Gradle wrapper and JDK · offline test",
+    "android-test": "Android SDK, JDK and Gradle wrapper · offline testDebugUnitTest",
+    "android-build": "Android SDK, JDK and Gradle wrapper · offline assembleDebug",
+    "npm": "Node and npm · offline npm test",
+    "vitest": "Node with local Vitest · vitest run",
+    "jest": "Node with local Jest · jest --ci",
+    "cmake": "CMake · cmake --build build in an isolated workspace",
+    "ctest": "CTest · ctest --test-dir build --output-on-failure",
+    "cargo": "Rust toolchain · cargo test --offline --locked",
+    "pester": "PowerShell with Pester · Invoke-Pester -Path .",
+    "dotnet": ".NET SDK · dotnet test --no-restore"
+}
+
+
+def detect(root):
+    """Bounded, shallow metadata sampling. Never import project modules or follow links."""
+    import hashlib
+    import itertools
+    import json
+    from projects import workspace
+    from storage import read
+    root = workspace(root)
+    names, tech, reasons, fingerprints = set(), set(), {}, {}
+    samples, configs = [], {}
+    folders = [".","tests","test","src","app","app/src/main","src/main",".github/workflows"]
+    budget = 768 * 1024
+    for folder in folders:
+        try:
+            directory = plain(root/folder)
+            with os.scandir(directory) as stream:
+                files = list(itertools.islice(stream,256))
+        except (ValueError,OSError):
+            continue
+        for entry in sorted(files,key=lambda x:x.name):
+            name = entry.name.lower()
+            if not entry.is_file(follow_symlinks=False):
+                continue
+            try:
+                path = plain(Path(entry.path))
+                if path.stat().st_nlink != 1:
+                    continue
+                names.add(name)
+                manifest = (name in {"pyproject.toml","package.json","pytest.ini","requirements.txt",
+                    "setup.cfg","build.gradle","build.gradle.kts","settings.gradle","settings.gradle.kts",
+                    "cmakelists.txt","cmakepresets.json","cargo.toml","gradlew","gradlew.bat","setup.py"}
+                    or name.endswith((".csproj",".sln","tests.ps1")) or name.startswith(("vitest.config.","jest.config.")))
+                test = name.endswith(".py") and (folder in ("tests","test") or name.startswith("test"))
+                ci = folder==".github/workflows" and name.endswith((".yml",".yaml"))
+                if not (manifest or test or ci):
+                    continue
+                size = path.stat().st_size
+                if size>min(98304,budget):
+                    if manifest:
+                        fingerprints[str(path.relative_to(root))] = str(path.stat().st_mtime_ns)
+                    continue
+                raw = read(path)
+                if raw is None:
+                    continue
+                budget -= len(raw)
+                text = raw.decode("utf-8","replace")
+                if manifest:
+                    fingerprints[str(path.relative_to(root))] = hashlib.sha256(raw).hexdigest()
+                    configs[name]=text
+                if test or ci:
+                    samples.append(text)
+            except (OSError,ValueError):
+                continue
+    def has(*suffix):
+        return any(n.endswith(suffix) for n in names)
+    def rec(key,why):
+        reasons[key]=why
+    sample = "\n".join(samples)
+    if has(".py","pyproject.toml","requirements.txt","pytest.ini"):
+        tech.add("Python")
+        if re.search(r"(?m)^\s*(?:from unittest|import .*unittest)|-m unittest\b",sample):
+            rec("unittest","unittest imports or CI step")
+        if ("pytest.ini" in names or re.search(r"(?m)^\s*(?:from pytest|import .*pytest)|-m pytest\b",sample) or re.search(r"\bpytest\b",configs.get("pyproject.toml","")+
+                configs.get("requirements.txt","")+configs.get("setup.cfg","")) or
+                re.search(r"^def test_",sample,re.M)):
+            rec("pytest","pytest configuration, tests or CI")
+    for language, ext in {"JavaScript":(".js",".jsx",".mjs"),"TypeScript":(".ts",".tsx","tsconfig.json"),
+                          "Kotlin":(".kt",".kts"),"Java":(".java",),"C":(".c",),"C++":(".cpp",".hpp",".cc"),
+                          "PowerShell":(".ps1",".psm1"),".NET":(".sln",".csproj",".cs")}.items():
+        if has(*ext):
+            tech.add(language)
+    if "package.json" in names:
+        tech.add("Node.js")
+        try:
+            package=json.loads(configs.get("package.json","{}"))
+            script=package["scripts"]["test"]
+            if not isinstance(script,str):
+                script=""
+        except (KeyError,TypeError,ValueError,RecursionError):
+            script=""
+        for runner in ("vitest","jest"):
+            if has(runner+".config.js",runner+".config.ts",runner+".config.mjs") or re.search(r"\b"+runner+r"\b",script):
+                rec(runner,"Runner config or package test script")
+        if script.strip() and "no test specified" not in script and not ({"jest","vitest"} & reasons.keys()):
+            rec("npm","package.json test script")
+    android = "androidmanifest.xml" in names or any("com.android." in t for n,t in configs.items() if "gradle" in n)
+    if android:
+        tech.add("Android")
+    if has(".gradle",".gradle.kts"):
+        tech.add("Gradle")
+        if ("gradlew.bat" if WINDOWS else "gradlew") in names:
+            if android:
+                rec("android-test","Android Gradle wrapper")
+                rec("android-build","Android Gradle wrapper")
+            else:
+                rec("gradle","Gradle wrapper")
+    if "cmakelists.txt" in names or "cmakepresets.json" in names:
+        tech.add("CMake")
+        rec("cmake","CMake project")
+        if re.search(r"enable_testing|add_test|include\s*\(\s*CTest",configs.get("cmakelists.txt",""),re.I):
+            rec("ctest","CTest configuration")
+    if "cargo.toml" in names:
+        tech.add("Rust")
+        rec("cargo","Cargo manifest")
+    if has(".tests.ps1"):
+        rec("pester","PowerShell tests")
+    if has(".csproj",".sln") and (has("tests.csproj","test.csproj") or any(
+            "Microsoft.NET.Test.Sdk" in v for v in configs.values()) or "dotnet test" in sample):
+        rec("dotnet","Test project or CI step")
+    if not tech and has(".md",".rst"):
+        tech.add("Documentation")
+    signature=hashlib.sha256(json.dumps(fingerprints,sort_keys=True).encode()).hexdigest()
+    return dict(technologies=sorted(tech), recommended=sorted(reasons), reasons=reasons,
+                fingerprint=signature, sampled=len(names))
+
+
+def selection(values, root, report=None):
+    key = str(root)
+    approved = values.get("profiles",{}).get(key,[])
+    policy = values.get("profile_policy",{}).get(key,{"mode":"manual"})
+    mode = policy["mode"]
+    if report is None and policy.get("fingerprint"):
+        report = detect(root)
+    stale = bool(policy.get("fingerprint") and report and policy["fingerprint"] != report["fingerprint"])
+    effective = set(approved)
+    if mode=="auto":
+        effective.intersection_update((report or {}).get("recommended",[]))
+    if mode=="disabled" or stale:
+        effective.clear()
+    effective.difference_update(policy.get("denied",[]))
+    from control import entries, controls
+    grant = next((e for e in entries(values) if Path(e["path"])==root),{})
+    if not grant.get("write"):
+        effective.difference_update(WRITERS)
+    if not values.get("enabled",True) or not controls(values, root).get("enabled",True):
+        effective.clear()
+    return dict(profile_mode=mode, approved=approved, effective=sorted(effective), stale=stale,
+                denied=policy.get("denied",[]))

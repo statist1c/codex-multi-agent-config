@@ -103,7 +103,7 @@ class Wizard : Form {
             case "uninstall":mode="uninstall";break;
             case "restore":restore=true;flags.Add("restore");break;
             case "delete-accelerator-data":flags.Add("purge DELETE-ACCELERATOR-DATA");break;
-            case "desktop":case "menu":case "login":case "auto":case "migrate":case "open":
+            case "tray":case "traylogin":case "desktop":case "menu":case "login":case "auto":case "migrate":case "open":
                 flags.Add(pair[0].ToLowerInvariant());break;
             default:throw new Exception("Unrecognised setup option.");
             }
@@ -147,7 +147,7 @@ class Wizard : Form {
         c.SetBounds(x,y,w,h); Controls.Add(c);
     }
     void Option(string key,string title,bool value){
-        var box=new CheckBox{Text=title,Width=585,Height=25,Checked=value||flags.Contains(key),Tag=key};
+        var box=new CheckBox{Text=title,Width=585,Height=22,Margin=new Padding(2),Checked=value||flags.Contains(key),Tag=key};
         choices.Controls.Add(box);
     }
     Wizard(){
@@ -180,6 +180,8 @@ class Wizard : Form {
             Option("desktop","Create desktop shortcuts",false);
             Option("auto","Start Ollama on demand",false);
             Option("login","Start Ollama at Windows login",false);
+            Option("tray","Launch the Windows tray when finished",false);
+            Option("traylogin","Start the tray at Windows login",false);
             Option("open","Open the control panel when finished",true);
         } else if(mode=="uninstall") Option("purge DELETE-ACCELERATOR-DATA","Also delete settings, statistics, evidence cache and logs",false);
         Draw();

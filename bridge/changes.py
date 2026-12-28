@@ -165,7 +165,7 @@ def unchanged(cwd, rel, before, stop, deadline):
     return not os.path.lexists(path)
 
 
-def publish(cwd, stage, changed, before, after, stop, deadline, evidence):
+def publish(cwd, stage, changed, before, after, stop, deadline, evidence, journal=None):
     applied = []
     evidence["applied"] = applied
     for rel in sorted(changed, key=lambda p: (p not in after, str(p))):
@@ -198,6 +198,8 @@ def publish(cwd, stage, changed, before, after, stop, deadline, evidence):
             finally:
                 temp.unlink(missing_ok=True)
         applied.append(rel.as_posix())
+        if journal:
+            journal(applied)
 
 
 def propose(worker, cwd, scope, run, stop, deadline, evidence, syntax=None, verify=None, target=None):
@@ -261,7 +263,17 @@ def propose(worker, cwd, scope, run, stop, deadline, evidence, syntax=None, veri
         from control import lock
         with lock(worker.state):
             worker.current()
-            publish(cwd, stage, changed, before, after, stop, deadline, evidence)
+            from storage import encode, replace
+            live=getattr(worker,"live",None)
+            if live:
+                live.stage("Publishing")
+            journal=worker.state/("publication-"+uuid.uuid4().hex+".json")
+            def record(applied):
+                replace(journal,encode(dict(project=worker.project,applied=applied,
+                    expected=sorted(p.as_posix() for p in changed))))
+            record([])
+            publish(cwd, stage, changed, before, after, stop, deadline, evidence,record)
+            journal.unlink()
         evidence["changes"] = evidence.pop("proposal")
         del evidence["applied"]
         final = git_state(worker, cwd, stop, deadline)

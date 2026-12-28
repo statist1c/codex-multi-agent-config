@@ -20,10 +20,10 @@ SETTINGS = "ollama-bridge/settings.json"
 OWNER = "ollama-bridge/installed.json"
 DEFAULTS = dict(enabled=True, mode="smart", model=DEFAULT_MODEL, context=16384,
                 workers=1, reasoning="auto", corrections=1, keep_alive=300,
-                tools=True, sessions=False, auto_start=False, idle=True,
+                tools=True, sessions=False, auto_start=False, idle=True, release_disable=False,
                 windows_sandbox="mxc", host=DEFAULT_HOST, profiles={})
 OVERRIDES = {"mode", "reasoning", "corrections", "context", "tools"}
-GLOBAL = OVERRIDES | {"enabled", "workers", "keep_alive", "sessions", "auto_start", "idle", "model"}
+GLOBAL = OVERRIDES | {"enabled", "workers", "keep_alive", "sessions", "auto_start", "idle", "model", "release_disable"}
 
 
 def project_id(root):

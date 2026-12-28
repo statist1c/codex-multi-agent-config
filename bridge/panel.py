@@ -20,6 +20,7 @@ import control
 import profiles
 import outcomes
 import updates
+import devices
 import service
 import shortcuts
 from local import hardware, statistics
@@ -153,7 +154,20 @@ class Panel:
         w, revision = self.worker()
         result = None
         try:
-            if action == "diagnostics":
+            if action == "hardware":
+                result = devices.report()
+            elif action == "logs":
+                import re
+                # Only expose bounded request timing, method, status and known endpoint names.
+                path = self.state/"ollama.log"
+                if not path.is_file() or path.resolve()!=path or path.stat().st_nlink!=1:
+                    raise ValueError("No managed log available")
+                with path.open("rb") as stream:
+                    stream.seek(max(0,path.stat().st_size-32768))
+                    lines=stream.read(32768).decode("utf-8","replace").splitlines()
+                result = [s for s in lines if re.fullmatch(
+                    r'\[GIN\] [\d/ :|-]+[\d.µa-z| ]+127\.0\.0\.1 \| (GET|POST) +"(/api/(ps|version|tags|generate|show)|/v1/responses)"',s)][-15:]
+            elif action == "diagnostics":
                 result = diagnose(w)
             elif action != "refresh":
                 if request.get("revision") != revision:
@@ -181,9 +195,14 @@ class Panel:
                 elif action in ("settings", "project", "add", "remove"):
                     control.save(self.state, revision, action, changes)
                     result = "Saved. New requests use these settings."
+                    if action == "settings" and changes.get("enabled") is False and changes.get("release_disable"):
+                        try:
+                            result = dict(saved=True,release=service.action(self.worker()[0],"free"))
+                        except (ValueError,OSError) as exc:
+                            result = dict(saved=True,release_error=str(exc))
                 elif action in ("login", "shortcuts"):
                     result = shortcuts.update(self.state, action == "login", changes["enabled"])
-                elif action in ("start", "stop", "restart", "free", "benchmark"):
+                elif action in ("start", "stop", "restart", "free", "load", "benchmark"):
                     result = service.action(w, action)
                 else:
                     raise ValueError("Unknown panel action")

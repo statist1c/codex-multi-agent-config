@@ -30,7 +30,7 @@ details{margin:12px 0}summary{cursor:pointer;font-weight:600}footer{margin-top:2
 const $=s=>document.querySelector(s), embedded=window.parent!==window, token=location.hash.slice(1);
 if(!embedded) history.replaceState(null,'','/');
 let state, tab='Overview', busy=false, period='all', project=null, seq=0;
-const pending=new Map(), tabs=['Overview','Projects','Settings','Statistics','Maintenance'];
+const pending=new Map(), tabs=['Overview','Projects','Settings','Statistics','Hardware','Maintenance'];
 function rpc(method,params){
  return new Promise((resolve,reject)=>{
   const id=++seq;
@@ -88,14 +88,14 @@ function render(){
  $('#view').replaceChildren();
  if(s.updates.options.notify&&s.updates.result.available)node($('#view'),'p','A release is available. Review Maintenance.');
  if(s.error)node($('#view'),'p','Last error · '+s.error,'warn');
- ({Overview:overview,Projects:projects,Settings:settings,Statistics:stats,Maintenance:maintenance})[tab](s)
+ ({Overview:overview,Projects:projects,Settings:settings,Statistics:stats,Hardware:hardware,Maintenance:maintenance})[tab](s)
 }
 function overview(s){
  const a=section('Ollama server'),g=grid(a),h=s.hardware,c=s.settings;
  cell(g,s.endpoint,s.version?'Online · '+s.version:'Offline');cell(g,'Ownership',s.owner?'Managed · PID '+s.owner:s.version?'External':'No listener verified');
  cell(g,'Active tasks',s.tasks?s.tasks+' active':s.slots?'Busy':'Idle · 0');cell(g,'Start on demand',s.paused?'Paused':c.auto_start?'Enabled':'Off');
  const actions=row(a);
- for(const [op,title] of [['start','Start Server'],['stop','Stop Server'],['restart','Restart Server'],['free','Free GPU Memory'],['refresh','Refresh Status']]){
+ for(const [op,title] of [['start','Start Server'],['stop','Stop Server'],['restart','Restart Server'],['load','Load Model'],['free','Free GPU Memory'],['refresh','Refresh Status']]){
   button(actions,title,()=>op==='refresh'?run():approve(title+' at '+s.endpoint+'? Check for external workloads first.',op),op==='start'?'primary':op==='stop'?'danger':'')
  }
  if(!s.version)node(a,'p','Start Ollama, then check Diagnostics. Start also resumes automatic startup. For independent operation, use the Windows Start Local AI shortcut outside Codex.','muted');
@@ -111,7 +111,7 @@ function overview(s){
  cell(m,'GPU residency · CPU offload',s.size_bytes&&s.vram_bytes!=null?Math.round(s.vram_bytes*100/s.size_bytes)+'% · '+(s.cpu_offload?'Yes':'No'):'—');
  node(b,'p',h.recommendation,'muted');
  const t=section(s.installation+' · '+s.sandbox);node(t,'p',s.projects.length?'Review project access and local usage in the tabs above.':'Add a trusted folder in Projects. New folders begin read-only.','muted');sep(t);
- const f=row(t);button(f,'Run Diagnostics',()=>run('diagnostics'));button(f,'Run Benchmark',()=>approve('Load the selected model and measure local generation?','benchmark'));
+ const f=row(t);button(f,'View Logs',()=>run('logs'));button(f,'Run Diagnostics',()=>run('diagnostics'));button(f,'Run Benchmark',()=>approve('Load the selected model and measure local generation?','benchmark'));
 }
 const modes=[['smart','Smart Hybrid'],['max','Maximum Savings'],['hybrid','Original Hybrid']],levels=['auto','low','medium','high'];
 function fields(g,v,local){
@@ -129,7 +129,7 @@ function settings(s){
  const model=select(g,'Local model',[...new Set([v.model,...s.models])],v.model);
  const workers=number(g,'Worker limit · 1–8',v.workers),ttl=number(g,'Keep alive · 1–3600 seconds',v.keep_alive);
  sep(a);const r=grid(a),toggles={};
- for(const [k,l] of Object.entries({enabled:'Enable accelerator',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle'}))toggles[k]=check(r,l,v[k]);
+ for(const [k,l] of Object.entries({enabled:'Enable accelerator',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle',release_disable:'Free model on global disable'}))toggles[k]=check(r,l,v[k]);
  node(a,'p','Keep one worker on a 16 GB GPU. Restart managed Ollama for serving capacity and default idle changes. Cache use requires an explicit named session.','muted');sep(a);
  button(a,'Save Settings',()=>{
   let changes={...read(),model:model.value,workers:Number(workers.value),keep_alive:Number(ttl.value)};
@@ -163,6 +163,15 @@ function projects(s){
   },'primary');
   button(actions,'Remove Project',()=>approve('Forget this grant? Files will stay intact.\n'+item.path,'remove',{path:item.path}),'danger')
  }
+}
+function hardware(s){
+ const a=section('Hardware and experimental features'),h=s.hardware,g=grid(a);
+ cell(g,'NVIDIA',h.gpu);cell(g,'Free VRAM · MiB',h.vram_free_mib);cell(g,'Available RAM · MiB',h.ram_free_mib);
+ cell(g,'Model',s.resident?'Resident':'Unloaded');cell(g,'Active bridge tasks',s.tasks);
+ node(a,'p','Residency shows allocated weights. GPU and CPU counters include other applications. Missing readings are unavailable.','muted');
+ sep(a);button(a,'Read device counters',()=>run('hardware'),'primary');
+ const b=section('Intel AI Boost and integrated graphics');
+ node(b,'p','Experimental inference and indexing are disabled. No model or runtime is installed by this option. Device discovery does not establish inference support.');
 }
 function maintenance(s){
  const a=section('Updates and maintenance'),g=grid(a),u=s.updates,v=u.options,t=u.result;

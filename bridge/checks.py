@@ -85,7 +85,7 @@ def search(cwd, query, stop, deadline):
 
 def summarize(path, query, field, stop, deadline):
     lines = matches = total = numbers = consumed = 0
-    first = last = None
+    first = last = first_id = last_id = None
     if len(query) > 256 or len(field) > 64:
         raise ValueError("Filter or field too long")
     with path.open(encoding="utf-8-sig") as file:
@@ -100,6 +100,11 @@ def summarize(path, query, field, stop, deadline):
             matches += 1
             first = first or lines
             last = lines
+            # IDs can be nonconsecutive. Never substitute line numbers for missing IDs.
+            match = re.search(r"(?:^|\s)id=([0-9]{1,16})(?=\s|$)",line)
+            last_id = match[1] if match else None
+            if matches==1:
+                first_id=last_id
             if field:
                 for word in line.split():
                     key, sep, value = word.partition("=")
@@ -107,7 +112,7 @@ def summarize(path, query, field, stop, deadline):
                         total += int(value)
                         numbers += 1
                         break
-    return dict(bytes=path.stat().st_size, lines=lines, matches=matches, first_line=first,
+    return dict(first_id=first_id,last_id=last_id,bytes=path.stat().st_size, lines=lines, matches=matches, first_line=first,
                 last_line=last, numeric_rows=numbers, total=total if numbers else None)
 
 
@@ -295,3 +300,31 @@ def command_evidence(worker, query):
     unknown = [word for word in parts if word.startswith("-") and word not in flags]
     return {"passed":result.returncode == 0 and not unknown, "unconfirmed_flags":unknown,
             "check":"Help listing only. No target command executed."}
+
+def bounded_files(cwd, names):
+    """Read only explicitly named, distinct, small project texts. Never truncate evidence."""
+    from changes import relative
+    if not isinstance(names,list) or len(names)>6:
+        raise ValueError("Supply at most six short text files")
+    remaining=32768
+    result={}
+    for name in names:
+        if not isinstance(name,str):
+            raise ValueError("Invalid source name")
+        rel=relative(name)
+        if any(p.startswith(".") or p.lower() in {"credentials","secrets","build","target","dist"}
+               for p in rel.parts) or rel.suffix.lower() not in {
+                ".py",".md",".txt",".js",".ts",".java",".kt",".cs",".ps1",".log",".csv",
+                ".c",".h",".cpp",".rs",".go",".xml",".css",".html",".sh",".tsx",".jsx"}:
+            raise ValueError("Use ordinary text, source or log files")
+        key=rel.as_posix()
+        if key in result:
+            continue
+        path=source(cwd,key,remaining)
+        with path.open("rb") as stream:
+            data=stream.read(remaining+1)
+        if len(data)>remaining or b"\0" in data or source(cwd,key,remaining)!=path:
+            raise ValueError("Invalid or oversized evidence")
+        result[key]=data.decode("utf-8-sig")
+        remaining-=len(data)
+    return result

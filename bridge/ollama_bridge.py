@@ -53,12 +53,15 @@ def catalog(worker):
     return [
         *optional,
         tool(DELEGATE, "Run one local Ollama task. Pass a self-contained task and a "
-             "directory inside an approved workspace. Reasoning and context are optional. "
+             "directory inside an approved workspace. Omit model, context and reasoning for defaults. "
+             "Auto or Local-First: source_files supplies up to 6 short relative text files, [] for self-contained. "
+             "This is read-only without shell access. Omit for exploration or edits. "
              "Use verify=syntax with a relative Python target or exact with the expected text. "
              "Check the returned report.",
              {"task": {"type": "string", "minLength": 1, "maxLength": 65536},
               "cwd": {"type": "string"}, "model": {"type": "string", "default": worker.model},
               "sandbox": {"type": "string", "enum": modes, "default": "read-only"},
+              "source_files": {"type":"array","items":{"type":"string","maxLength":240},"minItems":0,"maxItems":6},
               "expected_files": {"type": "array", "items": {"type": "string", "maxLength": 240},
                                  "minItems": 1, "maxItems": 64},
               "category": {"type": "string", "enum": CATEGORIES},
@@ -81,7 +84,7 @@ def catalog(worker):
 
 
 def tool_result(data, failed=False):
-    return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
+    return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False,separators=(",",":"))}],
             "structuredContent": data, "isError": failed}
 
 
@@ -106,6 +109,7 @@ class Server:
             schema = copy.copy(worker)
             schema.write = schema.tools = schema.sessions = True
             schema.corrections = 2
+            schema.timeout = 3600
             optional = {"cwd": {"type": "string", "maxLength": 1024}}
             dashboard = tool("open_accelerator_dashboard", "Render local controls. Pass current absolute cwd.", optional)
             dashboard["_meta"] = {"ui": {"resourceUri": panel.RESOURCE["uri"]}}
@@ -202,6 +206,11 @@ class Server:
             return tool_result(data, data.get("passed") is False)
         if name == DELEGATE:
             data = worker.execute(args, stop)
+            if worker.values.get("mode") in ("auto","local-first") and data["status"] in ("success","verified"):
+                # The full measurements remain in local statistics. Keep exceptions and file evidence intact.
+                data["metrics"]={k:v for k,v in data["metrics"].items() if k in (
+                    "route","device","seconds","verified","verification","context","reasoning","retries",
+                    "input_tokens","output_tokens","cached_input_tokens","cache_hit","tests","statistics_error")}
             # A worker can recover after a shell error. Preserve the final report and
             # flag it for review without suggesting an automatic retry of edits.
             return tool_result(data, data["status"] not in ("success", "needs_review", "verified", "partial"))

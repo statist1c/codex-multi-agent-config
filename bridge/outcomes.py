@@ -157,7 +157,7 @@ def recommend(worker, category, complexity, context, reasoning, override="auto")
 # The activity view spans stdio processes. Only non-content fields go into the timeline.
 SAFE = {"project","category","model","context","reasoning","device","loaded_context","preload_ms",
         "delegation_id","input_tokens","output_tokens","cached_input_tokens","verified","seconds",
-        "outcome","operation","recommendation","partial_publication","generation_wall_seconds"}
+        "outcome","route","operation","recommendation","partial_publication","generation_wall_seconds"}
 
 
 def connect(state):
@@ -228,11 +228,16 @@ class Activity:
             db.execute("DELETE FROM active WHERE id=?",(self.key,))
 
 
+def sizing(worker,category,context=None,effort=None,minimum=0):
+    code=category in ("coding","android","tests","mgu","python")
+    budget=context or min(worker.context,max(minimum,16384 if code else 8192))
+    effort=effort or (worker.reasoning if worker.reasoning!="auto" else "medium" if code else "low")
+    return budget,effort
+
+
 def guidance(worker,category="general",complexity="routine",context=None,effort=None,override="auto"):
     """Bounded advice, never grants or mutates preferences."""
-    code=category in ("coding","android","tests","mgu")
-    budget=context or min(worker.context,16384 if code else 8192)
-    effort=effort or (worker.reasoning if worker.reasoning!="auto" else "medium" if code else "low")
+    budget,effort=sizing(worker,category,context,effort)
     route=recommend(worker,category,complexity,budget,effort,override)
     if route["recommendation"]=="local":
         from control import admission
@@ -246,7 +251,7 @@ def guidance(worker,category="general",complexity="routine",context=None,effort=
 
 def efficiency(db):
     result={}
-    for field in ("model","device"):
+    for field in ("model","device","route"):
         result["by_"+field]=dict(db.execute(f"""SELECT json_extract(data,'$.{field}'), count(*)
             FROM events WHERE kind IN ({','.join('?' for _ in KINDS)})
             AND json_extract(data,'$.{field}') IS NOT NULL GROUP BY 1 LIMIT 40""",KINDS))

@@ -41,6 +41,30 @@ def lock(state):
     return lease(safe_dir(state.parent / ARCHIVE) / "maintenance.lock")
 
 
+def compatible(values):
+    """Keep 2.3's /restore path usable without widening grants it cannot express."""
+    legacy=copy.deepcopy(values)
+    keys=("mode","enabled","project_settings","profiles","auto_start")
+    for group in (legacy,*legacy.get("project_settings",{}).values()):
+        if group.get("mode") in ("auto","local-first","cloud"):
+            group["mode"]="smart"
+    if (legacy!=values or values.get("profile_policy") or values.get("paused_inference")
+            or values.get("performance")=="gaming" or not all(values.get(k,True) for k in ("gpu","cpu"))):
+        legacy.update(enabled=False,profiles={},auto_start=False)
+        legacy["preferences24"]=dict(revision=values.get("revision"),
+                                      values={k:values[k] for k in keys if k in values})
+    return legacy
+
+
+def unpack(values):
+    extra=values.pop("preferences24",None)
+    if extra and extra["revision"]==values.get("revision"):
+        for key in ("mode","enabled","project_settings","profiles","auto_start"):
+            values.pop(key,None)
+        values.update(extra["values"])
+    return values
+
+
 def load(state):
     raw = read(state / "settings.json")
     meta = read(state / "installed.json")
@@ -51,7 +75,7 @@ def load(state):
     values = json.loads(raw)
     if values.get("schema", 1) not in (1, 2):
         raise ValueError("Unsupported settings version")
-    return values, digest(raw)
+    return unpack(values), digest(raw)
 
 
 def registered(state, plugin):
@@ -110,7 +134,7 @@ def validate(change, allowed):
         elif key == "model":
             model_id(value)
         elif key in ("mode", "reasoning"):
-            if value not in (("smart", "max", "hybrid","cloud","auto") if key == "mode" else ("auto", "low", "medium", "high")):
+            if value not in (("smart", "max", "hybrid","cloud","auto","local-first") if key == "mode" else ("auto", "low", "medium", "high")):
                 raise ValueError("Invalid selection")
         elif key in ("context", "workers", "corrections", "keep_alive"):
             integer(value, *dict(context=(2048, 131072), workers=(1, 8),
@@ -214,7 +238,7 @@ def save(state, revision, action, changes):
         home = state.parent
         before = {name: read(home / name) for name in (SETTINGS, OWNER)}
         owner = json.loads(before[OWNER]) if before[OWNER] else dict(owned={}, blocks={}, absent=[])
-        data = encode(values)
+        data = encode(compatible(values) if owner.get("product") else values)
         owner["owned"][SETTINGS] = digest(data)
         transaction(home, {SETTINGS: data, OWNER: encode(owner)}, before, False)
 

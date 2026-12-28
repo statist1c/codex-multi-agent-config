@@ -156,3 +156,61 @@ class Placement(Cases):
         row=dict(id="id",suite="complete",config=dict(model=w.model,model_digest="old"),at=1,samples=[{}]*5)
         with patch("service.history",return_value=[row]),self.assertRaises(ValueError):
             service.recommendation(w,"id")
+
+class LocalFirst(unittest.TestCase):
+    def test_files(self):
+        import checks,os
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve()
+            file=root/"read me тест.txt"
+            file.write_text("test",encoding="utf-8")
+            self.assertEqual(checks.bounded_files(root,[file.name,file.name]),{file.name:"test"})
+            for value in ("../escape.txt",str(file),".env","auth.json","secret.pem",".ssh/id.txt"):
+                self.assertRaises(ValueError,checks.bounded_files,root,[value])
+            file.write_bytes(b"a"*32769)
+            self.assertRaises(ValueError,checks.bounded_files,root,[file.name])
+            file.write_bytes(b"abc")
+            os.link(file,root/"other.txt")
+            self.assertRaises(ValueError,checks.bounded_files,root,[file.name])
+
+    def test_local_first_no_shell(self):
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve()
+            state=root/"home"/"bridge"
+            state.mkdir(parents=True)
+            project=root/"scratch"
+            project.mkdir()
+            w=Worker(state,dict(workspace=str(project),allow_write=True,mode="local-first",tools=True))
+            args=dict(cwd=str(project),task="private",source_files=[],category="docs",verify="exact",target="ok")
+            with patch.object(w,"turn",side_effect=AssertionError),patch.object(w.api,"verify"),patch.object(
+                w.api,"residency",return_value=dict(resident=True,loaded_context=32768)),patch.object(
+                w.api,"generate",return_value=dict(response="ok",eval_count=1)) as generate,patch("worker.hardware",return_value={}):
+                self.assertEqual(w.execute(args,threading.Event())["status"],"verified")
+                self.assertEqual(generate.call_args.args[0]["options"]["num_ctx"],8192)
+                for bad in (dict(sandbox="workspace-write"),dict(session="foo"),dict(verify="tests")):
+                    self.assertEqual(w.execute(dict(args,**bad),threading.Event())["status"],"failed")
+                generate.assert_called_once()
+            self.assertNotIn(b"private",(state/"statistics.sqlite3").read_bytes())
+
+    def test_log_ids_differ_from_lines(self):
+        import checks,threading,time
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"file"
+            p.write_text("id=9 ERROR ms=1\nid=15 ERROR ms=2")
+            r=checks.summarize(p,"ERROR","ms",threading.Event(),time.monotonic()+1)
+            self.assertEqual((r["first_id"],r["last_id"],r["total"]),("9","15",3))
+
+    def test_legacy_rollback(self):
+        for mode in ("auto","local-first","cloud"):
+            prefs=dict(mode=mode,enabled=True,revision="x",profiles={"p":["unittest"]},
+                       project_settings={"p":{"mode":"local-first"}})
+            raw=control.compatible(prefs)
+            self.assertFalse(raw["enabled"] or raw["profiles"])
+            self.assertEqual(raw["mode"],"smart")
+            self.assertEqual(raw["project_settings"]["p"]["mode"],"smart")
+            self.assertEqual(control.unpack(raw.copy()),prefs)
+            self.assertFalse(control.unpack(dict(raw,revision="y"))["enabled"])
+
+    def test_policy_match(self):
+        self.assertIn("get_accelerator_status",Path("AGENTS.smart.md").read_text(encoding="utf-8"))

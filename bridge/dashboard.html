@@ -190,7 +190,7 @@ function overview(s){
  const t=section(s.installation+' · '+s.sandbox);node(t,'p',s.projects.length?'Review project access and local usage in the tabs above.':'Add a trusted folder in Projects. New folders begin read-only.','muted');sep(t);
  const f=row(t);button(f,'View Logs',()=>run('logs'));button(f,'Run Diagnostics',()=>run('diagnostics'));button(f,'Run Benchmark',()=>{tab='Benchmarks';render()});
 }
-const modes=[['auto','Auto · recommended'],['smart','Smart Hybrid'],['max','Maximum Savings'],['hybrid','Cloud First'],['cloud','Cloud Only']],levels=['auto','low','medium','high'];
+const modes=[['auto','Auto · recommended'],['local-first','Local-First'],['smart','Smart Hybrid'],['max','Maximum Savings'],['hybrid','Cloud First'],['cloud','Cloud Only']],levels=['auto','low','medium','high'];
 function fields(g,v,local){
  const opts=a=>local?[['','Use global default'],...a]:a;
  const inputs={
@@ -278,7 +278,7 @@ function benchmarks(s){
 function settings(s){
  const v=s.settings,a=section('Acceleration defaults'),g=grid(a),read=fields(g,v,false);
  const theme=select(g,'Appearance',['system','dark','light'],v.theme),interval=number(g,'Refresh activity · seconds',v.refresh),timeout=number(g,'Worker timeout · seconds',v.timeout);
- node(a,'p','Auto uses local performance evidence. Smart Hybrid prioritizes routine local work. Maximum Savings prefers more local work. Cloud First uses local fallback. Cloud Only permits deterministic tools and blocks model inference.','muted');
+ node(a,'p','Auto uses local performance evidence. Local-First prefers bounded local processing with no shell when you supply files. Smart Hybrid prioritizes routine local work. Maximum Savings prefers more local work. Cloud First uses local fallback. Cloud Only permits deterministic tools and blocks model inference.','muted');
  const model=select(g,'Local model',[...new Set([v.model,...s.models])],v.model);
  const workers=number(g,'Worker limit · 1–8',v.workers),ttl=number(g,'Keep alive · 1–3600 seconds',v.keep_alive);
  sep(a);const r=grid(a),toggles={};
@@ -440,7 +440,7 @@ function stats(s){
  button(a,'Read Codex limits',()=>run('usage'));
  if(Array.isArray(s.limits))for(const item of s.limits)if(item?.windowDurationMins)node(a,'p',item.windowDurationMins/60+' h window · '+item.usedPercent+'% used');
  if(v.cold_seconds>10)node(a,'p','Cold starts average '+v.cold_seconds+' s. Prefer exact tools for small tasks.','muted');
- for(const [k,m] of [['Model',v.by_model],['Device',v.by_device],['Context',v.context],['Reasoning',v.reasoning],['Outcomes',o]]){sep(a);node(a,'b',k);node(a,'p',Object.entries(m||{}).map(([k,n])=>k+' × '+n).join(' · ')||'No samples')}
+ for(const [k,m] of [['Model',v.by_model],['Device',v.by_device],['Execution path',v.by_route],['Context',v.context],['Reasoning',v.reasoning],['Outcomes',o]]){sep(a);node(a,'b',k);node(a,'p',Object.entries(m||{}).map(([k,n])=>k+' × '+n).join(' · ')||'No samples')}
  const by=grid(a);for(const [k,item] of Object.entries(v.categories||{}))cell(by,k,`Tasks ${item.tasks} · Passed ${item.checks_passed||0}`);
  button(a,'Reset routing history',()=>approve('Ignore previous results for routing? Statistics remain intact.','reset'));
  button(a,'Export summary',()=>approve('Save numeric counters in the local state directory?','export'));

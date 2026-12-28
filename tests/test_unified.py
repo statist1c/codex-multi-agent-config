@@ -107,7 +107,7 @@ class Product(Home):
                                                   owned={control.SETTINGS:digest(read(self.settings))})))
         before = {name:read(self.home/name) for name in integrate.FILES}
         self.deploy()
-        self.assertIn(b"Smart hybrid 2.3",read(self.home/"AGENTS.md"))
+        self.assertIn(b"Smart hybrid 2.4",read(self.home/"AGENTS.md"))
         active = read(self.config)
         replace(self.config,active+b"# later\n")
         self.assertRaises(ValueError,self.deploy,"rollback")

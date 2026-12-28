@@ -203,7 +203,7 @@ def plan(home, options):
         f"args = {json.dumps(args, ensure_ascii=False)}\n"
         f"tool_timeout_sec = {worker.timeout + 60}"
     )
-    policy = (ROOT / POLICIES[values["mode"]]).read_text(encoding="utf-8")
+    policy = (ROOT / POLICIES.get(values["mode"],"AGENTS.smart.md")).read_text(encoding="utf-8")
     blocks = {"config.toml": block("config.toml", snippet), "AGENTS.md": block("AGENTS.md", policy)}
     for name in SHARED:
         desired[name] += blocks[name]
@@ -268,7 +268,8 @@ def maintain(home, options):
 
 def inspect_service(home, options):
     state = home / STATE
-    settings = json.loads(read(state / "settings.json") or b"{}")
+    import control
+    settings = control.unpack(json.loads(read(state / "settings.json") or b"{}"))
     api = Ollama(options.host or settings.get("host", DEFAULT_HOST))
     model = options.model or settings.get("model", DEFAULT_MODEL)
     if options.action == "diagnostics":

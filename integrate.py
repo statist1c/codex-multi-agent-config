@@ -166,7 +166,7 @@ def plan(home, before, source, action, options):
             if key not in values.get("identities",{}):
                 values.setdefault("identities",{})[key] = projects.identity(key) if projects.available(key,values) else "missing"
     manage.Worker(home/manage.STATE, values)
-    desired[control.SETTINGS] = encode(values)
+    desired[control.SETTINGS] = encode(control.compatible(values))
     for module in manage.MODULES:
         key = f"{manage.STATE}/{module}"
         if key not in old and before[key] is not None:
@@ -174,7 +174,10 @@ def plan(home, before, source, action, options):
         desired[key] = (ROOT / "bridge" / module).read_bytes()
     # Retain exactly one routing policy when importing an existing managed policy.
     blocks = dict(record.get("blocks", {}))
-    if blocks.pop("config.toml", None) and "AGENTS.md" in blocks:
+    blocks.pop("config.toml", None)
+    if "AGENTS.md" in blocks:
+        if "AGENTS.md" not in desired:
+            desired["AGENTS.md"] = manage.base_file("AGENTS.md",before["AGENTS.md"],record)
         policy = (ROOT/manage.POLICIES["smart"]).read_text(encoding="utf-8")
         managed = manage.block("AGENTS.md", policy)
         desired["AGENTS.md"] += managed

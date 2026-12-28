@@ -30,8 +30,8 @@ from worker import Worker
 
 RESOURCE = dict(uri="ui://accelerator/dashboard-v2.html", name="Local Accelerator",
                 mimeType="text/html;profile=mcp-app")
-POLICY = {"smart": "Use deterministic tools for exact work and local inference for substantial routine work.",
-          "auto": "Use exact tools first, then consult measured routing advice for suitable work.",
+POLICY = {"local-first":"Use inspect_workspace for exact work. Delegate routine tasks first with source_files when bounded. Verify results.","smart": "Use deterministic tools for exact work and local inference for substantial routine work.",
+          "auto": "Inspect exact data locally. Delegate bounded routine work with source_files. Keep difficult decisions with primary.",
           "cloud": "Cloud Only. Deterministic local checks allowed, local inference disabled.",
           "hybrid": "Prefer the primary model. Use local fallback when requested or constrained.",
           "max": "Prefer local processing for all suitable routine work. Verify the result."}
@@ -126,8 +126,8 @@ class Panel:
                     data["inference"]=True
                 except ValueError as exc:
                     data.update(inference=False,reason=str(exc),paused=True)
-                if mode=="auto" and data.get("inference") and data["online"]:
-                    data["advice"]=outcomes.guidance(scoped)
+                if data.get("inference"):
+                    data["inference"]=bool(active and not data["paused"] and (data["online"] or data["auto_start"]))
                 data.update(mode=mode, policy=POLICY[mode], tools=scoped.tools, context=scoped.context,
                             write=scoped.projects[next(p for p in scoped.projects if Path(cwd).is_relative_to(p))])
             except (OSError, ValueError):

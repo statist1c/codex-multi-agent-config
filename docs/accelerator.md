@@ -1,8 +1,12 @@
+# Smart Hybrid 2.2 preview archive
+
+For 2.3 follow the [unified guide](unified.md). The registration commands below apply to the historical preview only.
+
 # Codex Local Accelerator user guide
 
 ## Choose an installation
 
-Use one active registration per Codex home. [Plugin quick start](../README.md#install-the-plugin-preview)
+Use one active registration per Codex home. [Plugin quick start](unified.md)
 covers a fresh machine. The CLI and Desktop must use the same local home.
 Use Git and a CLI with `codex plugin`. The plugin calls `python -I -B -S`.
 The interpreter must be Python 3.11+ on the host's PATH. Install prerequisites

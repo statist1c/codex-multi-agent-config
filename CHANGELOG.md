@@ -1,3 +1,10 @@
+# Codex Local Accelerator 2.3.0 · Unified preview
+
+- One bridge runtime with a versioned plugin adapter, per-user Windows installer, Installed apps support, repair, rollback and separate uninstall download.
+- Added Linux and portable packages, bounded GitHub release checks, SHA-256 verification and explicit approval for unsigned updates.
+- Added per-task feedback, adaptive routing, failed-turn metrics and device-specific counters. Preserved explicit project grants and isolated local workers.
+- [Upgrade and recovery](docs/unified.md) · [Test evidence and limitations](docs/validation-23.md). Desktop UI verification and optional Intel execution remain open.
+
 # Smart Hybrid 2.2.0 · Plugin preview
 
 - New local marketplace package with seven skills and a shared Windows/Linux runtime.

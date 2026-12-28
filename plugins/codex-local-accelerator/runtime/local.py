@@ -332,10 +332,11 @@ def statistics(state, kind=None, metrics=None, *, since=0, project=None):
             round(avg(json_extract(data,'$.load_ms')),2), max(json_extract(data,'$.peak_gpu_percent')),
             max(json_extract(data,'$.peak_vram_used_mib')), max(json_extract(data,'$.peak_ram_used_mib')),
             round(avg(json_extract(data,'$.verified')),4),count(json_extract(data,'$.verified')),
-            round(avg(json_extract(data,'$.preload_ms')),2)""" + where).fetchone()
+            round(avg(json_extract(data,'$.preload_ms')),2),
+            round(sum(json_extract(data,'$.generation_wall_seconds')),3)""" + where).fetchone()
         summary = dict(zip(("average_seconds", "input_tokens", "output_tokens", "retries", "cache_hits",
                             "mean_load_ms", "peak_gpu_percent", "peak_vram_mib", "peak_ram_mib",
-                            "verification_pass_fraction", "checks", "mean_preload_ms"), row))
+                            "verification_pass_fraction", "checks", "mean_preload_ms", "generation_wall_seconds"), row))
         for field in ("reasoning", "context"):
             summary[field] = {str(k): n for k,n in db.execute(
                 f"SELECT json_extract(data,'$.{field}'), count(*)" + where + " GROUP BY 1") if k is not None}

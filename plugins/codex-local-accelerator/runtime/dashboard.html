@@ -92,7 +92,7 @@ function render(){
 function overview(s){
  const a=section('Ollama server'),g=grid(a),h=s.hardware,c=s.settings;
  cell(g,s.endpoint,s.version?'Online · '+s.version:'Offline');cell(g,'Ownership',s.owner?'Managed · PID '+s.owner:s.version?'External':'No listener verified');
- cell(g,'Worker slots',s.slots===8?'Exclusive or full':s.slots?s.slots+' occupied':'Idle');cell(g,'Start on demand',s.paused?'Paused':c.auto_start?'Enabled':'Off');
+ cell(g,'Active tasks',s.tasks?s.tasks+' active':s.slots?'Busy':'Idle · 0');cell(g,'Start on demand',s.paused?'Paused':c.auto_start?'Enabled':'Off');
  const actions=row(a);
  for(const [op,title] of [['start','Start Server'],['stop','Stop Server'],['restart','Restart Server'],['free','Free GPU Memory'],['refresh','Refresh Status']]){
   button(actions,title,()=>op==='refresh'?run():approve(title+' at '+s.endpoint+'? Check for external workloads first.',op),op==='start'?'primary':op==='stop'?'danger':'')
@@ -169,7 +169,7 @@ function stats(s){
  const time=select(r,'Period',[['all','All time'],['session','Since bridge started'],['1','Today'],['7','Last seven days'],['30','Last 30 days']],period);
  filter.onchange=time.onchange=()=>{project=filter.value||null;period=time.value;run()};
  sep(a);const g=grid(a);
- for(const [k,x] of Object.entries({'Delegated':v.delegations,'Succeeded':v.successful,'Verified':o.verified||0,'Failed':o.failed||0,'Deterministic':o.deterministic||0,'Input tokens':v.input_tokens,'Output tokens':v.output_tokens,'Worker seconds':v.worker_seconds,'Mean task · s':v.average_seconds,'Retries':v.retries,'Reported escalations':o.cloud_escalation||0,'Cache hits':v.cache_hits,'Peak VRAM · MiB':v.peak_vram_mib,'Peak GPU · %':v.peak_gpu_percent,'Mean load · ms':v.mean_load_ms??v.mean_preload_ms}))cell(g,k,x);
+ for(const [k,x] of Object.entries({'Delegated':v.delegations,'Succeeded':v.successful,'Verified':o.verified||0,'Failed':o.failed||0,'Deterministic':o.deterministic||0,'Input tokens':v.input_tokens,'Output tokens':v.output_tokens,'Worker seconds':v.worker_seconds,'CLI generation · s':v.generation_wall_seconds,'Mean task · s':v.average_seconds,'Retries':v.retries,'Reported escalations':o.cloud_escalation||0,'Cache hits':v.cache_hits,'Peak VRAM · MiB':v.peak_vram_mib,'Peak GPU · %':v.peak_gpu_percent,'Mean load · ms':v.mean_load_ms??v.mean_preload_ms}))cell(g,k,x);
  for(const [k,m] of [['Context',v.context],['Reasoning',v.reasoning],['Outcomes',o]]){sep(a);node(a,'b',k);node(a,'p',Object.entries(m||{}).map(([k,n])=>k+' × '+n).join(' · ')||'No samples')}
  node(a,'p','Worker time includes orchestration. Historical events without project IDs appear only under All projects. Cloud savings and subscription consumption are unknown.','muted')
 }

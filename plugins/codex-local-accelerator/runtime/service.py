@@ -16,7 +16,7 @@ if __name__ == "__main__":
 
 from control import load, safe_dir
 from local import Ollama, hardware, statistics
-from runtime import WINDOWS, HIDDEN, executable, lease, worker_slot
+from runtime import WINDOWS, HIDDEN, executable, worker_slot
 from storage import encode, read, replace
 
 
@@ -27,6 +27,8 @@ def listening(port):
 
 
 def online(api):
+    if not listening(api.port):
+        return None
     try:
         version = api.request("version", timeout=2).get("version")
         if not version or not isinstance(api.request("ps", timeout=2)["models"], list):
@@ -140,6 +142,8 @@ def serve(state):
                OLLAMA_MAX_LOADED_MODELS="1", OLLAMA_CONTEXT_LENGTH=str(values["context"]),
                OLLAMA_KEEP_ALIVE=str(values["keep_alive"])+"s" if values.get("idle", True) else "-1")
     log = state / "ollama.log"
+    if log.exists() and log.stat().st_size > 1024 * 1024:
+        raise ValueError("Oversized log. Archive it before startup.")
     read(log)
     with subprocess.Popen([binary, "serve"], cwd=state, env=env, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=HIDDEN) as child:
@@ -184,6 +188,9 @@ def start(worker, automatic=False):
     proc = subprocess.Popen([sys.executable, "-I", "-B", "-S", str(Path(__file__).resolve()), str(state)],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             cwd=state, creationflags=HIDDEN, start_new_session=not WINDOWS)
+    # Reap the supervisor when this long-lived MCP host outlives Ollama.
+    import threading
+    threading.Thread(target=proc.wait, daemon=True).start()
     deadline = time.monotonic()+20
     while time.monotonic() < deadline and proc.poll() is None:
         if ownership(state, api) and online(api):

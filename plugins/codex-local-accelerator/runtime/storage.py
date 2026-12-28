@@ -84,5 +84,3 @@ def transaction(home, desired, before, dry):
             if read(home / name) == changed[name]:
                 replace(home / name, before[name])
         raise
-
-

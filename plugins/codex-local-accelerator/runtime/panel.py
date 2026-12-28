@@ -36,11 +36,11 @@ def html():
     return Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
 
 
-def activity(state):
+def activity(state, prefix="worker"):
     busy = 0
     for i in range(8):
         try:
-            with lease(state / f"worker-{i}.lock"):
+            with lease(state / f"{prefix}-{i}.lock"):
                 pass
         except BlockingIOError:
             busy += 1
@@ -87,7 +87,7 @@ def diagnose(worker):
 
 class Panel:
     def __init__(self, state, plugin=None):
-        self.state, self.plugin = state, plugin
+        self.state, self.plugin = control.safe_dir(state), plugin
         self.last_error = None
 
     def worker(self):
@@ -103,6 +103,8 @@ class Panel:
                     online=bool(service.online(w.api)), model=w.model,
                     auto_start=w.values.get("auto_start", False), paused=(self.state/"paused").exists())
         if cwd:
+            if not Path(cwd).is_absolute():
+                raise ValueError("Provide the absolute project directory")
             try:
                 scoped = w.for_request({"cwd": cwd})
                 mode = scoped.values.get("mode", "smart")
@@ -119,7 +121,7 @@ class Panel:
         version = service.online(api)
         data = dict(revision=rev, endpoint=api.url, version=version, paused=(state/"paused").exists(),
                     owner=service.ownership(state, api), models=[], loaded=[], cwd=cwd,
-                    hardware=hardware(), error=self.last_error, slots=activity(state),
+                    hardware=hardware(), error=self.last_error, slots=activity(state), tasks=activity(state, "task"),
                     login=(state/"login.json").exists(), shortcuts=(state/"shortcuts.json").exists(),
                     windows=WINDOWS, settings={k: values[k] for k in control.GLOBAL},
                     sandbox=w.windows_sandbox, profiles=list(profiles.PROFILES),
@@ -175,6 +177,10 @@ class Panel:
 
 
 def browser(panel, cwd=None, *, block=False, launch=webbrowser.open):
+    if getattr(panel, "browser_thread", None) and panel.browser_thread.is_alive():
+        panel.browser_stop.set()
+    closed = threading.Event()
+    panel.browser_stop = closed
     token = secrets.token_urlsafe(32)
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -226,12 +232,14 @@ def browser(panel, cwd=None, *, block=False, launch=webbrowser.open):
     def run():
         with server:
             end = time.monotonic()+1800
-            while time.monotonic() < end:
+            while not closed.is_set() and time.monotonic() < end:
                 server.handle_request()
 
     thread = threading.Thread(target=run, daemon=True)
+    panel.browser_thread = thread
     thread.start()
     if not launch(origin+"/#"+token):
+        closed.set()
         raise ValueError("No desktop browser available")
     if block:
         thread.join()

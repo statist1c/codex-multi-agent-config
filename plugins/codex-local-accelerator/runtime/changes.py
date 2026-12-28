@@ -262,9 +262,9 @@ def propose(worker, cwd, scope, run, stop, deadline, evidence, syntax=None, veri
         with lock(worker.state):
             worker.current()
             publish(cwd, stage, changed, before, after, stop, deadline, evidence)
+        evidence["changes"] = evidence.pop("proposal")
+        del evidence["applied"]
         final = git_state(worker, cwd, stop, deadline)
         if final is not None:
             evidence["git_after"] = classify({p: s for p, s in final.items() if s != initial.get(p)})
-        evidence["changes"] = evidence.pop("proposal")
-        del evidence["applied"]
         return report, turn

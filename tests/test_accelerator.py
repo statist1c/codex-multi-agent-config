@@ -80,6 +80,10 @@ class Accelerator(Base):
             with self.assertRaises(ValueError):
                 self.project(**bad)
         with self.assertRaises(ValueError):
+            self.call(operation="smoke", cwd=".")
+        with self.assertRaises(ValueError):
+            self.call(operation="tests", cwd=str(self.root))
+        with self.assertRaises(ValueError):
             self.save("settings", codex="other")
         with self.assertRaises(ValueError):
             self.save("add", path=str(self.cwd), write=True)
@@ -226,8 +230,9 @@ class Packaging(Base):
                     contextlib.redirect_stdout(io.StringIO()):
                 manage.main()
         run("install","--workspace",str(self.cwd),"--codex",sys.executable,"--allow-write","--profiles","unittest")
-        with config.open("ab") as out:
-            out.write(f'\n[plugins."{control.PLUGIN}"]\nenabled=true\n'.encode())
+        # Reproduce CLI insertion *inside* the trailing managed comment.
+        config.write_bytes(config.read_bytes().replace(b"# END",
+            f'\n[plugins."{control.PLUGIN}"]\nenabled=true\n# END'.encode()))
         original = config.read_bytes()
         run("migrate")
         self.assertTrue(control.registered(self.state, True))
@@ -236,6 +241,10 @@ class Packaging(Base):
         run("rollback")
         self.assertEqual(config.read_bytes(), original)
         run("migrate")
+        run("policy", "--policy", "smart")
+        self.assertIn("get_accelerator_status", (home/"AGENTS.md").read_text())
+        run("policy", "--policy", "off")
+        self.assertEqual((home/"AGENTS.md").read_text(), "Personal")
         config.write_text(initial)
         run("install")
         self.assertTrue(control.registered(self.state, False))

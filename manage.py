@@ -45,9 +45,28 @@ def base_file(name, current, previous):
     content.decode("utf-8-sig")
     if previous and name in previous["blocks"]:
         managed = previous["blocks"][name].encode()
-        if content.count(managed) != 1:
+        if content.count(managed) == 1:
+            content = content.replace(managed, b"", 1)
+        elif name == "config.toml":
+            # The Codex CLI can append new tables *before* a trailing comment.
+            # Accept only untouched owned bytes and independently parseable tables.
+            prefix, end = managed.rsplit(b"# END", 1)
+            end = b"# END" + end
+            head, found, tail = content.partition(prefix)
+            added, closed, rest = tail.partition(end)
+            if (not found or not closed or not added.lstrip().startswith(b"[")
+                    or not config(added) or "mcp_servers" in config(added)):
+                raise ValueError("Managed block changed in config.toml. Review it before continuing.")
+            candidate = head + b"\n" + added + rest
+            expected = config(content)
+            expected["mcp_servers"].pop("ollama_bridge")
+            if not expected["mcp_servers"] and "mcp_servers" not in config(candidate):
+                del expected["mcp_servers"]
+            if config(candidate) != expected:
+                raise ValueError("Migration would alter unrelated Codex settings")
+            content = candidate
+        else:
             raise ValueError(f"Managed block changed in {name}. Review it before continuing.")
-        content = content.replace(managed, b"", 1)
     if b"codex-ollama-bridge managed" in content:
         raise ValueError(f"Unrecognized managed block in {name}")
     return content
@@ -77,8 +96,21 @@ def plan(home, options):
             raise ValueError(f"Managed file changed. Review {name} before continuing.")
         desired[name] = None
     plugin = parsed.get("plugins", {}).get(control.PLUGIN, {}).get("enabled", False)
+    if options.action == "policy":
+        if not owner or not options.policy or owner.get("blocks", {}).get("config.toml"):
+            raise ValueError("Set up the plugin and choose --policy smart or off")
+        if options.policy == "smart":
+            if not plugin:
+                raise ValueError("Enable the plugin before adding its policy")
+            policy = (ROOT / POLICIES["smart"]).read_text(encoding="utf-8")
+            managed = block("AGENTS.md", policy)
+            owner["blocks"]["AGENTS.md"] = managed.decode()
+            desired["AGENTS.md"] += managed
+        else:
+            owner["blocks"].pop("AGENTS.md", None)
+        return {"AGENTS.md": desired["AGENTS.md"], OWNER: encode(owner)}
     if options.action == "migrate":
-        if not owner or not owner["blocks"] or not plugin:
+        if not owner or not owner["blocks"].get("config.toml") or not plugin:
             raise ValueError("Install and enable the local plugin before migrating standalone")
         owner["blocks"] = {}
         if options.models_dir:
@@ -96,7 +128,7 @@ def plan(home, options):
     if plugin:
         raise ValueError("Disable the plugin before changing standalone registrations")
     if options.action == "uninstall":
-        if owner and not owner["blocks"]:
+        if owner and not owner["blocks"].get("config.toml"):
             raise ValueError("Plugin data retained. Use Codex plugin remove.")
         if not owner:
             return {}
@@ -254,7 +286,8 @@ def inspect_service(home, options):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["server", "prerequisites", "migrate", "install", "uninstall", "rollback", "diagnostics", "benchmark", "cache"])
+    parser.add_argument("action", choices=["policy", "server", "prerequisites", "migrate", "install", "uninstall", "rollback", "diagnostics", "benchmark", "cache"])
+    parser.add_argument("--policy", choices=("smart", "off"))
     parser.add_argument("--operation", choices=("panel", "start", "stop", "restart", "status", "free",
                                                 "remove-login", "remove-shortcuts"))
     parser.add_argument("--home", default=os.getenv("CODEX_HOME") or str(Path.home() / ".codex"))

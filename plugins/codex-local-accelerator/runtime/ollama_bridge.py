@@ -164,9 +164,14 @@ class Server:
             worker.evidence, worker.lock = self.worker.evidence, self.worker.lock
             if name in ("inspect_workspace", DELEGATE):
                 worker.current()
-                if not cwd:
+                if not cwd or not Path(cwd).is_absolute():
                     raise ValueError("Provide the approved absolute cwd")
+                if args.get("sandbox") == "workspace-write" and not args.get("expected_files"):
+                    raise ValueError("List every expected file for a local edit")
                 worker = worker.for_request(args)
+                if (args.get("operation") == "tests" or args.get("verify") == "tests") and (
+                        "unittest" not in worker.profiles.get(str(Path(cwd)), [])):
+                    raise ValueError("Approve unittest for this exact project root first")
         if name == "inspect_workspace":
             data = worker.inspect(args, stop)
             return tool_result(data, data.get("passed") is False)
@@ -194,7 +199,12 @@ class Server:
 
     def dispatch(self, key, name, args, modern, stop):
         try:
-            result = self.call(name, args, stop)
+            if name in ("inspect_workspace", DELEGATE):
+                from runtime import worker_slot
+                with worker_slot(self.worker.state, 8, False, prefix="task"):
+                    result = self.call(name, args, stop)
+            else:
+                result = self.call(name, args, stop)
         except (InterruptedError, TimeoutError):
             result = tool_result({"error": "Operation cancelled or timed out"}, True)
         except ValueError as exc:

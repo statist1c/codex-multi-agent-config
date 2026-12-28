@@ -265,7 +265,7 @@ class Worker:
         paths = metrics.pop("_paths", {})
         model = metrics.pop("_model", None)
         cwd = metrics.pop("_cwd", None)
-        if paths.get("applied"):
+        if paths.get("applied") and "changes" not in paths:
             metrics["partial_publication"] = len(paths["applied"])
             status = "partial"
         metrics["seconds"] = round(time.monotonic() - start, 3)
@@ -442,7 +442,7 @@ class Worker:
                     metrics.update(turn)
                     raise ValueError("Worker returned no report. Check context and sandbox setup.")
                 for key, value in turn.items():
-                    if key.endswith("_tokens") or key in ("samples", "failed_commands"):
+                    if key.endswith("_tokens") or key in ("samples", "failed_commands", "generation_wall_seconds"):
                         metrics[key] = metrics.get(key, 0) + value
                     elif key.startswith("peak_"):
                         metrics[key] = max(metrics.get(key, 0), value)
@@ -505,11 +505,12 @@ class Worker:
             last = scratch / "report.txt"
             cmd = command(binary, model, context, sandbox, last, self.windows_sandbox, effort)
             cmd[2:2] = ["--cd", str(cwd)]
+            started = time.monotonic()
             with tempfile.TemporaryFile(dir=scratch) as events:
                 with sample_hardware() as peaks:
                     code = run_tree(cmd, cwd, environment(home, self.api.url), prompt,
                                     events, deadline, cancel)
-                metrics = {**peaks, **usage(events, cwd)}
+                metrics = {**peaks, **usage(events, cwd), "generation_wall_seconds": round(time.monotonic()-started, 3)}
             if code or not last.is_file():
                 if metrics.get("context_warning"):
                     return None, metrics
@@ -518,5 +519,6 @@ class Worker:
             with last.open(encoding="utf-8", errors="replace") as stream:
                 report = stream.read(4097).strip()
             if not report:
+                metrics["empty_report"] = True
                 return None, metrics
             return report, metrics

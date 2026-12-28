@@ -122,3 +122,37 @@ class Live(unittest.TestCase):
                 w=Worker(Path(d),dict(tools=True,**changes))
                 self.assertEqual("deterministic",outcomes.guidance(w,complexity="exact")["recommendation"])
                 self.assertEqual("primary",outcomes.guidance(w)["recommendation"])
+
+class Placement(Cases):
+    def test_device_policy(self):
+        import service
+        w=Worker(self.state,dict(cpu=False))
+        with self.assertRaises(ValueError):
+            service.permitted(w,dict(resident=True,gpu_offload=True,cpu_offload=True))
+        service.permitted(w,dict(resident=True,gpu_offload=True,cpu_offload=False))
+        w.values.update(cpu=True,gpu=False)
+        with patch("service.ownership",return_value=None),self.assertRaises(ValueError):
+            service.permitted(w)
+        w.values.update(cpu=False)
+        with self.assertRaises(ValueError):
+            control.admission(w.values)
+
+    def test_advanced_settings(self):
+        for k,bad in [("host","https://example.com"),("models_dir","relative"),("codex","other"),
+                      ("windows_sandbox","none"),("refresh",0),("cpu",1)]:
+            with self.assertRaises(ValueError):
+                self.save("settings",**{k:bad})
+        values=self.save("settings",host="http://127.0.0.1:12345",models_dir=self.path,cpu=False,
+                         theme="dark",performance="gaming",timeout=30)
+        self.assertEqual(Worker(self.state,values).api.port,12345)
+        self.assertTrue(values["previous_preferences"]["cpu"])
+        self.assertEqual(values["before_gaming"],"custom")
+        for key in control.GLOBAL:
+            self.assertIn(key,panel.html(),key)
+
+    def test_stale_benchmark_refused(self):
+        import service
+        w=Worker(self.state,{})
+        row=dict(id="id",suite="complete",config=dict(model=w.model,model_digest="old"),at=1,samples=[{}]*5)
+        with patch("service.history",return_value=[row]),self.assertRaises(ValueError):
+            service.recommendation(w,"id")

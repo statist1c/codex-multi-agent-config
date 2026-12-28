@@ -28,7 +28,7 @@ NAME = "Codex Local Accelerator"
 VERSION = engine.VERSION
 EXE = "Maintenance.exe"
 OLDER = "Previous.exe"
-DATA = ("activity.sqlite3", "observed.json", "settings.json", "statistics.sqlite3", "evidence.sqlite3", "ollama.log",
+DATA = ("benchmarks.json", "activity.sqlite3", "observed.json", "settings.json", "statistics.sqlite3", "evidence.sqlite3", "ollama.log",
         "ollama.previous.log", "usage-summary.json", "server.json", "last-start", "paused",
         "maintenance.json", "update-state.json", "update-options.json", "installed.json")
 

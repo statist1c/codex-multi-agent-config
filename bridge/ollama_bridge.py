@@ -173,7 +173,7 @@ class Server:
                     raise ValueError("Dashboard opens read-only")
                 view = ctl.perform(request, cwd, embedded=True)
                 view["ui"]=ctl.ui_key
-                result = tool_result({"online": bool(view["version"]), "panel": "Local Accelerator"})
+                result = tool_result({"online": bool(view.get("version")), "panel": "Local Accelerator"})
                 result["_meta"] = {"dashboard": view}
                 return result
             worker = ctl.worker()[0]

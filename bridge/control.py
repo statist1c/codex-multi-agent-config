@@ -18,12 +18,12 @@ PLUGIN = "codex-local-accelerator@statist1c-local"
 LOCAL_PLUGIN = "codex-local-accelerator@accelerator-installed"
 SETTINGS = "ollama-bridge/settings.json"
 OWNER = "ollama-bridge/installed.json"
-DEFAULTS = dict(performance="custom",paused_inference=False,theme="system",refresh=5,timeout=900,enabled=True, discovery=True, mode="auto", model=DEFAULT_MODEL, context=16384,
+DEFAULTS = dict(models_dir="",codex="",gpu=True,cpu=True,automatic_hardware=True,performance="custom",paused_inference=False,theme="system",refresh=5,timeout=900,enabled=True, discovery=True, mode="auto", model=DEFAULT_MODEL, context=16384,
                 workers=1, reasoning="auto", corrections=1, keep_alive=300,
                 tools=True, sessions=False, auto_start=False, idle=True, release_disable=False,
                 windows_sandbox="mxc", host=DEFAULT_HOST, profiles={})
 OVERRIDES = {"mode", "reasoning", "corrections", "context", "tools"}
-GLOBAL = OVERRIDES | {"performance","paused_inference","theme","refresh","timeout","discovery","enabled", "workers", "keep_alive", "sessions", "auto_start", "idle", "model", "release_disable"}
+GLOBAL = OVERRIDES | {"host","models_dir","codex","windows_sandbox","gpu","cpu","automatic_hardware","performance","paused_inference","theme","refresh","timeout","discovery","enabled", "workers", "keep_alive", "sessions", "auto_start", "idle", "model", "release_disable"}
 
 
 def project_id(root):
@@ -82,7 +82,24 @@ def validate(change, allowed):
     if not isinstance(change, dict) or change.keys() - allowed:
         raise ValueError("Unknown setting")
     for key, value in change.items():
-        if key=="performance":
+        if key=="host":
+            from local import Ollama
+            if not isinstance(value,str):
+                raise ValueError("Invalid address")
+            Ollama(value)
+        elif key=="windows_sandbox":
+            if value not in ("mxc","elevated","unelevated"):
+                raise ValueError("Unsupported Windows sandbox")
+        elif key in ("models_dir","codex"):
+            if not isinstance(value,str) or len(value)>1024 or any(ord(c)<32 for c in value):
+                raise ValueError("Invalid location")
+            if value:
+                path=Path(value)
+                if (not path.is_absolute() or value.startswith(("//",chr(92)*2)) or
+                        path.resolve()!=path or not (path.is_dir() if key=="models_dir" else
+                        path.is_file() and path.name.lower() in (("codex.exe",) if os.name=="nt" else ("codex",)))):
+                    raise ValueError("Select an existing absolute local directory or trusted Codex executable")
+        elif key=="performance":
             if value not in ("auto","balanced","savings","quality","gaming","battery","custom"):
                 raise ValueError("Unknown performance profile")
         elif key=="theme":
@@ -105,6 +122,8 @@ def validate(change, allowed):
 def edit(state, values, action, changes):
     if action == "settings":
         validate(changes, GLOBAL)
+        if any(values.get(k,DEFAULTS[k])!=v for k,v in changes.items()):
+            values["previous_preferences"]={k:(values.get(k) if values.get(k) is not None else DEFAULTS[k]) for k in changes}
         if changes.get("performance")=="gaming" and values.get("performance")!="gaming":
             values["before_gaming"]=values.get("performance","custom")
         values.update(changes)

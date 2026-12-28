@@ -140,6 +140,9 @@ class Panel:
             self.checked = True
             updates.schedule(self.state)
         values = {**control.DEFAULTS, **w.values}
+        for key in ("models_dir","codex"):
+            values[key]=values.get(key) or ""
+        values["windows_sandbox"]=w.windows_sandbox
         if "mode" not in w.values:
             values["mode"]="smart"
         state, api = self.state, w.api
@@ -148,7 +151,8 @@ class Panel:
                     owner=service.ownership(state, api), models=[], loaded=[], cwd=cwd,
                     hardware=hardware(), error=self.last_error, slots=activity(state), tasks=activity(state, "task"),
                     login=(state/"login.json").exists(), shortcuts=(state/"shortcuts.json").exists(),
-                    windows=WINDOWS, settings={k: values[k] for k in control.GLOBAL},
+                    windows=WINDOWS,defaults={k:control.DEFAULTS[k] for k in control.GLOBAL},
+                    previous=values.get("previous_preferences",{}),settings={k: values[k] for k in control.GLOBAL},
                     sandbox=w.windows_sandbox, profiles=list(profiles.PROFILES),
                     installation="Plugin" if control.registered(state, True) else "Standalone",
                     stats=usage(state, period, project), projects=[])
@@ -157,7 +161,7 @@ class Panel:
                         **api.residency(w.model))
         elif service.listening(api.port):
             data["error"] = "Endpoint busy or incompatible"
-        data.update(interrupted=sum(1 for _ in state.glob("publication-*.json")),timeline=outcomes.timeline(state), presets=control.PRESETS,
+        data.update(benchmarks=service.history(state),interrupted=sum(1 for _ in state.glob("publication-*.json")),timeline=outcomes.timeline(state), presets=control.PRESETS,
                     previous_profile=values.get("before_gaming","custom"))
         data["profile_help"] = {key: label+" · Executes project code · "+(
             "Requires write permission" if key in profiles.WRITERS else "Read-only sandbox")
@@ -224,17 +228,22 @@ class Panel:
                 reasons.append("Permit sandboxed execution of project code · "+", ".join(sorted(new)))
             return (Path(path).name+"\n"+path+"\n\n"+"\n".join(reasons)) if reasons else ""
         if action=="settings":
-            if changes.get("performance")=="gaming":
-                return "Pause local generation and unload the selected model for Gaming?"
-            risks={"host":"Change the local endpoint","models_dir":"Change the model library",
+            gaming=changes.get("performance")=="gaming"
+            risks={"codex":"Trust this executable to run with local user privileges",
+                   "gpu":"Change GPU permission","cpu":"Change CPU permission","host":"Change the local endpoint","models_dir":"Change the model library",
                    "windows_sandbox":"Change the Windows sandbox","auto_start":"Enable automatic server startup",
                    "sessions":"Allow local evidence caching"}
             questions=[f"{label} → {changes[k]}" for k,label in risks.items() if k in changes and
-                       changes[k] and changes[k]!=w.values.get(k,control.DEFAULTS.get(k))]
+                       changes[k]!=w.values.get(k,control.DEFAULTS.get(k))]
+            if gaming:
+                questions.append("Pause local generation and unload the selected model for Gaming?")
             return "\n".join(questions)
         if action in ("toggle","refresh","discover","diagnostics","logs","hardware","usage","models","update-check"):
             return ""
-        return {"stop":"Stop the managed Ollama server?","restart":"Restart the managed server?",
+        return {"retention":"Back up statistics and delete events older than "+str(changes.get("days"))+" days?",
+                "run-suite":"Use local memory for a synthetic "+str(changes.get("suite"))+" benchmark of "+
+                str(changes.get("model"))+" at "+str(changes.get("context"))+"? This can replace the loaded model.",
+                "stop":"Stop the managed Ollama server?","restart":"Restart the managed server?",
                 "free":"Unload the model? Other clients sharing this model may be affected.",
                 "benchmark":"Load the local model and run a benchmark? This consumes GPU memory.",
                 "reset":"Reset routing history? Statistics remain intact."}.get(action,
@@ -252,6 +261,10 @@ class Panel:
                 self.refresh_after=0
             elif action=="usage":
                 result=projects.metadata(self.state,"account/rateLimits/read",w.override)
+            elif action=="model-info":
+                result=service.details(w,changes.get("model",w.model))
+            elif action=="recommendation":
+                result=service.recommendation(w,changes.get("id"))
             elif action == "hardware":
                 result = devices.report()
             elif action == "logs":
@@ -282,7 +295,11 @@ class Panel:
                     if len(prompt) > 1600 or ctypes.windll.user32.MessageBoxW(
                             None, prompt, "Codex Local Accelerator", 0x10134) != 6:
                         raise ValueError("Approval declined")
-                if action=="cancel":
+                if action=="run-suite":
+                    if activity(self.state) or activity(self.state,"task"):
+                        raise ValueError("Finish active tasks first")
+                    result=service.start_benchmark(w,changes)
+                elif action=="cancel":
                     result=outcomes.cancel_task(self.state,changes.get("id"))
                 elif action=="detect":
                     root=Path(changes["path"])
@@ -294,6 +311,21 @@ class Panel:
                     result=dict(path=str(root),identity=projects.identity(root),**profiles.detect(root))
                 elif action.startswith("update-"):
                     result = updates.command(self.state, action, changes)
+                elif action=="retention":
+                    from local import integer
+                    import sqlite3,contextlib
+                    days=integer(changes.get("days"),30,3650)
+                    database=self.state/"statistics.sqlite3"
+                    if not database.is_file() or database.resolve()!=database or database.stat().st_nlink!=1:
+                        raise ValueError("No statistics database available")
+                    with control.lock(self.state),contextlib.closing(sqlite3.connect(database)) as db:
+                        archive=control.safe_dir(self.state.parent/control.ARCHIVE)
+                        target=archive/("statistics-"+secrets.token_hex(10)+".sqlite3")
+                        with contextlib.closing(sqlite3.connect(target)) as backup:
+                            db.backup(backup)
+                        with db:
+                            removed=db.execute("DELETE FROM events WHERE at<?",(int(time.time())-days*86400,)).rowcount
+                        result=f"Archived statistics and removed {removed} older events."
                 elif action == "reset":
                     outcomes.reset(self.state)
                     result = "Earlier history excluded from routing."
@@ -304,6 +336,14 @@ class Panel:
                     replace(self.state/"usage-summary.json", encode(data))
                     result = "Saved anonymous counters in ollama-bridge/usage-summary.json"
                 elif action in ("settings", "project", "add", "remove", "toggle"):
+                    if action=="settings":
+                        control.validate(changes,control.GLOBAL)
+                        if any(k in changes and changes[k]!=(w.values.get(k) or control.DEFAULTS[k])
+                               for k in ("host","models_dir")) and service.ownership(self.state,w.api):
+                            raise ValueError("Stop managed Ollama before changing its address or library")
+                        if any(k in changes and changes[k]!=w.values.get(k,True) for k in ("gpu","cpu")) and (
+                                activity(self.state) or activity(self.state,"task")):
+                            raise ValueError("Finish active work before changing permitted devices")
                     if action=="settings" and changes.get("performance")=="gaming":
                         if activity(self.state) or activity(self.state,"task"):
                             raise ValueError("Finish or cancel active work before Gaming")

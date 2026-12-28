@@ -281,16 +281,20 @@ def inspect_service(home, options):
     else:
         if not (home / OWNER).is_file():
             raise ValueError("Install the bridge before benchmarking")
+        import service, worker
+        target=worker.Worker(state,settings)
+        target.api=api
         with worker_slot(state, 8, True):
+            target.current()
             for size in options.contexts or [settings.get("context", DEFAULT_CONTEXT)]:
                 if options.retrieval:
                     for effort in options.retrieval:
-                        result = api.benchmark(model, size, effort=effort)
+                        result = service.measure(target,model, size, effort=effort)
                         statistics(state, "retrieval", result)
                         print(json.dumps(result), flush=True)
                     continue
                 for case in (workloads.CASES if options.suite else [None]):
-                    result = api.benchmark(model, size, case)
+                    result = service.measure(target,model, size, case)
                     statistics(state, "suite" if case else "benchmark", result)
                     print(json.dumps(result), flush=True)
 

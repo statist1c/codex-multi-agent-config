@@ -425,6 +425,8 @@ class Worker:
                 result = checks.sandbox_check(self, cwd, "probe", cancel, deadline)
                 if not result["passed"]:
                     raise ValueError("Elevated sandbox unavailable. Stop retries and check Windows sandbox setup.")
+            import service
+            service.permitted(self)
             resident = self.api.residency(model)
             snapshot = hardware()
             for field in ("ram_free_mib", "vram_free_mib"):
@@ -446,6 +448,7 @@ class Worker:
                     if 0 < (resident.get("loaded_context") or 0) < context:
                         metrics["context_warning"] = "Preload below budget. Reduce context or adjust server."
                         raise ValueError(metrics["context_warning"])
+            service.permitted(self,resident)
             if (resident.get("loaded_context") or 0) == 0:
                 metrics["context_warning"] = "Ollama did not report context capacity"
             if write and not verify and self.tools and (cwd / ".git").is_dir():
@@ -518,6 +521,7 @@ class Worker:
                     break
             try:
                 metrics.update(self.api.residency(model))
+                service.permitted(self,metrics)
                 loaded = metrics.get("loaded_context")
                 if not loaded or loaded < context:
                     metrics["context_warning"] = "Could not confirm Ollama capacity after generation"
@@ -527,6 +531,8 @@ class Worker:
             except (TimeoutError, InterruptedError):
                 raise
             except (ValueError, KeyError):
+                if not self.values.get("cpu",True) or not self.values.get("gpu",True):
+                    raise
                 metrics["residency_warning"] = True
             if session and not any(metrics.get(k) for k in ("failed_commands", "report_truncated",
                                                             "context_warning", "residency_warning")):

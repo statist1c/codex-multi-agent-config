@@ -107,6 +107,10 @@ def recommend(worker, category, complexity, context, reasoning, override="auto")
         if worker.model not in ids:
             return answer("primary","Local model unavailable or lacks version identity")
         snapshot = hardware()
+        resident=worker.api.residency(worker.model) if worker.values.get("mode")=="auto" else {}
+        if resident.get("resident") and worker.values.get("automatic_hardware",True) and (
+                resident.get("cpu_offload") and worker.values.get("gpu",True)):
+            return answer("primary","CPU offload detected. Check model and GPU capacity first.")
         if snapshot.get("ram_free_mib",4096) < 2048 or (
                 snapshot.get("vram_free_mib",2048) < 768 and not worker.api.residency(worker.model)["resident"]):
             return answer("primary","Memory pressure")

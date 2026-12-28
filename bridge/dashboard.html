@@ -21,6 +21,19 @@ input:checked:before{transform:translateX(14px)}.path,pre{font:13px/1.6 Consolas
 pre:not(:empty),#feedback:not(:empty){border-radius:9px;background:#dcf4ea;padding:12px;margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 #feedback.error{background:#ffe5de;color:#8f2820}.warn{color:#8f2820}hr{border:0;border-top:1px solid #e4ece9;margin:17px 0}
 details{margin:12px 0}summary{cursor:pointer;font-weight:600}footer{margin-top:22px;color:#607775;font-size:12px}
+textarea{font:13px/1.5 Consolas,monospace;width:100%;height:130px;border-radius:8px}
+section>p,details>p,details>label,section>label{margin:9px 0}
+details>button,section>button{margin:6px 6px 6px 0}
+:focus-visible{outline:3px solid #269987;outline-offset:3px}
+:root[data-theme=dark]{color-scheme:dark;--dark-bg:#111b20;--dark-card:#1b292e;--dark-text:#e3efef;--dark-muted:#acc6c6;--dark-border:#425559}
+@media(prefers-color-scheme:dark){:root[data-theme=system]{color-scheme:dark;--dark-bg:#111b20;--dark-card:#1b292e;--dark-text:#e3efef;--dark-muted:#acc6c6;--dark-border:#425559}}
+body{background:var(--dark-bg,#f2f5f4);color:var(--dark-text,#1a3534)}
+section,button:not(.primary),input:not([type=checkbox]),select{background:var(--dark-card,white);border-color:var(--dark-border,#cedbd7)}
+small,.muted,label,label.check,nav button,footer{color:var(--dark-muted,#516969)}
+nav [aria-current=true]{color:var(--dark-text,#075b50);border-bottom-color:#14aa93}
+button:not(.primary):hover{background:var(--dark-border,#e2f5ec)}
+pre:not(:empty),#feedback:not(:empty){color:#12382d}
+.warn,.danger{color:var(--dark-text,#8f2820)}
 </style></head>
 <body><main><header><div class="symbol">»</div><div><h1>Codex Local Accelerator</h1><small>Smart Hybrid 2.4 · Local controls</small></div><div id="badge" class="end"></div></header>
 <nav></nav><div id="feedback" aria-live="polite">Connecting to the local bridge…</div><div id="view"></div>
@@ -30,7 +43,7 @@ details{margin:12px 0}summary{cursor:pointer;font-weight:600}footer{margin-top:2
 const $=s=>document.querySelector(s), embedded=window.parent!==window, token=location.hash.slice(1);
 if(!embedded) history.replaceState(null,'','/');
 let state, tab='Overview', busy=false, period='all', project=null, seq=0;
-const pending=new Map(), tabs=['Overview','Projects','Activity','Settings','Statistics','Hardware','Maintenance'];
+const pending=new Map(), tabs=['Overview','Projects','Activity','Settings','Statistics','Hardware','Models','Benchmarks','Maintenance'];
 function rpc(method,params){
  return new Promise((resolve,reject)=>{
   const id=++seq;
@@ -58,6 +71,7 @@ async function run(action='refresh',changes={}){
    data=await r.json()
   }
   if(data.failure)throw Error(data.failure);
+  if(action==='recommendation'){data.recommendation=data.result;data.result='Review measured candidate below'}
   if(action==='usage'){data.limits=data.result;data.result='Observed account usage. Changes include unrelated work.'}
   if(action==='hardware'){
    data.sample=data.result;data.result='Device counters sampled at '+new Date().toLocaleTimeString()
@@ -93,7 +107,7 @@ function render(){
  if(s.updates.options.notify&&s.updates.result.available)node($('#view'),'p','A release is available. Review Maintenance.');
  if(s.interrupted)node($('#view'),'p',s.interrupted+' interrupted publications. Inspect staging files and publication records before editing.','warn');
  if(s.error)node($('#view'),'p','Last error · '+s.error,'warn');
- ({Overview:overview,Projects:projects,Activity:activity,Settings:settings,Statistics:stats,Hardware:hardware,Maintenance:maintenance})[tab](s)
+ ({Overview:overview,Projects:projects,Activity:activity,Settings:settings,Statistics:stats,Hardware:hardware,Models:models,Benchmarks:benchmarks,Maintenance:maintenance})[tab](s)
 }
 let activityType='',activityProject='';
 function activity(s){
@@ -174,7 +188,7 @@ function overview(s){
  cell(m,'GPU residency · CPU offload',s.size_bytes&&s.vram_bytes!=null?Math.round(s.vram_bytes*100/s.size_bytes)+'% · '+(s.cpu_offload?'Yes':'No'):'—');
  node(b,'p',h.recommendation,'muted');
  const t=section(s.installation+' · '+s.sandbox);node(t,'p',s.projects.length?'Review project access and local usage in the tabs above.':'Add a trusted folder in Projects. New folders begin read-only.','muted');sep(t);
- const f=row(t);button(f,'View Logs',()=>run('logs'));button(f,'Run Diagnostics',()=>run('diagnostics'));button(f,'Run Benchmark',()=>approve('Load the selected model and measure local generation?','benchmark'));
+ const f=row(t);button(f,'View Logs',()=>run('logs'));button(f,'Run Diagnostics',()=>run('diagnostics'));button(f,'Run Benchmark',()=>{tab='Benchmarks';render()});
 }
 const modes=[['auto','Auto · recommended'],['smart','Smart Hybrid'],['max','Maximum Savings'],['hybrid','Cloud First'],['cloud','Cloud Only']],levels=['auto','low','medium','high'];
 function fields(g,v,local){
@@ -186,6 +200,80 @@ function fields(g,v,local){
  corrections:select(g,'Correction attempts',opts([0,1,2]),v.corrections),
  tools:select(g,'Deterministic tools',opts([['true','On'],['false','Off']]),v.tools)};
  return ()=>Object.fromEntries(Object.entries(inputs).filter(([,i])=>i.value!=='').map(([k,i])=>[k,k==='tools'?i.value==='true':['context','corrections'].includes(k)?Number(i.value):i.value]))
+}
+const confidential=['models_dir','codex','host','windows_sandbox','enabled','sessions','auto_start','discovery','gpu','cpu','release_disable'];
+function exportText(a,title,data){
+ const d=node(a,'details');node(d,'summary',title);
+ const area=node(d,'textarea');area.value=JSON.stringify(data,null,2);area.readOnly=true;
+ button(d,'Select for copying',()=>area.select())
+}
+function savePreferences(s,options,review=false){
+ const changed=Object.fromEntries(Object.entries(options).filter(([k,v])=>s.settings[k]!==v));
+ const keys=Object.keys(changed);
+ if(!keys.length){note('Already up to date');return}
+ if(review||keys.some(k=>confidential.includes(k)))approve('Review settings\n'+keys.map(k=>k+'   '+s.settings[k]+' → '+changed[k]).join('\n'),'settings',changed);
+ else run('settings',changed)
+}
+function advanced(s,a){
+ const d=node(a,'details');node(d,'summary','Advanced configuration');
+ const inputs={},v=s.settings;
+ node(d,'p','Stop managed Ollama before changing its loopback endpoint or library. Blank paths use automatic discovery. Only select a trusted Codex executable.','muted');
+ for(const [k,l] of Object.entries({host:'Ollama address and port',models_dir:'Model directory',codex:'Trusted Codex executable'})){
+  const i=node(node(d,'label',l),'input');i.value=v[k];inputs[k]=i
+ }
+ if(s.windows)inputs.windows_sandbox=select(d,'Windows sandbox · MXC recommended',['mxc','elevated','unelevated'],v.windows_sandbox);
+ button(d,'Review advanced changes',()=>savePreferences(s,Object.fromEntries(Object.entries(inputs).map(([k,i])=>[k,i.value])),true));
+ const safe=Object.fromEntries(Object.entries(v).filter(([k])=>!confidential.includes(k)&&k!=='model'));
+ exportText(d,'Export portable preferences · paths, models and permissions excluded',safe);
+ const area=node(node(d,'label','Import portable preferences'),'textarea');
+ button(d,'Review import',()=>{
+  try{
+   const obj=JSON.parse(area.value);
+   if(!obj||Array.isArray(obj)||typeof obj!=='object'||Object.keys(obj).some(k=>!Object.hasOwn(safe,k)))throw Error();
+   savePreferences(s,obj,true)
+  }catch{note('Use an exported portable settings object.',true)}
+ });
+ button(d,'Restore defaults',()=>savePreferences(s,s.defaults,true),'danger');
+ if(Object.keys(s.previous).length)button(d,'Undo last settings change',()=>savePreferences(s,s.previous,true))
+}
+function models(s){
+ const a=section('Local model library');
+ node(a,'p','Only installed Ollama models are listed. Inspect a model to verify local backing, tool support and capacity. No model downloads.','muted');
+ if(!s.models.length)node(a,'p','Start Ollama or install a local tool model first.');
+ for(const m of s.models){
+  const b=section(m),r=row(b);
+  node(r,'b',m===s.settings.model?'Selected coding model':'Alternative');
+  node(r,'span',s.loaded.includes(m)?'Loaded':'Unloaded','pill');
+  button(r,'Inspect compatibility',()=>run('model-info',{model:m}));
+  if(m!==s.settings.model)button(r,'Use for coding',()=>approve('Select '+m+' for future local work?','settings',{model:m}))
+ }
+}
+function benchmarks(s){
+ const a=section('Benchmark local inference'),v=s.settings,g=grid(a);
+ const m=select(g,'Installed model',s.models,v.model),ctx=select(g,'Context',[8192,16384,32768,65536],Math.min(65536,v.context));
+ node(a,'p','Uses the running Ollama server and synthetic fixtures. Permitted weight placement · '+[v.gpu?'GPU':'',v.cpu?'CPU':''].filter(Boolean).join(' + ')+'. May replace a loaded model and occupy RAM and VRAM. Finish local tasks first. No downloads. Cancel from Activity.');
+ node(a,'p','Quick scores Python. Complete covers five tasks. Retrieval checks exact synthetic context. Intel embedding and concurrent stress tests are outside the installed runtime.','muted');
+ if(s.version&&s.models.length){
+  const r=row(a);
+  for(const [suite,title] of [['quick','Quick benchmark'],['complete','Complete benchmark'],['retrieval','Context retrieval']])
+   button(r,title,()=>approve('Run '+title+' on '+m.value+' at '+ctx.value+'? This reserves local worker slots and may evict the loaded model.','run-suite',{suite,model:m.value,context:+ctx.value}))
+ }
+ button(a,'Refresh results',()=>run());
+ if(s.recommendation){
+  const b=section('Measured candidate · five successful GPU checks');
+  const inputs=Object.entries(s.recommendation).map(([k,v])=>[k,v,check(b,k+' → '+v,true)]);
+  button(b,'Apply selected recommendations',()=>savePreferences(s,Object.fromEntries(inputs.filter(x=>x[2].checked).map(([k,v])=>[k,v])),true));
+  button(b,'Keep current',()=>run())
+ }
+ const b=section('Recent results · last 15 runs');
+ exportText(b,'Export benchmark measurements',s.benchmarks);
+ for(const t of s.benchmarks){
+  const r=t.samples,ok=r.filter(x=>x.correct).length;
+  sep(b);node(b,'b',t.config.model+' · '+t.context+' · '+t.suite+' · '+new Date(t.at*1000).toLocaleString());
+  node(b,'p',ok+'/'+r.length+' correct · '+r.map(x=>x.device+' '+(x.tokens_per_second??'—')+' tok/s').join(' / '));
+  const d=node(b,'details');node(d,'summary','Hardware, timings and samples');node(d,'pre',JSON.stringify(t,null,2));
+  if(t.suite==='complete')button(b,'Check freshness and recommend',()=>run('recommendation',{id:t.id}))
+ }
 }
 function settings(s){
  const v=s.settings,a=section('Acceleration defaults'),g=grid(a),read=fields(g,v,false);
@@ -199,8 +287,9 @@ function settings(s){
  button(a,'Save Settings',()=>{
   let changes={...read(),theme:theme.value,refresh:+interval.value,timeout:+timeout.value,model:model.value,workers:Number(workers.value),keep_alive:Number(ttl.value)};
   for(const [k,i] of Object.entries(toggles))changes[k]=i.checked;
-  run('settings',changes)
+  savePreferences(s,changes)
  },'primary');
+ advanced(s,a);
  if(s.windows){
   const b=section('Windows integration');node(b,'p','Optional shortcuts for this Windows user. Remove before uninstalling.','muted');sep(b);
   const x=row(b);for(const [k,l] of [['login','Start at Windows Login'],['shortcuts','Desktop shortcuts']]){
@@ -307,6 +396,11 @@ function hardware(s){
    cell(f,'Dedicated · MiB',d.DedicatedUsage_MiB);cell(f,'Shared · MiB',d.SharedUsage_MiB)
   }
  }
+ const p=section('Permitted inference devices'),v=s.settings;
+ const auto=check(p,'Automatic hardware recommendations · avoid CPU spill in Auto',v.automatic_hardware);
+ const gpu=check(p,'Allow GPU inference · NVIDIA preferred',v.gpu),cpu=check(p,'Allow CPU inference and partial offload',v.cpu);
+ node(p,'p','CPU-only requires a managed server restart. GPU-only checks weight placement before generation. Both off blocks inference. Tests and Windows graphics remain available.','muted');
+ button(p,'Apply hardware policy',()=>savePreferences(s,{gpu:gpu.checked,cpu:cpu.checked,automatic_hardware:auto.checked},true));
  const b=section('Intel AI Boost and integrated graphics');
  node(b,'p','Experimental inference and indexing are disabled. No model or runtime is installed by this option. Device discovery does not establish inference support.');
 }
@@ -339,6 +433,10 @@ function stats(s){
  filter.onchange=time.onchange=()=>{project=filter.value||null;period=time.value;run()};
  sep(a);const g=grid(a);
  for(const [k,x] of Object.entries({'Delegated':v.delegations, 'Reports produced':v.reports,'Accepted':v.review?.accepted||0,'Corrected':v.review?.corrected||0,'Rejected':v.review?.rejected||0,'No review':v.review?.unknown||0,'Missing token data':v.missing_usage,'Cached CLI inputs':v.cached_input_tokens,'Warm · s':v.warm_seconds,'Cold · s':v.cold_seconds,'Mean check · s':v.mean_verification_s,'Mean coordination · s':v.mean_coordination_s,'Linked escalations':v.correlated,'Verified':o.verified||0,'Failed':o.failed||0,'Deterministic':o.deterministic||0,'Input tokens':v.input_tokens,'Output tokens':v.output_tokens,'Worker seconds':v.worker_seconds,'CLI generation · s':v.generation_wall_seconds,'Mean task · s':v.average_seconds,'Retries':v.retries,'Reported escalations':o.cloud_escalation||0,'Cache hits':v.cache_hits,'Peak VRAM · MiB':v.peak_vram_mib,'Peak GPU · %':v.peak_gpu_percent,'Mean load · ms':v.mean_load_ms??v.mean_preload_ms}))cell(g,k,x);
+ const archive=node(a,'details');node(archive,'summary','Local data retention');
+ const days=number(archive,'Keep recent days · 30–3650',90);
+ node(archive,'p','Statistics are retained until you prune them. A local backup stays in the bridge backups folder. Activity is limited to 120 events.');
+ button(archive,'Archive and prune',()=>approve('Back up statistics and remove entries older than '+days.value+' days?','retention',{days:+days.value}),'danger');
  button(a,'Read Codex limits',()=>run('usage'));
  if(Array.isArray(s.limits))for(const item of s.limits)if(item?.windowDurationMins)node(a,'p',item.windowDurationMins/60+' h window · '+item.usedPercent+'% used');
  if(v.cold_seconds>10)node(a,'p','Cold starts average '+v.cold_seconds+' s. Prefer exact tools for small tasks.','muted');

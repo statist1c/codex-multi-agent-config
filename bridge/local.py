@@ -110,6 +110,11 @@ class Ollama:
         """A cancellable empty prompt preloads the local runner without generating text."""
         data = {"model": model, "stream": False, "keep_alive": f"{keep_alive}s",
                 "options": {"num_ctx": context}}
+        return self.generate(data,deadline,cancel).get("load_duration")
+
+    def generate(self,data,deadline,cancel):
+        if cancel.is_set():
+            raise InterruptedError()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError()
@@ -136,7 +141,7 @@ class Ollama:
             result = json.loads(reply.read(65536))
             if reply.status != 200 or not result.get("done"):
                 raise ValueError("Ollama could not allocate the requested context")
-            return result.get("load_duration")
+            return result
         except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
             if cancel.is_set():
                 raise InterruptedError() from exc
@@ -157,7 +162,7 @@ class Ollama:
                         "gpu_offload": vram > 0 if vram is not None else None}
         return {"resident": False, "gpu_offload": None}
 
-    def benchmark(self, model, context, case=None, effort=None):
+    def benchmark(self, model, context, case=None, effort=None, stop=None):
         limits = {}
         self.verify(model, effort, limits)
         if effort:
@@ -165,13 +170,15 @@ class Ollama:
         pressure(hardware(), self.residency(model), context, limits.get("model_mib"))
         start = time.monotonic()
         with sample_hardware() as peaks:
-            result = self.request("generate", {
+            data = {
                 "model": model, "stream": False,
                 "prompt": prompt if effort else workloads.prompt(case) if case else "Write a short Python function for binary search and two tests.",
                 **({"think": effort} if effort else {"think": "low"} if case and model == DEFAULT_MODEL else {}),
                 "options": {"num_ctx": integer(context, 2048, 131072),
                             "num_predict": 768 if case or effort else 192, "temperature": 0, "seed": 42},
-            }, timeout=600)
+            }
+            result = (self.generate(data,time.monotonic()+300,stop) if stop is not None
+                      else self.request("generate",data,timeout=600))
             elapsed = time.monotonic() - start
         duration = result.get("eval_duration")
         count = result.get("eval_count")
@@ -193,6 +200,8 @@ class Ollama:
         return {**outcome, "model": model, "context": context, "seconds": round(elapsed, 3),
                 "input_tokens": result.get("prompt_eval_count"), "output_tokens": count,
                 "load_ms": result["load_duration"] / 1e6 if "load_duration" in result else None,
+                "prompt_tps": round(result["prompt_eval_count"]*1e9/result["prompt_eval_duration"],2)
+                if result.get("prompt_eval_duration") and result.get("prompt_eval_count") else None,
                 "tokens_per_second": round(count * 1e9 / duration, 2) if duration else None,
                 **self.residency(model), **peaks}
 

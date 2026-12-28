@@ -214,7 +214,7 @@ class Packaging(Base):
         self.assertEqual(mcp["args"], ["-I","-B","-S","${PLUGIN_ROOT}/bootstrap.py"])
         import runpy
         adapter = runpy.run_path(str(p/"bootstrap.py"))
-        cache = self.state.parent / "plugins/cache/statist1c-local" / p.name / "2.3.0"
+        cache = self.state.parent / "plugins/cache/statist1c-local" / p.name / spec["version"]
         self.assertEqual(adapter["locate"](cache), self.state)
         with self.assertRaises(ValueError):
             adapter["locate"](p)

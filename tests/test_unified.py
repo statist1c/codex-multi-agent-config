@@ -267,6 +267,20 @@ class Maintenance(Home):
             self.assertIn("approval required",updates.verify(path,data))
 
     @patch.object(updates,"WINDOWS",True)
+    @patch.dict("os.environ",{"SystemRoot":"test","PSMODULEPATH":"incompatible","PSModulePath":"unexpected"})
+    def test_system_verifier_isolation_and_failure(self):
+        path = self.state/"sample.exe"
+        path.write_bytes(b"abc")
+        data = updates.choose([self.release()])
+        with patch("subprocess.check_output",side_effect=subprocess.CalledProcessError(1,"powershell")) as check:
+            with self.assertRaisesRegex(ValueError,"Installation blocked"):
+                updates.verify(path,data)
+        env = check.call_args.kwargs["env"]
+        self.assertNotIn("PSMODULEPATH",{k.upper() for k in env})
+        self.assertIn("$PSHOME",check.call_args.args[0][-1])
+        self.assertEqual(env["CLA_FILE"],str(path))
+
+    @patch.object(updates,"WINDOWS",True)
     def test_maintenance_blocked_by_worker(self):
         with updates.worker_slot(self.state,1,False), patch("subprocess.Popen") as proc:
             with self.assertRaisesRegex(ValueError,"busy"):

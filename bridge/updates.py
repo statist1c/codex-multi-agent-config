@@ -117,10 +117,20 @@ def verify(path, info):
     if not WINDOWS:
         return "Checksum matched. Manual Linux installation only."
     shell=Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
-    code=("$s=Get-AuthenticodeSignature -LiteralPath $env:CLA_FILE;"
-          "Write-Output ($s.Status.ToString()+'|'+$s.SignerCertificate.Thumbprint)")
-    line=subprocess.check_output([str(shell),"-NoProfile","-NonInteractive","-Command",code],
-        env=dict(os.environ,CLA_FILE=str(path)),creationflags=HIDDEN,timeout=15,text=True).strip()
+    # PowerShell 7 can export a PSModulePath incompatible with Windows PowerShell.
+    # Load only the OS verifier from the system shell. Never run downloaded scripts.
+    env = {k:v for k,v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    env["CLA_FILE"] = str(path)
+    code = ("$ErrorActionPreference='Stop';"
+            r"Import-Module -Name ($PSHOME+'\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1');"
+            r"$s=Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $env:CLA_FILE;"
+            "Write-Output ($s.Status.ToString()+'|'+$s.SignerCertificate.Thumbprint)")
+    try:
+        line = subprocess.check_output([str(shell),"-NoProfile","-NonInteractive","-Command",code],
+            stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=env,creationflags=HIDDEN,
+            timeout=15,text=True).strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("Windows signature check unavailable. Installation blocked.") from exc
     if line=="NotSigned|":
         return "Unsigned. SHA-256 matched. Manual approval required."
     if not line.startswith("Valid|"):

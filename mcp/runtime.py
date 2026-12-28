@@ -78,10 +78,12 @@ def lease(path):
 
 
 @contextlib.contextmanager
-def worker_slot(state, limit, write):
+def worker_slot(state, limit, write, held=None):
     # All servers using this install share slots. Writers reserve every slot.
     with contextlib.ExitStack() as stack:
         for index in range(limit):
+            if index == held:
+                continue
             try:
                 stack.enter_context(lease(state / f"worker-{index}.lock"))
             except BlockingIOError:
@@ -93,7 +95,7 @@ def worker_slot(state, limit, write):
         else:
             if not write:
                 raise ValueError("All local worker slots are busy")
-        yield
+        yield index
 
 
 def _windows_job(proc):
@@ -167,12 +169,13 @@ sys.exit(subprocess.run(sys.argv[1:], input=data).returncode)
 """
 
 
-def run_tree(command, cwd, env, prompt, output, deadline, cancel):
+def run_tree(command, cwd, env, prompt, output, deadline, cancel, *, capture_errors=False):
     if WINDOWS:
         command = [sys.executable, "-I", "-S", "-c", _GATE, *command]
     proc = subprocess.Popen(
         command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=output,
-        stderr=subprocess.DEVNULL, start_new_session=not WINDOWS, creationflags=HIDDEN,
+        stderr=subprocess.STDOUT if capture_errors else subprocess.DEVNULL,
+        start_new_session=not WINDOWS, creationflags=HIDDEN,
     )
     close_job = None
     try:
@@ -182,6 +185,9 @@ def run_tree(command, cwd, env, prompt, output, deadline, cancel):
         while True:
             if cancel.is_set():
                 raise InterruptedError("Task cancelled")
+            if (hasattr(output, "fileno") and
+                    os.fstat(output.fileno()).st_size > (4 if capture_errors else 32) * 1024 * 1024):
+                raise ValueError("Sandbox output exceeded the capture limit")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Worker timeout")

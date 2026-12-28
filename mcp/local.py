@@ -13,6 +13,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+import workloads
 from runtime import executable, HIDDEN, WINDOWS
 
 DEFAULT_MODEL = "gpt-oss:20b"
@@ -61,19 +62,24 @@ class Ollama:
         finally:
             connection.close()
 
-    def models(self):
+    def models(self, sizes=None, identities=None):
         names = []
         for item in self.request("tags")["models"]:
             if item.get("remote_host") or item.get("remote_model"):
                 continue
             try:
                 names.append(model_id(item["name"]))
+                if identities is not None and item.get("digest"):
+                    identities[item["name"]] = item["digest"]
+                if sizes is not None and type(item.get("size")) is int:
+                    sizes[item["name"]] = item["size"]
             except ValueError:
                 continue
         return sorted(names)
 
-    def verify(self, model):
-        if model_id(model) not in self.models():
+    def verify(self, model, reasoning=None, limits=None, identity=None):
+        sizes, digests = {}, {}
+        if model_id(model) not in self.models(sizes, digests):
             raise ValueError("Local model absent. Pull it explicitly in Ollama first.")
         info = self.request("show", {"model": model})
         if (info.get("remote_host") or info.get("remote_model")
@@ -82,7 +88,61 @@ class Ollama:
             raise ValueError("Cannot verify a locally backed Ollama model")
         if "tools" not in info.get("capabilities", []):
             raise ValueError("Model does not advertise tool support")
+        if identity is not None and model in digests:
+            from sessions import digest
+            identity["model"] = digest([digests[model], info])
+        if limits is not None:
+            if model in sizes:
+                limits["model_mib"] = sizes[model] >> 20
+            size = info.get("serving_context_length")
+            if type(size) is int and size > 0:
+                limits["server_context"] = size
+        thinking = info.get("thinking")
+        levels = thinking.get("values", []) if isinstance(thinking, dict) else []
+        if reasoning and ("thinking" in info or model != DEFAULT_MODEL) and reasoning not in levels:
+            raise ValueError("This model does not advertise the requested reasoning level")
         return model
+
+    def allocate(self, model, context, keep_alive, deadline, cancel):
+        """A cancellable empty prompt preloads the local runner without generating text."""
+        data = {"model": model, "stream": False, "keep_alive": f"{keep_alive}s",
+                "options": {"num_ctx": context}}
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError()
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=remaining)
+        done = threading.Event()
+
+        def watch():
+            import socket
+            while not done.wait(.1):
+                if cancel.is_set() or time.monotonic() >= deadline:
+                    sock = conn.sock
+                    if sock:
+                        try:
+                            sock.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                    break
+
+        thread = threading.Thread(target=watch, daemon=True)
+        try:
+            conn.request("POST", "/api/generate", json.dumps(data), {"Content-Type": "application/json"})
+            thread.start()
+            reply = conn.getresponse()
+            result = json.loads(reply.read(65536))
+            if reply.status != 200 or not result.get("done"):
+                raise ValueError("Ollama could not allocate the requested context")
+            return result.get("load_duration")
+        except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
+            if cancel.is_set():
+                raise InterruptedError() from exc
+            if time.monotonic() >= deadline:
+                raise TimeoutError() from exc
+            raise ValueError("Ollama context preload failed") from exc
+        finally:
+            done.set()
+            conn.close()
 
     def residency(self, model):
         for item in self.request("ps")["models"]:
@@ -90,29 +150,62 @@ class Ollama:
                 vram = item.get("size_vram")
                 return {"resident": True, "size_bytes": item.get("size"),
                         "vram_bytes": vram, "loaded_context": item.get("context_length"),
+                        "cpu_offload": vram < item["size"] if vram is not None and item.get("size") else None,
                         "gpu_offload": vram > 0 if vram is not None else None}
         return {"resident": False, "gpu_offload": None}
 
-    def benchmark(self, model, context):
-        self.verify(model)
+    def benchmark(self, model, context, case=None, effort=None):
+        limits = {}
+        self.verify(model, effort, limits)
+        if effort:
+            prompt, expected = workloads.retrieval(integer(context, 8192, 65536))
+        pressure(hardware(), self.residency(model), context, limits.get("model_mib"))
         start = time.monotonic()
         with sample_hardware() as peaks:
             result = self.request("generate", {
                 "model": model, "stream": False,
-                "prompt": "Write a short Python function for binary search and two tests.",
+                "prompt": prompt if effort else workloads.prompt(case) if case else "Write a short Python function for binary search and two tests.",
+                **({"think": effort} if effort else {"think": "low"} if case and model == DEFAULT_MODEL else {}),
                 "options": {"num_ctx": integer(context, 2048, 131072),
-                            "num_predict": 192, "temperature": 0, "seed": 42},
+                            "num_predict": 768 if case or effort else 192, "temperature": 0, "seed": 42},
             }, timeout=600)
             elapsed = time.monotonic() - start
         duration = result.get("eval_duration")
         count = result.get("eval_count")
         if not result.get("done") or not count:
             raise ValueError("No generation measured")
-        return {"model": model, "context": context, "seconds": round(elapsed, 3),
+        outcome = {}
+        if effort:
+            try:
+                match = json.dumps(json.loads(result.get("response", ""))) == json.dumps(expected)
+            except (ValueError, TypeError):
+                match = False
+            outcome.update(category="retrieval", reasoning=effort, correct=match,
+                           prompt_ms=result["prompt_eval_duration"] / 1e6,
+                           cached_input_tokens=result.get("prompt_eval_cached_count"),
+                           output_limited=result.get("done_reason") == "length")
+        elif case:
+            outcome.update(category=case, correct=workloads.correct(case, result.get("response")),
+                           output_limited=result.get("done_reason") == "length")
+        return {**outcome, "model": model, "context": context, "seconds": round(elapsed, 3),
                 "input_tokens": result.get("prompt_eval_count"), "output_tokens": count,
                 "load_ms": result["load_duration"] / 1e6 if "load_duration" in result else None,
                 "tokens_per_second": round(count * 1e9 / duration, 2) if duration else None,
                 **self.residency(model), **peaks}
+
+
+def pressure(snapshot, residency, context, model_mib=None):
+    """Conservative admission thresholds, not a prediction of KV-cache size."""
+    if snapshot.get("ram_free_mib", 2048) < 1536:
+        raise ValueError("Insufficient free system RAM. Free memory before retrying.")
+    # Reject clearly oversized cold loads even before KV cache and runtime overhead.
+    ram, vram = snapshot.get("ram_free_mib"), snapshot.get("vram_free_mib")
+    if model_mib and not residency.get("resident") and ram is not None and vram is not None:
+        if model_mib > ram + vram - 1536:
+            raise ValueError("Insufficient combined free memory for the local model")
+    growing = (residency.get("loaded_context") or 0) < context
+    if growing and snapshot.get("vram_free_mib", 1024) < 768:
+        raise ValueError("Low available VRAM. Close other GPU workloads or reduce context.")
 
 
 def hardware():
@@ -144,8 +237,12 @@ def hardware():
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
     vram = info.get("vram_mib", 0)
+    if vram:
+        info["vram_free_mib"] = vram - info["vram_used_mib"]
+    if "ram_mib" in info:
+        info["ram_free_mib"] = info["ram_mib"] - info["ram_used_mib"]
     info["recommendation"] = (
-        "Try gpt-oss:20b at 16K, one worker. Check offload and available memory."
+        "Try gpt-oss:20b at 32K on the tested 5080 or start at 16K. Check headroom."
         if vram >= 15000 else
         "Try a smaller tool model such as qwen3:4b at 8K. Verify GPU offload."
         if vram else "No NVIDIA memory reading. Check drivers and Ollama /api/ps.")
@@ -199,7 +296,49 @@ def statistics(state, kind=None, metrics=None):
                         "output_tokens": outputs, "last": json.loads(last)}
                   for key, count, seconds, inputs, outputs, last in rows}
         groups["delegations"] = sum(groups.get(key, {}).get("count", 0)
-                                    for key in ("success", "needs_review", "failed", "cancelled", "timeout"))
+                                    for key in ("success", "verified", "needs_review", "partial", "escalate",
+                                                "failed", "cancelled", "timeout"))
+        groups["by_category"] = {
+            category: dict(tasks=n, checks_passed=passed, checks_failed=failed, cache_hits=hits,
+                           retries=retries, context_warnings=warnings)
+            for category, n, passed, failed, hits, retries, warnings in db.execute("""
+                SELECT json_extract(data, '$.category'), count(*),
+                       sum(coalesce(json_extract(data, '$.verified')=1,0)),
+                       sum(coalesce(json_extract(data, '$.verified')=0,0)),
+                       sum(coalesce(json_extract(data, '$.cache_hit'),0)),
+                       sum(coalesce(json_extract(data, '$.retries'),0)),
+                       count(json_extract(data, '$.context_warning'))
+                FROM events WHERE kind NOT IN ('benchmark','suite','retrieval','deterministic')
+                AND json_extract(data,'$.category') IS NOT NULL GROUP BY 1
+            """)}
+        groups["suite_scores"] = {
+            str(size): dict(correct=score, total=n) for size, score, n in db.execute("""
+                SELECT json_extract(data,'$.context'), sum(json_extract(data,'$.correct')), count(*)
+                FROM events WHERE kind='suite' GROUP BY 1
+            """)}
+        if groups["delegations"]:
+            groups["reported_escalations_per_task"] = round(
+                groups.get("cloud_escalation", {}).get("count", 0) / groups["delegations"], 3)
+        where = """ FROM events WHERE kind IN
+            ('success','verified','needs_review','partial','escalate','failed','cancelled','timeout')"""
+        row = db.execute("""SELECT round(avg(json_extract(data,'$.seconds')),3),
+            sum(json_extract(data,'$.input_tokens')), sum(json_extract(data,'$.output_tokens')),
+            sum(json_extract(data,'$.retries')),sum(json_extract(data,'$.cache_hit')),
+            round(avg(json_extract(data,'$.load_ms')),2), max(json_extract(data,'$.peak_gpu_percent')),
+            max(json_extract(data,'$.peak_vram_used_mib')), max(json_extract(data,'$.peak_ram_used_mib')),
+            round(avg(json_extract(data,'$.verified')),4),count(json_extract(data,'$.verified')),
+            round(avg(json_extract(data,'$.preload_ms')),2)""" + where).fetchone()
+        summary = dict(zip(("average_seconds", "input_tokens", "output_tokens", "retries", "cache_hits",
+                            "mean_load_ms", "peak_gpu_percent", "peak_vram_mib", "peak_ram_mib",
+                            "verification_pass_fraction", "checks", "mean_preload_ms"), row))
+        for field in ("reasoning", "context"):
+            summary[field] = {str(k): n for k,n in db.execute(
+                f"SELECT json_extract(data,'$.{field}'), count(*)" + where + " GROUP BY 1") if k is not None}
+        summary["operations"] = dict(db.execute("""SELECT json_extract(data,'$.operation'),count(*)
+            FROM events WHERE kind='deterministic' GROUP BY 1"""))
+        summary["outcomes"] = {key: value["count"] for key, value in groups.items()
+                               if isinstance(value, dict) and "count" in value}
+        groups["summary"] = summary
         return groups
     finally:
         db.close()

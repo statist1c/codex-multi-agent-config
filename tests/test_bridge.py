@@ -24,7 +24,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.respond({
-            "/api/tags": {"models": [{"name": DEFAULT_MODEL}, {"name": "other:cloud"}]},
+            "/api/tags": {"models": [{"name": DEFAULT_MODEL, "digest": getattr(self.server, "digest", "fixture")}, {"name": "other:cloud"}]},
             "/api/ps": {"models": [{"model": DEFAULT_MODEL, "context_length": 16384,
                                     "size_vram": 1000, "size": 1200}]},
         }[self.path])
@@ -367,7 +367,8 @@ class DesktopCLI(Base):
                                        ("workspace-write", other, False)):
             with self.subTest(sandbox=sandbox, path=path):
                 server.started_tool = False
-                escaped = str(path).replace("'", "''")
+                # Authorized writes now execute in a disposable copy using relative paths.
+                escaped = (path.name if allowed else str(path)).replace("'", "''")
                 server.tool_command = f"Set-Content -LiteralPath '{escaped}' -Value test -ErrorAction Stop"
                 result = worker.execute({"task": "sandbox fixture", "sandbox": sandbox, "cwd": str(cwd),
                                          "timeout_sec": 25}, threading.Event())
@@ -381,13 +382,14 @@ class DesktopCLI(Base):
         server = self.mock_server()
         self.settings["codex"] = runtime.codex_binary(os.environ["TEST_CODEX_CLI"])
         worker = Worker(self.state, self.settings)
-        result = worker.execute({"task": "Здравей", "timeout_sec": 25}, threading.Event())
+        result = worker.execute({"task": "Здравей", "timeout_sec": 25, "reasoning": "high"}, threading.Event())
         self.assertEqual(result["status"], "success", result)
         self.assertEqual(result["summary"], "проверка OK")
         self.assertEqual(result["metrics"]["input_tokens"], 20)
         route, data, auth = server.calls[-1]
         self.assertEqual(route, "/v1/responses")
         self.assertEqual(data["model"], DEFAULT_MODEL)
+        self.assertEqual(data["reasoning"]["effort"], "high")
         self.assertIn("Здравей", json.dumps(data, ensure_ascii=False))
         self.assertIsNone(auth)
         self.assertFalse(any("mcp__" in str(t) or "spawn_agent" in str(t) for t in data["tools"]))

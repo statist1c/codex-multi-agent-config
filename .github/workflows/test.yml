@@ -52,3 +52,61 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+
+  sign:
+    needs: package
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'statist1c/codex-multi-agent-config' && vars.SIGNPATH_ENABLED == 'true'
+    runs-on: windows-latest
+    environment: release-signing
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: accelerator
+          path: dist
+      - name: Verify the tested input before submission
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Unexpected revision' }
+          foreach ($line in Get-Content dist/SHA256SUMS.txt) {
+            $hash, $file = $line -split '  '
+            if ((Get-FileHash -LiteralPath "dist/$file").Hash -ne $hash) { throw 'Build digest mismatch' }
+          }
+      - id: unsigned
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          path: dist/*-Setup-*-x64.exe
+          name: signing-input
+          if-no-files-found: error
+      - uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+      - name: Verify publisher, timestamp and final distribution
+        shell: pwsh
+        env:
+          SIGNER_SHA256: ${{ vars.SIGNER_SHA256 }}
+          SIGNER_SUBJECT: ${{ vars.SIGNER_SUBJECT }}
+        run: ./installer/windows/Verify-SignedRelease.ps1
+      - uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661
+        with:
+          subject-path: dist/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: accelerator-signed
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14

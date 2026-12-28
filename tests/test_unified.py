@@ -242,6 +242,37 @@ class Maintenance(Home):
         self.assertEqual(updates.status(self.state)["result"]["status"],"Cancelled")
         self.assertFalse((self.state/"updates/setup.exe").exists())
 
+    @patch.object(updates,"WINDOWS",True)
+    def test_release_compatibility_and_offline(self):
+        release = self.release()
+        release["body"] = "Minimum accelerator version 8.0.0"
+        self.assertFalse(updates.choose([release])["available"])
+        for error, expected in [(OSError(),"Network"), (ValueError("GitHub rate limited"),"rate limited")]:
+            with patch.object(updates,"fetch",side_effect=error):
+                updates.check(self.state,True)
+            self.assertIn(expected,updates.status(self.state)["result"]["status"])
+        with patch.object(updates,"fetch",return_value=b"[]"):
+            updates.check(self.state)
+        self.assertFalse(updates.status(self.state)["result"]["available"])
+
+    @patch.object(updates,"WINDOWS",True)
+    @patch.dict("os.environ",{"SystemRoot":"test"})
+    def test_bad_signature_and_unsigned(self):
+        path = self.state/"sample"
+        path.write_bytes(b"abc")
+        data = updates.choose([self.release()])
+        with patch("subprocess.check_output",return_value="HashMismatch|"):
+            self.assertRaises(ValueError,updates.verify,path,data)
+        with patch("subprocess.check_output",return_value="NotSigned|"):
+            self.assertIn("approval required",updates.verify(path,data))
+
+    @patch.object(updates,"WINDOWS",True)
+    def test_maintenance_blocked_by_worker(self):
+        with updates.worker_slot(self.state,1,False), patch("subprocess.Popen") as proc:
+            with self.assertRaisesRegex(ValueError,"busy"):
+                updates.command(self.state,"update-repair",{})
+            proc.assert_not_called()
+
     def test_no_invented_counter(self):
         samples = {"engine":[dict(Name="pid_1_luid_1_engtype_3D",UtilizationPercentage=23)]}
         gpu, other = devices.attach({"luid_1":"GPU","luid_2":"Other"},samples)

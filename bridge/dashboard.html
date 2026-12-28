@@ -194,6 +194,7 @@ function maintenance(s){
  cell(g,'Compatible release',t.latest||'None found');cell(g,'Channel',v.experimental?'Preview + stable':'Stable');
  cell(g,'Last check',t.checked?new Date(t.checked*1000).toLocaleString():'Pending');cell(g,'Status',t.status);
  cell(g,'Download',t.received?t.received+' / '+t.size+' bytes':'—',t.received/t.size*100);
+ if(u.last?.action)cell(g,'Last maintenance',u.last.action+' · '+u.last.version+' · '+u.last.result);
  cell(g,'Previous setup',u.previous||'None');if(t.verification)node(a,'p',t.verification,'warn');
  const h=grid(a),opts={};for(const [k,l] of Object.entries({check:'Automatic checks',download:'Automatic downloads',experimental:'Include previews',notify:'Notify on updates'}))opts[k]=check(h,l,v[k]);
  const hours=number(h,'Check interval · hours',v.interval);

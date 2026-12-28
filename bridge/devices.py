@@ -77,7 +77,7 @@ def inventory():
 [Console]::OutputEncoding=[Text.Encoding]::UTF8
 $c=Get-CimInstance Win32_Processor | Select-Object -First 1
 @{cpu=$c.Name; cpu_percent=$c.LoadPercentage
-  devices=@(Get-CimInstance Win32_PnPSignedDriver | Where-Object { $_.DeviceClass -in 'DISPLAY','COMPUTEACCELERATOR' } |
+  devices=@(Get-CimInstance Win32_PnPSignedDriver -Filter "DeviceClass='DISPLAY' OR DeviceClass='COMPUTEACCELERATOR'" |
     Select-Object DeviceName,DriverVersion)
   memory=@(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory |
     Select-Object Name,SharedUsage,DedicatedUsage)
@@ -86,7 +86,7 @@ $c=Get-CimInstance Win32_Processor | Select-Object -First 1
 } | ConvertTo-Json -Compress -Depth 4
 """
     data=json.loads(subprocess.check_output([str(shell),"-NoProfile","-NonInteractive","-Command",code],
-        timeout=14, stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW).decode("utf-8-sig"))
+        timeout=27, stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW).decode("utf-8-sig"))
     info["engines"]=attach(adapters(),data)
     info.update({k:data.get(k) for k in ("cpu","cpu_percent","devices")})
     return info
@@ -98,7 +98,7 @@ def report():
     info=hardware()
     try:
         info.update(json.loads(subprocess.check_output([sys.executable,"-I","-B","-S",str(Path(__file__).resolve())],
-                    stderr=subprocess.DEVNULL,timeout=18,creationflags=HIDDEN)))
+                    stderr=subprocess.DEVNULL,timeout=32,creationflags=HIDDEN)))
     except (ValueError,OSError,subprocess.SubprocessError):
         info["inventory"]="Device counters unavailable"
     if executable("nvidia-smi"):

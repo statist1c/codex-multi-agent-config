@@ -105,7 +105,8 @@ def product(state):
 def status(state):
     settings, result = state_info(state)
     installed = product(state)
-    return dict(options=settings, result=result, maintenance=bool(installed), previous=installed.get("previous") or ("Direct bridge" if installed.get("legacy") else None),
+    last=json.loads(read(state/"maintenance.json") or b"{}")
+    return dict(options=settings, result=result, last=last, maintenance=bool(installed), previous=installed.get("previous") or ("Direct bridge" if installed.get("legacy") else None),
                 auto_install=False, signing_available=bool(PUBLISHER_THUMBPRINT))
 
 

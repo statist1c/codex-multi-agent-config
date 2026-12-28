@@ -30,7 +30,7 @@ EXE = "Maintenance.exe"
 OLDER = "Previous.exe"
 DATA = ("settings.json", "statistics.sqlite3", "evidence.sqlite3", "ollama.log",
         "ollama.previous.log", "usage-summary.json", "server.json", "last-start", "paused",
-        "update-state.json", "update-options.json", "installed.json")
+        "maintenance.json", "update-state.json", "update-options.json", "installed.json")
 
 
 def registry_path(home):
@@ -237,6 +237,9 @@ def deploy(home, opts):
                 register(home,base)
             engine.apply(home,base,action,controls,lock=False)
         except Exception:
+            if product:
+                with contextlib.suppress(OSError):
+                    replace(state/"maintenance.json",encode(dict(action=action,version=VERSION,result="failed",at=int(time.time()))))
             restore_files(base,snapshot,files)
             for kind in changed_links:
                 with contextlib.suppress(Exception):
@@ -265,6 +268,9 @@ def deploy(home, opts):
                         parent.rmdir()
             if opts.purge and action == "uninstall":
                 cleanup_data(home)
+        if not removing:
+            with contextlib.suppress(OSError):
+                replace(state/"maintenance.json",encode(dict(action=action,version=VERSION,result="verified",at=int(time.time()))))
         print(action,"verified",VERSION)
     if opts.open and WINDOWS and not removing:
         subprocess.Popen([str(Path(sys.executable).with_name("pythonw.exe")),"-I","-B","-S",str(state/"panel.py"),

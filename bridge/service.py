@@ -248,6 +248,17 @@ def action(worker, name):
             return start(worker, name == "auto")
         if name == "free":
             return unload(worker)
+        if name == "load":
+            import threading
+            from local import pressure
+            limits = {}
+            worker.api.verify(worker.model,limits=limits)
+            pressure(hardware(),worker.api.residency(worker.model),worker.context,limits.get("model_mib"))
+            worker.api.allocate(worker.model,worker.context,worker.keep_alive,time.monotonic()+120,threading.Event())
+            result=worker.api.residency(worker.model)
+            if not result.get("resident"):
+                raise ValueError("Residency not confirmed")
+            return result
         if name == "benchmark":
             result = worker.api.benchmark(worker.model, worker.context)
             statistics(worker.state, "benchmark", result)

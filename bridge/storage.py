@@ -52,7 +52,11 @@ def encode(value):
     return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode()
 
 
-def transaction(home, desired, before, dry):
+def timestamp():
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+
+
+def transaction(home, desired, before, dry, stamp=None):
     changed = {k: v for k, v in desired.items() if v != before[k]}
     if not changed:
         print("Already up to date.", file=sys.stderr)
@@ -60,7 +64,7 @@ def transaction(home, desired, before, dry):
     print("Planned files:", ", ".join(changed), file=sys.stderr)
     if dry:
         return
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    stamp = stamp or timestamp()
     backup = home / ARCHIVE / stamp
     backup.mkdir(mode=0o700)
     manifest = {}

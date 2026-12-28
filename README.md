@@ -1,7 +1,7 @@
-# Codex Local Accelerator · Smart Hybrid 2.2
+# Codex Local Accelerator · Smart Hybrid 2.3
 
 [![Bridge tests](https://github.com/statist1c/codex-multi-agent-config/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/statist1c/codex-multi-agent-config/actions/workflows/test.yml)
-[Download ZIP](https://github.com/statist1c/codex-multi-agent-config/archive/refs/heads/main.zip) · [Hardware results](docs/windows-validation.md) · [Savings estimates](#estimated-codex-usage-savings) · [Source audit](docs/audit.md)
+[Download ZIP](https://github.com/statist1c/codex-multi-agent-config/archive/refs/heads/main.zip) · [Hardware results](docs/validation-23.md) · [Savings estimates](#estimated-codex-usage-savings) · [Source audit](docs/audit.md)
 
 Keep your chosen Codex Desktop or CLI model for decisions and final review.
 Delegate bounded tasks such as searching a repository, summarizing logs or
@@ -9,41 +9,29 @@ writing unit tests to a local Ollama model through MCP. If you already use
 GPT-6.3 Astra (`gpt-6.3-astra`), the installer keeps that selection, your
 ChatGPT login and existing MCP servers. No WSL or paid API key is required.
 
-## Install the plugin preview
+## Windows 11 · install the unified preview
 
-**Already using standalone?** Keep it active until you have tested the plugin in
-a separate Codex home. Follow the [migration and recovery guide](docs/accelerator.md#migration-and-recovery)
-before changing your normal registration. Edition 2.1 remains the validated standalone baseline.
+[Download Setup 2.3.0 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.3.0/CodexLocalAccelerator-Setup-2.3.0-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.3.0) · [Migration, Linux and recovery](docs/unified.md) · [Test report](docs/validation-23.md)
 
-For a new installation, use a current Codex CLI, Python 3.11+ available as
-`python`, Git and Ollama. On Windows use the real Python executable on PATH.
-On Linux ensure `python` resolves to Python 3.11 or newer. Register this
-community marketplace once from a terminal.
+1. Use a current Codex Desktop or CLI with `codex plugin`, [Python 3.11+](https://www.python.org/downloads/windows/) on PATH and [Ollama](https://ollama.com/download/windows). Keep your existing Codex login. Git is optional for Setup.
+2. Check the EXE against `SHA256SUMS.txt` with `Get-FileHash`. This community preview is **unsigned**. Review the release source before running it. Leave Windows protections on.
+3. Run Setup as your normal user. If upgrading a managed direct bridge, select **Import existing bridge settings**. Finish local work before upgrading. Keep only one accelerator plugin enabled. The adapter depends on the matching installed bridge. Installing only the plugin ZIP cannot run workers.
+4. After finishing your current session, restart Codex. Open a project and ask **Use open_local_panel for this project**. The private browser panel was tested in Edge. Native Desktop widget rendering and automatic routing in ordinary chats remain unverified.
+5. Under **Overview**, select **Start Server** and **Run Diagnostics**. Setup never downloads weights. If missing, explicitly run `ollama pull gpt-oss:20b` against the intended local server after allowing roughly 14 GB for the download.
+6. In **Projects**, confirm the exact directory and choose **Add Current Project**. Save project activation, write permission and approved tests separately. New projects start read-only.
+7. Ask **Use Smart Hybrid to inspect this repository and summarize its test layout. Review the evidence.** Look for a tool call and check **Statistics**. The primary model decides when to delegate.
 
-```sh
-codex plugin marketplace add statist1c/codex-multi-agent-config --ref main
-codex plugin add codex-local-accelerator@statist1c-local
-codex plugin list
-```
+![Installed accelerator in Edge with a resident 32K model](docs/overview23.png)
 
-1. Refresh Plugins or restart Codex after finishing current work. Open a project.
-2. Ask **Open Accelerator for this project**. If the conversation has no interactive card,
-   ask **Use open_local_panel for this project**. This opens a private local browser window.
-3. Choose **Start Server** and **Run Diagnostics**. Ollama must already have a
-   tool-capable local model. Download `gpt-oss:20b` explicitly only if you want the roughly 14 GB download.
-4. In **Projects**, review the full path and choose **Add Current Project**.
-   Enable writes or named test profiles separately and select **Save Project**.
-5. Ask **Use Smart Hybrid to inspect this project and summarize the test layout**.
-   Verify the tool call and check **Statistics**. Automatic routing is advisory.
+**Maintenance** checks GitHub Releases, downloads verified packages on request and offers Repair and Rollback when available. Stop the managed server before uninstalling from Windows Installed apps. Standard uninstall keeps your settings and statistics. See [the operating guide](docs/unified.md) before switching registrations.
 
-![Live Windows browser panel on the RTX 5080 Laptop GPU](docs/overview.png)
+**Measured on an RTX 5080 Laptop GPU** — five short synthetic checks passed, with 1.51 seconds on average for the four warm tasks. These measure local execution. No measured reduction in Codex allowances is available. See [the sample and its limits](docs/validation-23.md).
 
-The Desktop-bundled CLI discovered the installed plugin and executed local inference.
-The screenshot shows the tested Edge interface. Native Desktop widget rendering,
-Plugins tab placement and automatic tool selection in ordinary chats remain unverified.
+**Linux** — extract the Linux distribution and run `sh install-unified.sh` with the same prerequisites and a working `python` command. Use `python unified.py uninstall` for removal.
 
-[Control panel and security](docs/accelerator.md) · [Windows standalone setup](#windows-quick-start)
-· [Linux](#linux-and-direct-python) · [2.2 validation and 2.1 evaluation](docs/windows-validation.md#smart-hybrid-22-preview)
+## Advanced direct registration
+
+The following sections cover the original script-based registration and older benchmarks. Use the complete installer above for the plugin. Do not layer direct registration scripts over a unified installation. Both paths use the same bridge source.
 
 **Windows defaults** are Smart Hybrid, `gpt-oss:20b`, a 16K context budget
 and one read-only worker. File edits require explicit opt-in.
@@ -118,7 +106,7 @@ dependencies. A build profile is separate from edit publication.
 The bridge compares file bytes and modes, Git status and index flags before
 publication. Staged, unstaged, ignored and untracked paths are protected.
 A proposal touching a dirty path or unexpected file is withheld as a whole.
-The 2.2 MCP bridge requires explicit scope for every write. New files are
+The MCP bridge requires explicit scope for every write. New files are
 created exclusively. Renames are inferred only for identical content.
 Concurrent external edits remain a risk. Publication is per file and can
 stop midway. Never rely on configuration rollback to undo source edits.

@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "plugins/codex-local-accelerator/runtime"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "bridge"))
 from workloads import CASES, correct, prompt
 
 

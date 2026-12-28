@@ -1,4 +1,4 @@
-## Smart hybrid 2.2
+## Smart hybrid 2.3
 When the accelerator is available, check get_accelerator_status with the
 absolute current project directory before substantial work. If it is disabled,
 unregistered, paused or unavailable without automatic startup, use the primary
@@ -42,5 +42,8 @@ Do not retry writes. Verify diffs and behavior in proportion to risk before acce
 Verified covers only the named check. Inspect partial results and failed
 commands. Respect the configured local correction limit. If still blocked,
 report it and take over only when permitted. Record an actual handoff once
-with record_cloud_escalation. Never send secrets or local-only data to a
+with record_local_outcome (escalated), or record_cloud_escalation if no ID
+was returned. For reviewed delegations record accepted, corrected or rejected
+with the delegation_id. Leave unreviewed output unknown. Consult recommend_route
+when uncertain about a routine task. Never send secrets or local-only data to a
 cloud service, delegate approvals or silently change providers.

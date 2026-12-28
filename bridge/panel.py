@@ -18,6 +18,9 @@ if __name__ == "__main__":
 
 import control
 import profiles
+import outcomes
+import updates
+import devices
 import service
 import shortcuts
 from local import hardware, statistics
@@ -52,13 +55,14 @@ def usage(state, period="all", project=None):
     today = datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     since = {"all": 0, "session": STARTED, **{
         str(n): int((today-datetime.timedelta(days=n-1)).timestamp()) for n in (1, 7, 30)}}[period]
-    data = statistics(state, since=since, project=project)
+    data = statistics(state, since=since, project=project, session=outcomes.SESSION if period == "session" else None)
     summary = data.get("summary", {})
-    outcomes = summary.get("outcomes", {})
+    counts = summary.get("outcomes", {})
     summary.update(delegations=data.get("delegations", 0),
-                   successful=sum(outcomes.get(k, 0) for k in ("verified", "success")),
+                   successful=sum(counts.get(k, 0) for k in ("verified", "success")),
                    worker_seconds=round(sum(data.get(k, {}).get("seconds") or 0 for k in
                        ("success", "verified", "needs_review", "timeout", "partial", "failed", "cancelled", "escalate")), 3))
+    summary["categories"] = data.get("by_category", {})
     return summary
 
 
@@ -89,6 +93,7 @@ class Panel:
     def __init__(self, state, plugin=None):
         self.state, self.plugin = control.safe_dir(state), plugin
         self.last_error = None
+        self.checked = False
 
     def worker(self):
         values, revision = control.load(self.state)
@@ -99,7 +104,7 @@ class Panel:
     def status(self, cwd=None):
         w, _ = self.worker()
         active = self.plugin is None or control.registered(self.state, self.plugin)
-        data = dict(enabled=active and w.values.get("enabled", True), registered=active,
+        data = dict(versions=control.VERSIONS, compatible=True, enabled=active and w.values.get("enabled", True), registered=active,
                     online=bool(service.online(w.api)), model=w.model,
                     auto_start=w.values.get("auto_start", False), paused=(self.state/"paused").exists())
         if cwd:
@@ -116,10 +121,13 @@ class Panel:
 
     def snapshot(self, cwd=None, period="all", project=None):
         w, rev = self.worker()
+        if not self.checked:
+            self.checked = True
+            updates.schedule(self.state)
         values = {**control.DEFAULTS, **w.values}
         state, api = self.state, w.api
         version = service.online(api)
-        data = dict(revision=rev, endpoint=api.url, version=version, paused=(state/"paused").exists(),
+        data = dict(updates=updates.status(state), versions=control.VERSIONS, revision=rev, endpoint=api.url, version=version, paused=(state/"paused").exists(),
                     owner=service.ownership(state, api), models=[], loaded=[], cwd=cwd,
                     hardware=hardware(), error=self.last_error, slots=activity(state), tasks=activity(state, "task"),
                     login=(state/"login.json").exists(), shortcuts=(state/"shortcuts.json").exists(),
@@ -146,7 +154,20 @@ class Panel:
         w, revision = self.worker()
         result = None
         try:
-            if action == "diagnostics":
+            if action == "hardware":
+                result = devices.report()
+            elif action == "logs":
+                import re
+                # Only expose bounded request timing, method, status and known endpoint names.
+                path = self.state/"ollama.log"
+                if not path.is_file() or path.resolve()!=path or path.stat().st_nlink!=1:
+                    raise ValueError("No managed log available")
+                with path.open("rb") as stream:
+                    stream.seek(max(0,path.stat().st_size-32768))
+                    lines=stream.read(32768).decode("utf-8","replace").splitlines()
+                result = [s for s in lines if re.fullmatch(
+                    r'\[GIN\] [\d/ :|-]+[\d.µa-z| ]+127\.0\.0\.1 \| (GET|POST) +"(/api/(ps|version|tags|generate|show)|/v1/responses)"',s)][-15:]
+            elif action == "diagnostics":
                 result = diagnose(w)
             elif action != "refresh":
                 if request.get("revision") != revision:
@@ -160,12 +181,28 @@ class Panel:
                     if len(prompt) > 1600 or ctypes.windll.user32.MessageBoxW(
                             None, prompt, "Codex Local Accelerator", 0x10134) != 6:
                         raise ValueError("Approval declined")
-                if action in ("settings", "project", "add", "remove"):
+                if action.startswith("update-"):
+                    result = updates.command(self.state, action, changes)
+                elif action == "reset":
+                    outcomes.reset(self.state)
+                    result = "Earlier history excluded from routing."
+                elif action == "export":
+                    from storage import encode, replace
+                    summary = usage(self.state)
+                    data = {k:v for k,v in summary.items() if type(v) in (float,int)}
+                    replace(self.state/"usage-summary.json", encode(data))
+                    result = "Saved anonymous counters in ollama-bridge/usage-summary.json"
+                elif action in ("settings", "project", "add", "remove"):
                     control.save(self.state, revision, action, changes)
                     result = "Saved. New requests use these settings."
+                    if action == "settings" and changes.get("enabled") is False and changes.get("release_disable"):
+                        try:
+                            result = dict(saved=True,release=service.action(self.worker()[0],"free"))
+                        except (ValueError,OSError) as exc:
+                            result = dict(saved=True,release_error=str(exc))
                 elif action in ("login", "shortcuts"):
                     result = shortcuts.update(self.state, action == "login", changes["enabled"])
-                elif action in ("start", "stop", "restart", "free", "benchmark"):
+                elif action in ("start", "stop", "restart", "free", "load", "benchmark"):
                     result = service.action(w, action)
                 else:
                     raise ValueError("Unknown panel action")
@@ -249,13 +286,17 @@ def command(state, action):
     if action in ("remove-login", "remove-shortcuts"):
         return shortcuts.update(state, action == "remove-login", False)
     active = control.registered(state, True)
-    if not active and not control.registered(state, False):
-        raise ValueError("Install or upgrade to 2.2 before opening this panel")
-    panel = Panel(state, active)
+    recovery = json.loads(control.read(state/"installed.json") or b"{}").get("product")
+    if not active and not recovery and not control.registered(state, False):
+        raise ValueError("Install or upgrade to 2.3 before opening this panel")
+    panel = Panel(state, None if recovery and not active else active)
     if action == "panel":
         browser(panel, block=True)
         return
-    result = panel.snapshot() if action == "status" else service.action(panel.worker()[0], action)
+    if action == "diagnostics":
+        result = diagnose(panel.worker()[0])
+    else:
+        result = panel.snapshot() if action == "status" else service.action(panel.worker()[0], action)
     if sys.stdout:
         print(json.dumps(result, indent=2))
     elif action != "auto":

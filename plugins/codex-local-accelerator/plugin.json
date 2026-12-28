@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "codex-local-accelerator",
-  "version": "2.2.0",
-  "description": "Manage local Ollama workers, trusted projects and usage with Smart Hybrid.",
+  "version": "2.3.0",
+  "description": "Manage local Ollama workers, projects and usage. Requires the matching installed Smart Hybrid Bridge.",
   "author": {
     "name": "statist1c"
   },

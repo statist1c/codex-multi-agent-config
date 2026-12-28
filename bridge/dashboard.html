@@ -22,7 +22,7 @@ pre:not(:empty),#feedback:not(:empty){border-radius:9px;background:#dcf4ea;paddi
 #feedback.error{background:#ffe5de;color:#8f2820}.warn{color:#8f2820}hr{border:0;border-top:1px solid #e4ece9;margin:17px 0}
 details{margin:12px 0}summary{cursor:pointer;font-weight:600}footer{margin-top:22px;color:#607775;font-size:12px}
 </style></head>
-<body><main><header><div class="symbol">»</div><div><h1>Codex Local Accelerator</h1><small>Smart Hybrid 2.2 · Local controls</small></div><div id="badge" class="end"></div></header>
+<body><main><header><div class="symbol">»</div><div><h1>Codex Local Accelerator</h1><small>Smart Hybrid 2.3 · Local controls</small></div><div id="badge" class="end"></div></header>
 <nav></nav><div id="feedback" aria-live="polite">Connecting to the local bridge…</div><div id="view"></div>
 <footer>Local inference via Ollama · Tool results shared with your primary model may enter the cloud conversation.</footer>
 </main><script>
@@ -30,7 +30,7 @@ details{margin:12px 0}summary{cursor:pointer;font-weight:600}footer{margin-top:2
 const $=s=>document.querySelector(s), embedded=window.parent!==window, token=location.hash.slice(1);
 if(!embedded) history.replaceState(null,'','/');
 let state, tab='Overview', busy=false, period='all', project=null, seq=0;
-const pending=new Map(), tabs=['Overview','Projects','Settings','Statistics'];
+const pending=new Map(), tabs=['Overview','Projects','Settings','Statistics','Hardware','Maintenance'];
 function rpc(method,params){
  return new Promise((resolve,reject)=>{
   const id=++seq;
@@ -58,6 +58,9 @@ async function run(action='refresh',changes={}){
    data=await r.json()
   }
   if(data.failure)throw Error(data.failure);
+  if(action==='hardware'){
+   data.sample=data.result;data.result='Device counters sampled at '+new Date().toLocaleTimeString()
+  }
   state=data;render();note(typeof data.result==='object'&&data.result?JSON.stringify(data.result,null,2):data.result||'');
  }catch(e){note(e.message+' Refresh to check the latest state.',true)}
  finally{busy=false;document.querySelectorAll('button,input,select').forEach(e=>e.disabled=false)}
@@ -86,15 +89,16 @@ function render(){
  const s=state;$('#badge').textContent='';node($('#badge'),'span',s.settings.enabled?'Acceleration on':'Acceleration off','pill '+(s.settings.enabled?'green':''));
  $('nav').replaceChildren();for(const t of tabs)button($('nav'),t,()=>{tab=t;note('');render()}).setAttribute('aria-current',tab===t);
  $('#view').replaceChildren();
+ if(s.updates.options.notify&&s.updates.result.available)node($('#view'),'p','A release is available. Review Maintenance.');
  if(s.error)node($('#view'),'p','Last error · '+s.error,'warn');
- ({Overview:overview,Projects:projects,Settings:settings,Statistics:stats})[tab](s)
+ ({Overview:overview,Projects:projects,Settings:settings,Statistics:stats,Hardware:hardware,Maintenance:maintenance})[tab](s)
 }
 function overview(s){
  const a=section('Ollama server'),g=grid(a),h=s.hardware,c=s.settings;
  cell(g,s.endpoint,s.version?'Online · '+s.version:'Offline');cell(g,'Ownership',s.owner?'Managed · PID '+s.owner:s.version?'External':'No listener verified');
  cell(g,'Active tasks',s.tasks?s.tasks+' active':s.slots?'Busy':'Idle · 0');cell(g,'Start on demand',s.paused?'Paused':c.auto_start?'Enabled':'Off');
  const actions=row(a);
- for(const [op,title] of [['start','Start Server'],['stop','Stop Server'],['restart','Restart Server'],['free','Free GPU Memory'],['refresh','Refresh Status']]){
+ for(const [op,title] of [['start','Start Server'],['stop','Stop Server'],['restart','Restart Server'],['load','Load Model'],['free','Free GPU Memory'],['refresh','Refresh Status']]){
   button(actions,title,()=>op==='refresh'?run():approve(title+' at '+s.endpoint+'? Check for external workloads first.',op),op==='start'?'primary':op==='stop'?'danger':'')
  }
  if(!s.version)node(a,'p','Start Ollama, then check Diagnostics. Start also resumes automatic startup. For independent operation, use the Windows Start Local AI shortcut outside Codex.','muted');
@@ -110,7 +114,7 @@ function overview(s){
  cell(m,'GPU residency · CPU offload',s.size_bytes&&s.vram_bytes!=null?Math.round(s.vram_bytes*100/s.size_bytes)+'% · '+(s.cpu_offload?'Yes':'No'):'—');
  node(b,'p',h.recommendation,'muted');
  const t=section(s.installation+' · '+s.sandbox);node(t,'p',s.projects.length?'Review project access and local usage in the tabs above.':'Add a trusted folder in Projects. New folders begin read-only.','muted');sep(t);
- const f=row(t);button(f,'Run Diagnostics',()=>run('diagnostics'));button(f,'Run Benchmark',()=>approve('Load the selected model and measure local generation?','benchmark'));
+ const f=row(t);button(f,'View Logs',()=>run('logs'));button(f,'Run Diagnostics',()=>run('diagnostics'));button(f,'Run Benchmark',()=>approve('Load the selected model and measure local generation?','benchmark'));
 }
 const modes=[['smart','Smart Hybrid'],['max','Maximum Savings'],['hybrid','Original Hybrid']],levels=['auto','low','medium','high'];
 function fields(g,v,local){
@@ -128,7 +132,7 @@ function settings(s){
  const model=select(g,'Local model',[...new Set([v.model,...s.models])],v.model);
  const workers=number(g,'Worker limit · 1–8',v.workers),ttl=number(g,'Keep alive · 1–3600 seconds',v.keep_alive);
  sep(a);const r=grid(a),toggles={};
- for(const [k,l] of Object.entries({enabled:'Enable accelerator',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle'}))toggles[k]=check(r,l,v[k]);
+ for(const [k,l] of Object.entries({enabled:'Enable accelerator',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle',release_disable:'Free model on global disable'}))toggles[k]=check(r,l,v[k]);
  node(a,'p','Keep one worker on a 16 GB GPU. Restart managed Ollama for serving capacity and default idle changes. Cache use requires an explicit named session.','muted');sep(a);
  button(a,'Save Settings',()=>{
   let changes={...read(),model:model.value,workers:Number(workers.value),keep_alive:Number(ttl.value)};
@@ -163,14 +167,60 @@ function projects(s){
   button(actions,'Remove Project',()=>approve('Forget this grant? Files will stay intact.\n'+item.path,'remove',{path:item.path}),'danger')
  }
 }
+function hardware(s){
+ const a=section('Hardware and experimental features'),h=s.hardware,g=grid(a);
+ cell(g,'NVIDIA',h.gpu);cell(g,'Free VRAM · MiB',h.vram_free_mib);cell(g,'Available RAM · MiB',h.ram_free_mib);
+ cell(g,'Model',s.resident?'Resident':'Unloaded');cell(g,'Active bridge tasks',s.tasks);
+ node(a,'p','Residency shows allocated weights. GPU and CPU counters include other applications. Missing readings are unavailable.','muted');
+ sep(a);button(a,'Read device counters',()=>run('hardware'),'primary');
+ if(s.sample){
+  const m=s.sample, v=section('System sample'), z=grid(v);
+  cell(z,'Processor',m.cpu);cell(z,'CPU · %',m.cpu_percent,m.cpu_percent);
+  cell(z,'NVIDIA driver',m.nvidia_driver);cell(z,'Power · W',m.watts);cell(z,'Temperature · °C',m.temperature_C);
+  for(const d of m.devices||[])cell(z,d.DeviceName,d.DriverVersion);
+  if(m.inventory)node(v,'p',m.inventory,'warn');
+  for(const d of m.engines||[]){
+   const a=section(d.device), f=grid(a);
+   for(const k of ['3d','compute','cuda'])cell(f,k.toUpperCase()+' · %',d[k+'_percent'],d[k+'_percent']);
+   cell(f,'Dedicated · MiB',d.DedicatedUsage_MiB);cell(f,'Shared · MiB',d.SharedUsage_MiB)
+  }
+ }
+ const b=section('Intel AI Boost and integrated graphics');
+ node(b,'p','Experimental inference and indexing are disabled. No model or runtime is installed by this option. Device discovery does not establish inference support.');
+}
+function maintenance(s){
+ const a=section('Updates and maintenance'),g=grid(a),u=s.updates,v=u.options,t=u.result;
+ cell(g,'Installed product',s.versions.product);cell(g,'Bridge / plugin',s.versions.bridge+' / '+(s.installation==='Plugin'?s.versions.plugin:'direct'));
+ cell(g,'Compatible release',t.latest||'None found');cell(g,'Channel',v.experimental?'Preview + stable':'Stable');
+ cell(g,'Last check',t.checked?new Date(t.checked*1000).toLocaleString():'Pending');cell(g,'Status',t.status);
+ cell(g,'Download',t.received?t.received+' / '+t.size+' bytes':'—',t.received/t.size*100);
+ if(u.last?.action)cell(g,'Last maintenance',u.last.action+' · '+u.last.version+' · '+u.last.result);
+ cell(g,'Previous setup',u.previous||'None');if(t.verification)node(a,'p',t.verification,'warn');
+ const h=grid(a),opts={};for(const [k,l] of Object.entries({check:'Automatic checks',download:'Automatic downloads',experimental:'Include previews',notify:'Notify on updates'}))opts[k]=check(h,l,v[k]);
+ const hours=number(h,'Check interval · hours',v.interval);
+ node(a,'p','Automatic installation unavailable without a pinned publisher. Updates require your approval. Reopen Codex after maintenance.','muted');
+ const x=row(a);button(x,'Save Preferences',()=>approve('Change GitHub release preferences?','update-options',{interval:+hours.value,...Object.fromEntries(Object.entries(opts).map(([k,i])=>[k,i.checked]))}));
+ button(x,'Refresh',()=>run());sep(a);
+ const y=row(a);for(const [k,l] of [['check','Check for Updates'],['download','Download Update'],['cancel','Cancel Update'],['install','Update Now'],['repair','Repair Installation'],['rollback','Rollback']]){
+  if(['install','repair','rollback'].includes(k)&&(!s.windows||!u.maintenance))continue;
+  if(k==='rollback'&&!u.previous)continue;
+  button(y,l,()=>approve(l+'?','update-'+k))
+ }
+ const d=node(a,'details');node(d,'summary','View Release Notes');node(d,'pre',t.notes||'No release notes retrieved.');
+ const about=section('About');node(about,'p','Codex Local Accelerator · statist1c · Smart Hybrid Bridge');
+ node(about,'p','Protocol '+s.versions.protocol+' · Settings '+s.versions.settings+' · Statistics '+s.versions.statistics);
+}
 function stats(s){
  const a=section('Local measurements'),r=grid(a),v=s.stats,o=v.outcomes||{};
  const filter=select(r,'Scope',[['','All projects'],...s.projects.map(i=>[i.id,i.name])],project||'');
  const time=select(r,'Period',[['all','All time'],['session','Since bridge started'],['1','Today'],['7','Last seven days'],['30','Last 30 days']],period);
  filter.onchange=time.onchange=()=>{project=filter.value||null;period=time.value;run()};
  sep(a);const g=grid(a);
- for(const [k,x] of Object.entries({'Delegated':v.delegations,'Succeeded':v.successful,'Verified':o.verified||0,'Failed':o.failed||0,'Deterministic':o.deterministic||0,'Input tokens':v.input_tokens,'Output tokens':v.output_tokens,'Worker seconds':v.worker_seconds,'CLI generation · s':v.generation_wall_seconds,'Mean task · s':v.average_seconds,'Retries':v.retries,'Reported escalations':o.cloud_escalation||0,'Cache hits':v.cache_hits,'Peak VRAM · MiB':v.peak_vram_mib,'Peak GPU · %':v.peak_gpu_percent,'Mean load · ms':v.mean_load_ms??v.mean_preload_ms}))cell(g,k,x);
+ for(const [k,x] of Object.entries({'Delegated':v.delegations, 'Reports produced':v.reports,'Accepted':v.review?.accepted||0,'Corrected':v.review?.corrected||0,'Rejected':v.review?.rejected||0,'No review':v.review?.unknown||0,'Missing token data':v.missing_usage,'Cached CLI inputs':v.cached_input_tokens,'Warm · s':v.warm_seconds,'Cold · s':v.cold_seconds,'Mean check · s':v.mean_verification_s,'Mean coordination · s':v.mean_coordination_s,'Linked escalations':v.correlated,'Verified':o.verified||0,'Failed':o.failed||0,'Deterministic':o.deterministic||0,'Input tokens':v.input_tokens,'Output tokens':v.output_tokens,'Worker seconds':v.worker_seconds,'CLI generation · s':v.generation_wall_seconds,'Mean task · s':v.average_seconds,'Retries':v.retries,'Reported escalations':o.cloud_escalation||0,'Cache hits':v.cache_hits,'Peak VRAM · MiB':v.peak_vram_mib,'Peak GPU · %':v.peak_gpu_percent,'Mean load · ms':v.mean_load_ms??v.mean_preload_ms}))cell(g,k,x);
  for(const [k,m] of [['Context',v.context],['Reasoning',v.reasoning],['Outcomes',o]]){sep(a);node(a,'b',k);node(a,'p',Object.entries(m||{}).map(([k,n])=>k+' × '+n).join(' · ')||'No samples')}
+ const by=grid(a);for(const [k,item] of Object.entries(v.categories||{}))cell(by,k,`Tasks ${item.tasks} · Passed ${item.checks_passed||0}`);
+ button(a,'Reset routing history',()=>approve('Ignore previous results for routing? Statistics remain intact.','reset'));
+ button(a,'Export summary',()=>approve('Save numeric counters in the local state directory?','export'));
  node(a,'p','Worker time includes orchestration. Historical events without project IDs appear only under All projects. Cloud savings and subscription consumption are unknown.','muted')
 }
 if(embedded){
@@ -180,6 +230,6 @@ if(embedded){
   if(x.method==='ui/notifications/tool-result'){try{state=receive(x.params);render();note('')}catch(e){note(e.message,true)}}
   else if(!x.method)pending.get(x.id)?.(x)
  });
- rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.2.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(()=>parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')).catch(e=>note(e.message,true))
+ rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.3.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(()=>parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')).catch(e=>note(e.message,true))
 }else run()
 </script></body></html>

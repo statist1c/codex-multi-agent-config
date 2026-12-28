@@ -9,7 +9,7 @@ import sys
 import tomllib
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT / "plugins/codex-local-accelerator/runtime"))
+sys.path.insert(0, str(ROOT / "bridge"))
 from local import DEFAULT_CONTEXT, DEFAULT_HOST, DEFAULT_MODEL, Ollama, hardware, statistics
 from runtime import codex_binary, executable, lease, worker_slot
 import control
@@ -22,7 +22,7 @@ from worker import Worker, workspace
 STATE = "ollama-bridge"
 ARCHIVE = "ollama-bridge-backups"
 SHARED = ("config.toml", "AGENTS.md")
-MODULES = ("ollama_bridge.py", "local.py", "worker.py", "runtime.py", "workloads.py", "projects.py", "checks.py", "sessions.py", "changes.py", "profiles.py", "storage.py", "control.py", "service.py", "shortcuts.py", "panel.py", "dashboard.html")
+MODULES = ("ollama_bridge.py", "local.py", "worker.py", "runtime.py", "workloads.py", "projects.py", "checks.py", "sessions.py", "changes.py", "profiles.py", "storage.py", "control.py", "service.py", "shortcuts.py", "panel.py", "dashboard.html", "version.json", "outcomes.py", "updates.py", "devices.py")
 POLICIES = {"smart": "AGENTS.smart.md", "max": "AGENTS.md", "hybrid": "AGENTS.hybrid.md"}
 ROLES = ("default", "explorer", "worker")
 FILES = (*SHARED, *(f"agents/{name}.toml" for name in ROLES),
@@ -82,6 +82,8 @@ def config(data):
 def plan(home, options):
     previous = read(home / OWNER)
     owner = json.loads(previous) if previous else {}
+    if owner.get("product") and options.action != "policy":
+        raise ValueError("Use unified setup for maintenance of an installed product")
     desired = {}
     original = {}
     for name in SHARED:
@@ -95,7 +97,8 @@ def plan(home, options):
         if name not in FILES or name in SHARED or digest(read(home / name)) != fingerprint:
             raise ValueError(f"Managed file changed. Review {name} before continuing.")
         desired[name] = None
-    plugin = parsed.get("plugins", {}).get(control.PLUGIN, {}).get("enabled", False)
+    plugin = any(parsed.get("plugins", {}).get(key, {}).get("enabled", False)
+                 for key in (control.PLUGIN, control.LOCAL_PLUGIN))
     if options.action == "policy":
         if not owner or not options.policy or owner.get("blocks", {}).get("config.toml"):
             raise ValueError("Set up the plugin and choose --policy smart or off")
@@ -113,6 +116,12 @@ def plan(home, options):
         if not owner or not owner["blocks"].get("config.toml") or not plugin:
             raise ValueError("Install and enable the local plugin before migrating standalone")
         owner["blocks"] = {}
+        owner["versions"] = control.VERSIONS
+        runtime = {f"{STATE}/{name}": (ROOT / "bridge" / name).read_bytes() for name in MODULES}
+        for name, blob in runtime.items():
+            if name not in desired and read(home / name) is not None:
+                raise ValueError(f"Unmanaged runtime file {name}")
+            owner["owned"][name] = digest(blob)
         if options.models_dir:
             folder = Path(options.models_dir)
             if not folder.is_absolute() or not folder.is_dir():
@@ -124,7 +133,7 @@ def plan(home, options):
         else:
             data = read(home / control.SETTINGS)
         # Keep the prior runtime and data intact for rollback.
-        return {**{k: desired[k] for k in SHARED}, OWNER: encode(owner), control.SETTINGS: data}
+        return {**runtime, **{k: desired[k] for k in SHARED}, OWNER: encode(owner), control.SETTINGS: data}
     if plugin:
         raise ValueError("Disable the plugin before changing standalone registrations")
     if options.action == "uninstall":
@@ -176,7 +185,7 @@ def plan(home, options):
     print("Existing config:", original["config.toml"] is not None,
           "| Existing servers:", len(parsed.get("mcp_servers", {})))
     print(json.dumps(hardware(), ensure_ascii=False))
-    files = {f"{STATE}/{name}": (ROOT / "plugins/codex-local-accelerator/runtime" / name).read_bytes() for name in MODULES}
+    files = {f"{STATE}/{name}": (ROOT / "bridge" / name).read_bytes() for name in MODULES}
     files[f"{STATE}/settings.json"] = encode(values)
     if values["mode"] == "hybrid":
         for role in ROLES:
@@ -204,7 +213,7 @@ def plan(home, options):
         del merged["mcp_servers"]
     if parsed != merged:
         raise ValueError("Configuration merge changed unrelated settings")
-    desired[OWNER] = encode({"absent": absent, "blocks": {k: v.decode() for k, v in blocks.items()},
+    desired[OWNER] = encode({"versions": control.VERSIONS, "absent": absent, "blocks": {k: v.decode() for k, v in blocks.items()},
                              "owned": {k: digest(v) for k, v in files.items()}})
     return desired
 
@@ -250,6 +259,8 @@ def maintain(home, options):
                 stack.enter_context(worker_slot(home / STATE, 8, True))
         before = {name: read(home / name) for name in (*FILES, OWNER)}
         if options.action == "rollback":
+            if json.loads(before[OWNER] or b"{}").get("product"):
+                raise ValueError("Use unified setup for product rollback")
             rollback(home, before, options.backup, options.dry_run)
         else:
             transaction(home, plan(home, options), before, options.dry_run)

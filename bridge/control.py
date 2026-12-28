@@ -13,28 +13,21 @@ from local import DEFAULT_HOST, DEFAULT_MODEL, integer, model_id
 from runtime import lease
 from storage import ARCHIVE, digest, encode, read, transaction
 
+VERSIONS = json.loads(Path(__file__).with_name("version.json").read_bytes())
 PLUGIN = "codex-local-accelerator@statist1c-local"
+LOCAL_PLUGIN = "codex-local-accelerator@accelerator-installed"
 SETTINGS = "ollama-bridge/settings.json"
 OWNER = "ollama-bridge/installed.json"
 DEFAULTS = dict(enabled=True, mode="smart", model=DEFAULT_MODEL, context=16384,
                 workers=1, reasoning="auto", corrections=1, keep_alive=300,
-                tools=True, sessions=False, auto_start=False, idle=True,
+                tools=True, sessions=False, auto_start=False, idle=True, release_disable=False,
                 windows_sandbox="mxc", host=DEFAULT_HOST, profiles={})
 OVERRIDES = {"mode", "reasoning", "corrections", "context", "tools"}
-GLOBAL = OVERRIDES | {"enabled", "workers", "keep_alive", "sessions", "auto_start", "idle", "model"}
+GLOBAL = OVERRIDES | {"enabled", "workers", "keep_alive", "sessions", "auto_start", "idle", "model", "release_disable"}
 
 
 def project_id(root):
     return hashlib.sha256(os.fsencode(os.path.normcase(str(root)))).hexdigest()[:24]
-
-
-def plugin_state(runtime):
-    # The cache location identifies custom homes even when MCP strips CODEX_HOME.
-    package = runtime.parent
-    if (package.parent.name != PLUGIN.split("@")[0] or package.parents[1].name != "statist1c-local"
-            or package.parents[2].name != "cache" or package.parents[3].name != "plugins"):
-        raise ValueError("Install through the statist1c-local marketplace")
-    return package.parents[4] / "ollama-bridge"
 
 
 def safe_dir(path):
@@ -65,7 +58,8 @@ def registered(state, plugin):
     raw = read(state.parent / "config.toml") or b""
     config = tomllib.loads(raw.decode("utf-8-sig"))
     standalone = "ollama_bridge" in config.get("mcp_servers", {})
-    enabled = config.get("plugins", {}).get(PLUGIN, {}).get("enabled", False)
+    enabled = sum(config.get("plugins", {}).get(key, {}).get("enabled") is True
+                  for key in (PLUGIN, LOCAL_PLUGIN)) == 1
     if plugin:
         return bool(enabled and not standalone)
     owner = json.loads(read(state / "installed.json") or b"{}")

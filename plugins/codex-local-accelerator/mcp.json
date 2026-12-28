@@ -8,8 +8,7 @@
         "-I",
         "-B",
         "-S",
-        "${PLUGIN_ROOT}/runtime/ollama_bridge.py",
-        "--plugin"
+        "${PLUGIN_ROOT}/bootstrap.py"
       ],
       "cwd": "${PLUGIN_ROOT}"
     }

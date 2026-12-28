@@ -23,16 +23,23 @@ class Publication(Base):
         self.original = self.cwd / "работа file.py"
         self.original.write_text("a = 1")
 
-    def edit(self, action, scope=None):
+    def edit(self, action, scope=None, **options):
         def run(binary, stage, *args):
             self.assertNotEqual(stage, self.cwd)
             action(stage)
             return "proposal", {}
-        args = dict(task="apply", cwd=str(self.cwd), sandbox="workspace-write")
+        args = dict(task="apply", cwd=str(self.cwd), sandbox="workspace-write", **options)
         if scope is not None:
             args["expected_files"] = scope
         with patch.object(self.worker, "turn", run):
             return self.worker.execute(args, threading.Event())
+
+    def test_literal_newlines_withheld_before_syntax_publication(self):
+        result = self.edit(lambda stage: (stage / "bad.py").write_text(r"def f():\n return 1"),
+                           ["bad.py"], verify="syntax", target="bad.py")
+        self.assertFalse((self.cwd / "bad.py").exists())
+        self.assertTrue(result["metrics"]["withheld"])
+        self.assertFalse(result["metrics"]["verified"])
 
     def test_scoped_rename_and_new_file(self):
         def edit(folder):
@@ -251,3 +258,24 @@ class RealGit(Base):
         original.write_text("a = 2")
         (nested / "new.txt").touch()
         self.assertEqual(state(nested), {Path("new.txt"): "??", Path(original.name): " M"})
+
+class SandboxPolicy(Base):
+    def test_writer_uses_managed_workspace_profile(self):
+        import checks
+        worker = Worker(self.state, dict(self.settings, windows_sandbox="mxc"))
+        with patch("checks.run_tree", return_value=0) as run, patch("profiles.command", return_value=["test"]):
+            checks.sandbox_check(worker, self.cwd, "profile", threading.Event(), time.monotonic()+15, "cargo")
+            cmd = run.call_args.args[0]
+            self.assertIn(":workspace", cmd)
+            self.assertIn("--include-managed-config", cmd)
+            self.assertIn("sandbox_workspace_write.network_access=false", cmd)
+
+    def test_stale_elevated_setup_stops_inference(self):
+        self.mock_server()
+        (self.state / "settings.json").write_text(json.dumps(self.settings))
+        worker = Worker(self.state, self.settings)
+        with patch("worker.WINDOWS", True), patch("checks.sandbox_check", return_value={"passed":False}), \
+                patch.object(worker, "turn") as turn:
+            result = worker.execute({"task":"test"}, threading.Event())
+            self.assertIn("Elevated sandbox unavailable", result["summary"])
+            turn.assert_not_called()

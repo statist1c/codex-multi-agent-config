@@ -9,7 +9,7 @@ import tempfile
 import uuid
 from contextlib import contextmanager
 
-from checks import blocked, checkpoint, sandbox_check
+from checks import blocked, checkpoint, sandbox_check, inspect
 from projects import plain
 
 
@@ -200,7 +200,7 @@ def publish(cwd, stage, changed, before, after, stop, deadline, evidence):
         applied.append(rel.as_posix())
 
 
-def propose(worker, cwd, scope, run, stop, deadline, evidence):
+def propose(worker, cwd, scope, run, stop, deadline, evidence, syntax=None):
     allowed = {relative(p) for p in scope}
     initial = git_state(worker, cwd, stop, deadline)
     if initial is not None:
@@ -229,6 +229,18 @@ def propose(worker, cwd, scope, run, stop, deadline, evidence):
                 or unexpected or dirty or len(changed) > 64 or not changed):
             turn["withheld"] = True
             return report, turn
+        if syntax:
+            try:
+                passed = (relative(syntax) in changed and
+                          inspect(worker, stage, {"operation": "syntax", "path": syntax},
+                                  stop, deadline)["passed"])
+            except (TimeoutError, InterruptedError):
+                raise
+            except (OSError, ValueError):
+                passed = False
+            if not passed:
+                turn.update(withheld=True, verified=False)
+                return report, turn
         if initial != git_state(worker, cwd, stop, deadline) or not all(
                 unchanged(cwd, p, before, stop, deadline) for p in changed):
             evidence["concurrent_edit"] = True

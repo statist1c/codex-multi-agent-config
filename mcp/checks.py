@@ -163,12 +163,14 @@ def sandbox_check(worker, cwd, op, stop, deadline, profile=None):
         home = (sandbox_home(worker.state)
                 if WINDOWS and worker.windows_sandbox == "elevated" else scratch)
         env = environment(home, worker.api.url)
-        mode = ":workspace-write" if profile in profiles.WRITERS else ":read-only"
-        cmd = [codex_binary(worker.override), "sandbox", "-P", mode, "-C", str(cwd),
+        mode = ":workspace" if profile in profiles.WRITERS else ":read-only"
+        cmd = [codex_binary(worker.override), "sandbox", "--include-managed-config", "-P", mode, "-C", str(cwd),
                "-c", "sandbox_workspace_write.network_access=false"]
         if WINDOWS:
             cmd += ["-c", "windows.sandbox=" + json.dumps(worker.windows_sandbox)]
-        if op == "profile" and profile != "unittest":
+        if op == "probe":
+            commands = [[sys.executable, "-I", "-B", "-S", "-c", "pass"]]
+        elif op == "profile" and profile != "unittest":
             commands = [profiles.command(profile, cwd, env)]
         elif op in ("tests", "profile"):
             commands = [[sys.executable, "-I", "-B", "-S", "-c", TEST]]

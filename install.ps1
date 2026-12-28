@@ -9,7 +9,7 @@ param(
     [string]$Workspace, [string]$CodexPath,
     [ValidateSet('smart','max','hybrid')][string]$Mode,
     [string]$Model, [string]$OllamaHost, [int]$Context, [int]$Workers, [int]$TimeoutSec,
-    [ValidateSet('elevated','unelevated')][string]$WindowsSandbox,
+    [ValidateSet('elevated','unelevated','mxc')][string]$WindowsSandbox,
     [Parameter(ParameterSetName='write')][switch]$AllowWrite,
     [Parameter(ParameterSetName='read')][switch]$ReadOnly,
     [switch]$Production, [switch]$InstallMissing, [switch]$DryRun

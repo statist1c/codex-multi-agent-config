@@ -135,7 +135,8 @@ def plan(home, options):
         if not old and not options.workspace:
             raise ValueError("Provide the first trusted project explicitly")
         values.update(mode="smart", model=DEFAULT_MODEL, reasoning="auto", context=32768, workers=1,
-                      tools=True, corrections=1, keep_alive=300, sessions=False, windows_sandbox="elevated")
+                      tools=True, corrections=1, keep_alive=300, sessions=False, windows_sandbox=(
+                          "mxc" if old.get("windows_sandbox") == "mxc" else "elevated"))
     projects.update(values, options)
     profiles.configure(values, options)
     for key in (*values, "codex"):
@@ -307,7 +308,7 @@ def main():
     parser.add_argument("--reasoning", choices=["auto", "low", "medium", "high"])
     parser.add_argument("--mode", choices=POLICIES)
     parser.add_argument("--allow-write", action=argparse.BooleanOptionalAction, default=None)
-    parser.add_argument("--windows-sandbox", choices=["elevated", "unelevated"])
+    parser.add_argument("--windows-sandbox", choices=["elevated", "unelevated", "mxc"])
     for key in ("backup", "host", "model", "codex"):
         parser.add_argument("--" + key)
     for key in ("workers", "context", "timeout", "corrections", "keep-alive"):

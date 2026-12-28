@@ -13,7 +13,7 @@ MESSAGE = "Install or repair Codex Local Accelerator " + VERSION + " from the pr
 
 
 def locate(root):
-    if (root.parent.name != "codex-local-accelerator" or root.parents[1].name != "statist1c-local"
+    if (root.parent.name != "codex-local-accelerator" or root.parents[1].name not in ("statist1c-local", "accelerator-installed")
             or root.parents[2].name != "cache" or root.parents[3].name != "plugins"):
         raise ValueError("unexpected marketplace layout")
     return root.parents[4] / "ollama-bridge"
@@ -30,8 +30,10 @@ def check(state):
     if record.get("blocks", {}).get("config.toml"):
         raise ValueError("direct bridge active")
     cfg = tomllib.loads((state.parent / "config.toml").read_text(encoding="utf-8-sig"))
-    if ("ollama_bridge" in cfg.get("mcp_servers", {}) or not
-            cfg.get("plugins", {}).get("codex-local-accelerator@statist1c-local", {}).get("enabled")):
+    enabled = [key for key, value in cfg.get("plugins", {}).items()
+               if key.startswith("codex-local-accelerator@") and value.get("enabled")]
+    if ("ollama_bridge" in cfg.get("mcp_servers", {}) or
+            enabled != ["codex-local-accelerator@" + ROOT.parents[1].name]):
         raise ValueError("conflicting registration or disabled plugin")
     required = json.loads((ROOT / "bridge-files.json").read_bytes())
     if not required or "ollama_bridge.py" not in required:

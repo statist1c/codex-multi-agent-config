@@ -95,7 +95,8 @@ def plan(home, options):
         if name not in FILES or name in SHARED or digest(read(home / name)) != fingerprint:
             raise ValueError(f"Managed file changed. Review {name} before continuing.")
         desired[name] = None
-    plugin = parsed.get("plugins", {}).get(control.PLUGIN, {}).get("enabled", False)
+    plugin = any(parsed.get("plugins", {}).get(key, {}).get("enabled", False)
+                 for key in (control.PLUGIN, control.LOCAL_PLUGIN))
     if options.action == "policy":
         if not owner or not options.policy or owner.get("blocks", {}).get("config.toml"):
             raise ValueError("Set up the plugin and choose --policy smart or off")

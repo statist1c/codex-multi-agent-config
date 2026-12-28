@@ -15,6 +15,7 @@ from storage import ARCHIVE, digest, encode, read, transaction
 
 VERSIONS = json.loads(Path(__file__).with_name("version.json").read_bytes())
 PLUGIN = "codex-local-accelerator@statist1c-local"
+LOCAL_PLUGIN = "codex-local-accelerator@accelerator-installed"
 SETTINGS = "ollama-bridge/settings.json"
 OWNER = "ollama-bridge/installed.json"
 DEFAULTS = dict(enabled=True, mode="smart", model=DEFAULT_MODEL, context=16384,
@@ -57,7 +58,8 @@ def registered(state, plugin):
     raw = read(state.parent / "config.toml") or b""
     config = tomllib.loads(raw.decode("utf-8-sig"))
     standalone = "ollama_bridge" in config.get("mcp_servers", {})
-    enabled = config.get("plugins", {}).get(PLUGIN, {}).get("enabled", False)
+    enabled = sum(config.get("plugins", {}).get(key, {}).get("enabled") is True
+                  for key in (PLUGIN, LOCAL_PLUGIN)) == 1
     if plugin:
         return bool(enabled and not standalone)
     owner = json.loads(read(state / "installed.json") or b"{}")

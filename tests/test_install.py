@@ -102,7 +102,7 @@ class Lifecycle(Base):
                 raise PermissionError("test")
             replace(path, data)
 
-        with patch.object(manage, "replace", fail), self.assertRaises(PermissionError):
+        with patch("storage.replace", fail), self.assertRaises(PermissionError):
             self.invoke()
         self.assertEqual(self.config.read_bytes(), self.original)
         self.assertEqual(self.agents.read_bytes(), "Потребител".encode())

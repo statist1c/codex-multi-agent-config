@@ -66,7 +66,11 @@ def registered(state, plugin):
     config = tomllib.loads(raw.decode("utf-8-sig"))
     standalone = "ollama_bridge" in config.get("mcp_servers", {})
     enabled = config.get("plugins", {}).get(PLUGIN, {}).get("enabled", False)
-    return bool(enabled and not standalone) if plugin else standalone
+    if plugin:
+        return bool(enabled and not standalone)
+    owner = json.loads(read(state / "installed.json") or b"{}")
+    return (standalone and "ollama-bridge/panel.py" in owner.get("owned", {})
+            and "config.toml" in owner.get("blocks", {}))
 
 
 def entries(values):

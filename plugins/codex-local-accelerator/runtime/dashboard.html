@@ -97,7 +97,7 @@ function overview(s){
  for(const [op,title] of [['start','Start Server'],['stop','Stop Server'],['restart','Restart Server'],['free','Free GPU Memory'],['refresh','Refresh Status']]){
   button(actions,title,()=>op==='refresh'?run():approve(title+' at '+s.endpoint+'? Check for external workloads first.',op),op==='start'?'primary':op==='stop'?'danger':'')
  }
- if(!s.version)node(a,'p','Start Ollama, then check Diagnostics. Start also resumes automatic startup.','muted');
+ if(!s.version)node(a,'p','Start Ollama, then check Diagnostics. Start also resumes automatic startup. For independent operation, use the Windows Start Local AI shortcut outside Codex.','muted');
  const b=section(h.gpu||'Hardware'),r=grid(b);
  const gib=n=>n==null?'—':(n/1024).toFixed(1);
  cell(r,'GPU utilisation',h.gpu_percent==null?null:h.gpu_percent+'%',h.gpu_percent);

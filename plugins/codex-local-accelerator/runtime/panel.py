@@ -250,7 +250,7 @@ def command(state, action):
         return shortcuts.update(state, action == "remove-login", False)
     active = control.registered(state, True)
     if not active and not control.registered(state, False):
-        raise ValueError("No active registration")
+        raise ValueError("Install or upgrade to 2.2 before opening this panel")
     panel = Panel(state, active)
     if action == "panel":
         browser(panel, block=True)

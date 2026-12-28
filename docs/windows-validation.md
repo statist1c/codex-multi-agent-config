@@ -1,5 +1,54 @@
 # Windows 11 hardware validation
 
+## Smart Hybrid 2.2 preview
+
+Windows 11 build 26300, Python 3.15.2, Ollama 0.40.26, Desktop
+26.1218.6710.0 and bundled CLI 0.180.0-alpha.5.1. The RTX 5080 Laptop GPU
+reported 16,303 MiB with 32,189 MiB of system RAM.
+
+- Both portable JSON files passed their Agent Plugins 1.0.0 schemas. The actual CLI installed from a local checkout in a Unicode home with spaces and from the GitHub development branch. The app-server reported seven enabled skills and eleven tools. Disabling removed the tools on a new session. Refresh, re-add, removal, migration of an isolated 2.1 installation and rollback were exercised. An early migration attempt rejected CLI-inserted marketplace tables. The corrected migration checks the unchanged managed bytes and verifies the remaining parsed configuration.
+- Edge exercised the actual cached runtime through its authenticated browser interface. Registration began read-only. Write permission, project enablement and the global switch were toggled and saved. Start, restart, status, diagnostics, benchmark, free and stop returned live results. [Overview](overview.png), [settings](settings.png) and [statistics](stats.png) are real browser captures from separate isolated trials.
+- A 32K GPT-OSS-20B benchmark reported 79 prompt tokens, 192 output tokens, 14.15 s load, 16.79 s overall and **106.39 generation tokens/s**. Peak sampled GPU load was 93% with 13,180 MiB device memory in use. All 12,763,078,327 model bytes were GPU resident. Free confirmed removal while the endpoint remained online. Device-wide counters vary with other workloads.
+- Through a fresh CLI app-server, an explicitly requested local MXC worker returned the exact expected marker in 26.855 s including on-demand startup from offline. That server disappeared when the parent app-server closed. A subsequent free request correctly failed. Starting independently from PowerShell preserved the endpoint after the caller and the next app-server exited. The same check then took 16.832 s. Separate processes successfully unloaded, restarted and stopped the intended listener. The external tray instance remained separate.
+- Python unittest discovery with native CLI and Windows sandbox probes ran 75 cases. 73 passed and two symlink cases skipped for lack of privilege. Tests include simulated services, permission changes during proposals, failed staged checks, configuration integrity and ownership mismatch. CI uses Windows and Ubuntu with Python 3.11 and 3.14. CI does not validate the GPU or Desktop UI.
+- Native Plugins screen placement, inline MCP App interaction, ordinary prompt routing, Windows login, shortcut creation, double-click file association and Linux hardware still require hands-on validation. No login entries or desktop shortcuts were created. Current distribution is a preview.
+
+### Using the 2.1 accelerator during development
+
+At 10:37 local time on 28 December 2026 the trusted project passed smoke.
+The dedicated endpoint was offline. The existing launcher restored it. The
+evaluation below compares the same live 2.1 SQLite counters before and after
+development. Isolated 2.2 tests and benchmarks are excluded.
+
+| Metric | Initial | Final | Added |
+| --- | ---: | ---: | ---: |
+| Delegations | 2 | 6 | 4 |
+| Successful including verified | 2 | 5 | 3 |
+| Verified | 2 | 2 | 0 |
+| Failed | 0 | 1 | 1 |
+| Deterministic | 4 | 6 | 2 |
+| Reported input tokens | 9,761 | 18,435 | 8,674 |
+| Reported output tokens | 3,558 | 5,395 | 1,837 |
+| Worker wall seconds | 54.771 | 149.153 | 94.382 |
+| Retries and cache hits | 0 | 0 | 0 |
+| Manual cloud escalations | 0 | 3 | 3 |
+
+The deterministic Git and syntax checks helped. Exploration returned an empty
+report after 71.845 s without token counters. A malformed category on a later
+call was rejected before dispatch and corrected. Two completed local drafts
+invented commands or test APIs and required the primary agent to redo that
+work. One tightly constrained troubleshooting rewrite stayed within supplied
+facts. No generated patches were automatically accepted. Astra handled the
+architecture, research, migration, security, implementation and release review.
+This illustrates why process success and verified usefulness are tracked
+separately. The 2.2 worker retains available metrics on empty reports. CLI
+turn time is separate from task wall time. Neither is pure inference time.
+
+There was no reliable five-hour or weekly allowance reading or equivalent
+Astra-only comparison. Actual cloud savings are unknown.
+
+## Earlier hardware validation
+
 Tested with the Desktop-bundled Codex CLI 0.180.0-alpha.5.1, Python 3.15.2,
 Ollama 0.40.25, an RTX 5080 Laptop GPU (16,303 MiB) and 32,189 MiB of
 system RAM. The local model was `gpt-oss:20b`, MXFP4, ID `f38aa0c53da5`.

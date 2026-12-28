@@ -22,6 +22,141 @@ also made mistakes, including summing the wrong column in a log.
 retests. Automatic tool selection in Desktop chats and changes to five-hour
 or weekly Codex allowances were not measured.
 
+## Smart Hybrid 2.1 production setup
+
+On the tested RTX 5080 Laptop GPU with 32 GB RAM, use **32K serving capacity,
+one worker and adaptive reasoning**. Start small tasks at 8K or 16K. In the
+[long retrieval trial](docs/windows-validation.md#smart-hybrid-21), all
+three reasoning levels recovered the three values at 32K and none did at
+64K. Allowances and general coding accuracy were not measured by this trial.
+
+Follow the Windows prerequisites below. Set `OLLAMA_CONTEXT_LENGTH=32768`
+before starting the dedicated Ollama process. From the repository directory
+use the example below, replacing the project and port with your own. The
+preset preserves existing roots, write grants and profiles on upgrade when
+you omit `-Workspace`. New projects are read-only unless enabled individually.
+
+```powershell
+# First installation only
+$project = 'D:\Projects\Example'
+.\install.ps1 -Production -WindowsSandbox mxc -Workspace $project -OllamaHost http://127.0.0.1:11435 -DryRun
+.\install.ps1 -Production -Workspace $project -OllamaHost http://127.0.0.1:11435
+.\install.ps1 -ListWorkspaces
+.\diagnostics.ps1
+```
+
+`-Production` selects smart, GPT-OSS-20B, 32768, auto reasoning, one slot,
+tools enabled, one read-only correction, 300 seconds keep-alive, elevated
+Windows sandbox by default (preserves explicit MXC) and caching off. Explicit options override the preset.
+Use `-Context 16384` for a 16K server. No login change or model pull.
+
+**Upgrade in place** from a clean main checkout with the workers idle.
+Finish current work before restarting Desktop. Don't uninstall first.
+
+```powershell
+git pull --ff-only origin main
+.\install.ps1 -Production -DryRun
+.\install.ps1 -Production
+.\diagnostics.ps1
+```
+
+For an unchanged custom profile omit `-Production` on both installer calls.
+Restart Desktop or open a new CLI session using the same Codex home. In
+each approved project ask for `inspect_workspace` with `operation=smoke`
+and its absolute cwd. Confirm trusted, writable and tools. Then ask for
+`ollama_health` and a small read-only task. Confirm a successful
+`delegate_ollama_agent` call and check `worker_status` with `view=summary`.
+Inspect the server, arguments and project before approving any MCP request.
+A selected but denied call does not run inference. Noninteractive CLI runs
+can lack permission to call MCP. Use interactive approval instead of
+bypassing the sandbox. See [routing checks](docs/windows-validation.md#interactive-acceptance).
+
+### Safe edits and handover
+
+For writable work ask Astra to pass `expected_files` as an array of 1–64
+exact paths relative to cwd, including both sides of any rename. Prefer a
+small cwd. The worker edits an isolated copy without Git metadata. Protected
+locations, dependencies like node_modules and selected credential files are
+excluded. Limits are 15,000 entries, 64 MiB per file and 256 MiB total.
+Use a smaller subtree for large Android projects. The copy may lack build
+dependencies. A build profile is separate from edit publication.
+
+The bridge compares file bytes and modes, Git status and index flags before
+publication. Staged, unstaged, ignored and untracked paths are protected.
+A proposal touching a dirty path or unexpected file is withheld as a whole.
+Without a scope, deletions and edits to existing non-Git files are withheld.
+Clean tracked files can still be edited with legacy calls. New files are
+created exclusively. Renames are inferred only for identical content.
+Concurrent external edits remain a risk. Publication is per file and can
+stop midway. Never rely on configuration rollback to undo source edits.
+
+The reply keeps `status`, `summary` and `metrics`. Check the model, category,
+effort, context, retry count, test counts when known, next action and compact
+`files` records. `proposal.*` is unapplied, `changes.*` is applied, `existing.*`
+is baseline state and `git_after.*` shows new status entries. `applied` can
+identify partial publication. Successful, simple file-read commands may
+appear as `observed_reads`. This is incomplete, not a filesystem audit.
+When supplied, pass `evidence_id`, the same cwd and `offset` to
+`inspect_workspace` with `operation=evidence` to retrieve ten entries at a
+time. Up to 1,000 records per task, eight tasks per server, accessible for five
+minutes. File evidence is kept out of the statistics database.
+
+### Authorized test profiles
+
+```powershell
+.\install.ps1 -AddWorkspace $project -Profiles unittest,pytest -Tools
+.\install.ps1 -AddWorkspace $project -Profiles none
+```
+
+Use `operation=profile`, `profile=unittest` and the exact approved project
+root. Only select a profile after reviewing the project scripts. The profile
+list replaces that root's previous list. Legacy `operation=tests` remains
+available with `-Tools` for read-only unittest discovery. No free-form shell
+arguments are accepted.
+
+| Profile | Fixed action and constraints |
+| --- | --- |
+| unittest, pytest | Python discovery or installed pytest, read-only |
+| npm, vitest, jest | npm test (offline), local Vitest run or Jest CI. JS/TS projects must have dependencies already installed. Read-only. |
+| pester, ctest | Installed PowerShell 7 with Pester or CTest in build/. Read-only. |
+| gradle, android-test, android-build | Reviewed wrapper with offline test, testDebugUnitTest or assembleDebug. Includes configured Java/Kotlin tests. |
+| cmake, cargo | Build an existing build/ directory or run locked offline Cargo tests. |
+
+The last two rows require individual write approval. They run in a temporary
+copy with workspace-write sandboxing and discard artifacts. No downloads,
+network exceptions or extra cache roots are granted. A wrapper, compiler or
+test that needs writable external caches, absolute build paths, a missing
+SDK, access to a device or network can fail. The runner reports exit codes
+and a bounded tail. Test counts are best-effort for recognized formats.
+The profile timeout uses the worker cap. Other direct inspections allow up
+to 60 seconds. Only the unittest profile was validated end to end on Windows.
+
+### Cache and measurement
+
+```powershell
+.\cache.ps1
+.\cache.ps1 -Workspace $project
+.\cache.ps1 -Workspace $project -Clear
+.\cache.ps1 -Clear
+.\install.ps1 -NoSessions
+python -I -B -S compare.py --everyday --max | Set-Content -Encoding utf8 .\day.json
+python -I -B -S compare.py .\day.json
+```
+
+Evidence identity includes the model digest and configuration, CLI version,
+bridge code, installed settings, workload options, project and file snapshot.
+Missing identities bypass reuse. Old reports without a workspace ID are
+purged on cache access. Statistics are separate and survive cache removal.
+
+Use a new private scorecard outside source control per comparison. Enter
+acceptance, review notes, test counts, elapsed seconds, repeated investigation
+and deltas from diagnostics for comparable completed work. Exclude unrelated
+activity. A single everyday run can be recorded without filling other lanes.
+Use the same primary model, reasoning level and clean starting state. Leave
+unobserved values null. Only mark `meter_isolated_exact_no_reset` true for
+unrounded isolated usage without a reset. The scorer treats other allowance
+values as unknown. Do not compare incomplete work as equivalent.
+
 ## Windows quick start
 
 You need Windows PowerShell 5.1 or PowerShell 7, Python 3.11+ with SQLite,
@@ -125,11 +260,13 @@ Restart Codex after changes.
   MCP allows 60 extra seconds for preflight, metrics and cleanup. Read-only
   calls can use 1–8 slots. A writer must reserve every slot. Busy calls fail
   promptly. Use the same model for parallel reads to avoid VRAM churn.
-- `-WindowsSandbox elevated` is the default Windows fallback for the worker.
-  Configure [Windows sandbox support](https://learn.chatgpt.com/docs/windows/windows-sandbox)
-  first. If elevated setup is unavailable and policy permits, try
-  `-WindowsSandbox unelevated`. This legacy mode has weaker network isolation.
-  The Windows tests exercised both modes.
+- On compatible PCs prefer explicit `-WindowsSandbox mxc`. The current
+  [Windows sandbox guide](https://learn.chatgpt.com/docs/windows/windows-sandbox)
+  includes a compatibility probe. MXC fails closed if unavailable. The legacy
+  `elevated` backend remains available and requires working setup.
+  Do not repeat failed sandbox logons, modify service-owned state or weaken
+  isolation to get past a setup error. Legacy `unelevated` has weaker
+  network isolation and is never selected automatically.
 
 ## Smart Hybrid 2.0 on multiple projects
 
@@ -192,7 +329,7 @@ and optional **relative** file paths. It never calls a model.
 File limit is 64 MiB for comparisons and streaming log summaries (64 Ki
 characters per line), 1 MiB for structured extraction and syntax. Use UTF-8.
 Search omits selected sensitive and generated directories, not every secret.
-Git and tests require a CLI supporting `codex sandbox -P :read-only`.
+Git and tests require a CLI supporting `codex sandbox --include-managed-config -P :read-only`.
 They run with a filtered environment, at most 60 seconds for direct inspection
 and **no unsandboxed fallback**. Tests execute repository code. Use only
 trusted projects. Tests needing dependencies, writes or builds may require
@@ -490,4 +627,4 @@ disposable edit on your hardware.
 
 Based on [impacte-tech/codex-multi-agent-config](https://github.com/impacte-tech/codex-multi-agent-config)
 at `5ccb229`. Thanks to the upstream authors for the MCP delegation pattern,
-policies, role definitions and Linux installer. Upstream declares the MIT license.
+policies, role definitions and Linux installer. Upstream declares the [MIT license](LICENSE). See [CHANGELOG.md](CHANGELOG.md) for release notes.

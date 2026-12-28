@@ -69,3 +69,26 @@ preload alone cannot force a larger window on the Responses route. Prefer an
 explicit server setting and reject known oversize requests. The
 [hardware report](windows-validation.md#smart-hybrid-20) records the failed
 trial and retest. Silent truncation remains possible on older backends.
+
+## Smart Hybrid 2.1 release audit
+
+Starting revision `fa3b876` matched the latest development branch. Main was
+`d3b2857`. The upstream revision still declares MIT in its README without a
+separate license file. The distribution includes the standard MIT terms,
+original project credit and fork attribution. No Codex binaries, Ollama
+weights, third-party SDKs or credentials are bundled.
+
+| Finding | Resolution and residual limits |
+| --- | --- |
+| Git whitespace checks could miss new files and pre-existing changes | Compare bounded file snapshots against a temporary proposal, plus sandboxed [Git porcelain](https://git-scm.com/docs/git-status) and index flags. Protect dirty files and reject unexpected scope. Stage outside the source tree. No Git reset or cleanup commands. |
+| Paths and process limits | Reject linked and special paths, hard-linked source files, oversized inspections and restricted cwd components. Bound subprocess output and keep process groups/job objects. External actors can race path checks. Only use trusted code and avoid concurrent external edits. |
+| Response quality | Separate syntax, exact text, tests and Git evidence. A failed shell command withholds publication. Requested Python syntax must pass on the proposed file first. Evidence pages are short lived. Repeated read-only correction is bounded. |
+| Sandbox drift | This CLI expects `:workspace` for the sandbox command and `workspace-write` for exec. Include managed configuration for checks. [Explicit MXC](https://learn.chatgpt.com/docs/windows/windows-sandbox) avoids stale legacy account state on supported Windows systems. Keep automatic retries away from failed legacy setup. |
+| Profiles | Pin argv and root-scoped approvals. No input shell strings. Fixed offline flags where available. Builds use isolated copies and sandbox policy. Project scripts themselves can execute arbitrary code within the sandbox. Never treat a profile as safe on untrusted input. |
+| Cache correctness | Tie reuse to model digest, metadata, CLI version, bridge source, root identity, settings and file hashes. Missing identity disables reuse. Clear by project or globally. Cached reports remain sensitive. |
+| Telemetry | Keep paths and task content out of statistics. Count deterministic operations separately from model requests. CLI summaries rely on available signals, not every file read or compaction is observable. |
+| Upgrade | Preserve original authentication and model settings, user blocks, profile grants, history and rollback manifests. Rehearse upgrades from legacy files with new modules absent. Use the new installer for rollback. |
+
+Tests separate noninteractive approval denial from direct MCP success. No
+automatic approval override is installed. See the [Codex MCP settings](https://developers.openai.com/codex/mcp/)
+and [local measurement procedure](windows-validation.md#smart-hybrid-21).

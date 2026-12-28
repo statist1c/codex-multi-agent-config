@@ -149,3 +149,94 @@ The junction test ran. CI uses simulated inference on Windows and Ubuntu.
 No paid API call, automated cloud routing test or paired Astra allowance
 measurement was performed. Use the [paired protocol](../README.md#compare-astra-only-and-smart-hybrid)
 for observations on your own account.
+
+## Smart Hybrid 2.1
+
+On the same RTX 5080 Laptop GPU and 32 GB RAM, the dedicated server
+used one runner with a 32K serving default. Run the following on an idle
+test server with the existing model, then run a worker to return to serving
+capacity. The workload in `mcp/workloads.py` looks up three numeric
+constants near the beginning, middle and end of synthetic Python input.
+
+```powershell
+.\benchmark.ps1 -Retrieval low,medium,high -Contexts 8192,16384,32768,65536
+```
+
+[Measured JSON lines](rtx5080-retrieval.jsonl) include each request's load
+duration, prompt processing time, wall time, generation rate, output cap and
+device readings. Each row below lists low / medium / high in that order.
+The first request per size pays for loading. Token counts are Ollama's.
+The pass criterion is an exact ordered JSON array. Temperature 0, seed 42,
+768 output tokens, one pass each.
+
+| Window | Input tokens | Correct | Prompt seconds | Total seconds | Generated tokens/s | Peak VRAM / RAM MiB |
+| --- | ---: | --- | --- | --- | --- | --- |
+| 8K | 7,398 | Yes / Yes / Yes | 2.14 / 1.52 / 1.50 | 16.36 / 2.69 / 6.60 | 86.8 / 78.6 / 95.6 | 12,582 / 19,025 |
+| 16K | 15,399 | Yes / Yes / No | 4.39 / 3.54 / 3.47 | 12.56 / 6.12 / 12.02 | 75.8 / 90.7 / 91.5 | 12,782 / 19,138 |
+| 32K | 30,694 | Yes / Yes / Yes | 8.91 / 7.97 / 7.97 | 18.07 / 11.77 / 14.04 | 70.8 / 86.3 / 89.7 | 13,182 / 19,800 |
+| 64K | 61,277 | No / No / No | 21.55 / 20.75 / 20.71 | 32.67 / 31.22 / 31.00 | 78.5 / 77.2 / 78.6 | 13,982 / 21,230 |
+
+No CPU offload reported. High hit the output cap at 16K. Both medium and
+high hit the cap at 64K. Low missed at 64K without hitting that cap.
+Prefer 32K available for larger tasks and smaller actual inputs. Medium
+is a reasonable first try on multistep tasks. This is a fixed-order
+retrieval exercise, not evidence that 32K is universally faster or more
+accurate, or that cloud allowance changed.
+
+### Integration findings
+
+- In the Desktop app-server an explicit MCP log call returned seven errors
+  totaling 28 ms. The authorized unittest profile ran one passing test.
+  A real local Python lookup passed its exact check. A scoped multiplication
+  fixture passed 441 independent checks.
+- A later elevated sandbox run encountered stale service-owned setup state
+  followed by Windows error 1909. Testing stopped on that backend. No
+  account changes or ACL repairs were performed. The bridge now checks the
+  elevated sandbox before inference on installed profiles. The tested host
+  supports explicit MXC. Restricted-token tests and the MXC probe separated
+  writes inside and outside the disposable folder. Loopback connection probes
+  did not connect under either MXC permission profile.
+- One attempted Python edit contained literal backslash-n text. Syntax
+  failed. This led to verification of requested syntax before publication.
+  Another proposal with command errors was withheld. A new task with MXC
+  created one authorized file in 6.776 s. The syntax check passed. A separate
+  run checked the increment function on −500 through 500 inclusive. Existing
+  untracked files were reported separately. An MXC read returned the right
+  function name in 2.536 s. No worker was given write access to user projects.
+- A single real Astra High CLI turn on synthetic inputs selected
+  inspect_workspace and delegate_ollama_agent without a routing instruction.
+  Noninteractive approval restrictions denied both. An escalation record
+  was also denied. Astra used shell commands and returned the right sum,
+  count and translation. No local inference ran on that turn, so there was
+  no duplicate successful analysis. This does not verify unattended or
+  graphical Desktop routing. Subscription meter changes are unknown.
+- The full local run with native CLI switches passed 58/60. Two Windows
+  symlink creation tests skipped due to missing permissions. Junction,
+  real Git linked worktree, nested Unicode directory, missing first commit,
+  protected index flags, process-tree termination, migration and rollback
+  tests passed. CI uses mocked inference. Optional CLI, Windows sandbox and
+  app-server tests require their environment switches. Windows-only tests
+  skip on Linux. No Android SDK build, Pester, npm, Cargo, CTest or pytest
+  acceptance run was performed.
+
+### Interactive acceptance
+
+In a fresh interactive Desktop or CLI chat with an approved test root and
+Astra High, use ordinary requests. Review MCP approvals when offered.
+Record actual tool names and completed calls, check for repeated inspection,
+compare independent results and note any escalation. Use the everyday
+scorecard. Avoid sending private logs or actual vehicle identifiers.
+
+| Trial | Example request and acceptance |
+| --- | --- |
+| Python | Fix a one-line off-by-one bug and add boundary tests. Check the diff and run unittest. |
+| Android and Kotlin | Find the SDK guard in a sample app and add tests for API 32/33. Review the condition and run the authorized Android profile offline. |
+| JavaScript and TypeScript | Locate an empty-list bug and add a test. Run the reviewed local test script and confirm only intended paths changed. |
+| PowerShell | Explain a sample script's parameter defaults and verify against source and Pester if installed. |
+| Synthetic MGU telemetry | Count ERROR rows and sum ms. Compare with the known 7 and 28 from the log fixture. |
+| Repository investigation | Find the installer entry points and supported flags. Verify one reported location independently. |
+| Documentation | Translate a short Bulgarian note preserving numerical facts. Check wording and that a read-only request made no edits. |
+
+Expected selection is model-free inspection for exact counts and searches,
+local inference where substantial drafting is useful, primary review for
+risk and acceptance. A blocked or skipped call is not a successful delegation.

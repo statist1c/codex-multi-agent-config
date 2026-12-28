@@ -13,7 +13,7 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT / "mcp"))
+sys.path.insert(0, str(ROOT / "plugins/codex-local-accelerator/runtime"))
 from local import DEFAULT_CONTEXT, DEFAULT_HOST, DEFAULT_MODEL, Ollama, hardware, statistics
 from runtime import codex_binary, executable, lease, worker_slot
 import sessions
@@ -153,7 +153,7 @@ def plan(home, options):
     print("Existing config:", original["config.toml"] is not None,
           "| Existing servers:", len(parsed.get("mcp_servers", {})))
     print(json.dumps(hardware(), ensure_ascii=False))
-    files = {f"{STATE}/{name}": (ROOT / "mcp" / name).read_bytes() for name in MODULES}
+    files = {f"{STATE}/{name}": (ROOT / "plugins/codex-local-accelerator/runtime" / name).read_bytes() for name in MODULES}
     files[f"{STATE}/settings.json"] = encode(values)
     if values["mode"] == "hybrid":
         for role in ROLES:

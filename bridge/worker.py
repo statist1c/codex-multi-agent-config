@@ -1,6 +1,7 @@
 """Validated worker requests. Only the installer controls the trust boundary."""
 
 import control
+import outcomes
 import changes
 import checks
 import re
@@ -241,11 +242,12 @@ class Worker:
 
     def execute(self, args, cancel):
         start = time.monotonic()
-        metrics = {"delegation_id": uuid.uuid4().hex}
+        metrics = {"delegation_id": uuid.uuid4().hex, "project":self.project}
+        self.live = outcomes.Activity(self.state,cancel,metrics)
         self.last_turn = {}
         status = "failed"
         try:
-            report = self._run(args, cancel, start, metrics)
+            report = self._run(args, self.live, start, metrics)
             if metrics.get("report_truncated") or metrics.get("context_warning"):
                 status = "partial"
             elif metrics.get("exhausted"):
@@ -264,6 +266,9 @@ class Worker:
             report = str(exc)
         except (OSError, KeyError, TypeError, sqlite3.Error):
             report = "Worker unavailable. Check diagnostics, permissions and workspace."
+        finally:
+            with contextlib.suppress(sqlite3.Error,OSError,ValueError):
+                self.live.close()
         if status in ("cancelled","failed","timeout") and self.last_turn:
             for field, value in self.last_turn.items():
                 if not field.startswith("_"):
@@ -321,8 +326,7 @@ class Worker:
     def _run(self, args, cancel, start, metrics):
         if os.getenv("OLLAMA_BRIDGE_WORKER"):
             raise ValueError("Nested delegation disabled")
-        if self.values.get("mode")=="cloud":
-            raise ValueError("Cloud Only disables local inference")
+        control.admission(self.values)
         task = args.get("task")
         if not isinstance(task, str) or not task.strip() or len(task) > 65536:
             raise ValueError("Expected a bounded, non-empty task")
@@ -390,6 +394,8 @@ class Worker:
             raise ValueError("Sessions are for read-only exploration only")
         metrics.update(category=category, reasoning=effort, context=context, retries=0,
                        verification=verify, cache_hit=False)
+        metrics.update(model=model)
+        self.live.stage("Admitting")
         if self.values.get("auto_start"):
             import service
             self.current()
@@ -432,6 +438,7 @@ class Worker:
                 guard = contextlib.nullcontext() if write else worker_slot(self.state, 8, True, held)
                 with guard:
                     before = time.monotonic()
+                    self.live.stage("Loading model")
                     load = self.api.allocate(model, capacity, self.keep_alive, deadline, cancel)
                     metrics["preload_ms"] = round((time.monotonic() - before) * 1000)
                     metrics["load_ms"] = load / 1e6 if load is not None else None
@@ -449,6 +456,8 @@ class Worker:
                 metrics["retries"] = attempt
                 if attempt:
                     metrics.setdefault("retry_started", time.monotonic())
+                metrics.update(loaded_context=resident.get("loaded_context"),device=control.device(resident))
+                self.live.stage("Generating")
                 def run(directory):
                     return self.turn(binary, directory, model, context, effort, sandbox, prompt, deadline, cancel)
                 report, turn = (changes.propose(self, cwd, scope, run, cancel, deadline, metrics["_paths"],
@@ -478,6 +487,7 @@ class Worker:
                     report = "No edits published. Inspect file evidence and verification status."
                     break
                 if verify:
+                    self.live.stage("Verifying")
                     checking = time.monotonic()
                     if verify == "exact":
                         metrics["verified"] = report == args["target"]

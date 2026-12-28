@@ -121,6 +121,13 @@ class Panel:
             try:
                 scoped = w.for_request({"cwd": cwd})
                 mode = scoped.values.get("mode", "smart")
+                try:
+                    control.admission(scoped.values)
+                    data["inference"]=True
+                except ValueError as exc:
+                    data.update(inference=False,reason=str(exc),paused=True)
+                if mode=="auto" and data.get("inference") and data["online"]:
+                    data["advice"]=outcomes.guidance(scoped)
                 data.update(mode=mode, policy=POLICY[mode], tools=scoped.tools, context=scoped.context,
                             write=scoped.projects[next(p for p in scoped.projects if Path(cwd).is_relative_to(p))])
             except (OSError, ValueError):
@@ -150,6 +157,8 @@ class Panel:
                         **api.residency(w.model))
         elif service.listening(api.port):
             data["error"] = "Endpoint busy or incompatible"
+        data.update(interrupted=sum(1 for _ in state.glob("publication-*.json")),timeline=outcomes.timeline(state), presets=control.PRESETS,
+                    previous_profile=values.get("before_gaming","custom"))
         data["profile_help"] = {key: label+" · Executes project code · "+(
             "Requires write permission" if key in profiles.WRITERS else "Read-only sandbox")
             for key,label in profiles.LABELS.items()}
@@ -184,7 +193,7 @@ class Panel:
             data["projects"].append(dict(id=key,path=str(root),name=root.name,write=row.get("write",False),
                 available=trusted,source=record.get("source","Registered"),recent=record.get("recent"),
                 enabled=enabled and trusted, overrides=prefs, profiles=selection["approved"],
-                tasks=usage(state,period,key)["delegations"],**report,**selection))
+                tasks=usage(state,period,key)["delegations"],**(report or dict(recommended=[],technologies=[],reasons={},fingerprint=None)),**selection))
         for root,entry in found.items():
             data["discovered"].append(dict(entry,name=root.name,available=projects.available(root,{})))
         return data
@@ -207,7 +216,7 @@ class Panel:
             approved=set(w.profiles.get(path,[]))
             selected=changes.get("profiles",[])
             policy=w.values.get("profile_policy",{}).get(path,{})
-            if (policy.get("mode")=="disabled" or policy.get("mode")=="auto" and changes.get("profile_mode")=="manual"
+            if ("profile_mode" in changes and not changes.get("fingerprint") or policy.get("mode")=="disabled" or policy.get("mode")=="auto" and changes.get("profile_mode")=="manual"
                     or policy.get("fingerprint")!=changes.get("fingerprint")):
                 approved.clear()
             new=set(selected)-approved
@@ -215,6 +224,8 @@ class Panel:
                 reasons.append("Permit sandboxed execution of project code · "+", ".join(sorted(new)))
             return (Path(path).name+"\n"+path+"\n\n"+"\n".join(reasons)) if reasons else ""
         if action=="settings":
+            if changes.get("performance")=="gaming":
+                return "Pause local generation and unload the selected model for Gaming?"
             risks={"host":"Change the local endpoint","models_dir":"Change the model library",
                    "windows_sandbox":"Change the Windows sandbox","auto_start":"Enable automatic server startup",
                    "sessions":"Allow local evidence caching"}
@@ -235,6 +246,8 @@ class Panel:
         w, revision = self.worker()
         result = None
         try:
+            if action=="activity":
+                return dict(timeline=outcomes.timeline(self.state))
             if action=="discover":
                 self.refresh_after=0
             elif action=="usage":
@@ -269,7 +282,9 @@ class Panel:
                     if len(prompt) > 1600 or ctypes.windll.user32.MessageBoxW(
                             None, prompt, "Codex Local Accelerator", 0x10134) != 6:
                         raise ValueError("Approval declined")
-                if action=="detect":
+                if action=="cancel":
+                    result=outcomes.cancel_task(self.state,changes.get("id"))
+                elif action=="detect":
                     root=Path(changes["path"])
                     if not projects.candidate(str(root),self.state):
                         raise ValueError("Choose an individual project outside sensitive locations")
@@ -289,7 +304,16 @@ class Panel:
                     replace(self.state/"usage-summary.json", encode(data))
                     result = "Saved anonymous counters in ollama-bridge/usage-summary.json"
                 elif action in ("settings", "project", "add", "remove", "toggle"):
+                    if action=="settings" and changes.get("performance")=="gaming":
+                        if activity(self.state) or activity(self.state,"task"):
+                            raise ValueError("Finish or cancel active work before Gaming")
+                        if service.online(w.api) and w.api.residency(w.model)["resident"]:
+                            if not service.ownership(self.state,w.api):
+                                raise ValueError("Unload the externally managed model first")
+                            service.action(w,"free")
                     control.save(self.state, revision, action, changes)
+                    outcomes.notice(self.state,"Changed "+action,project=control.project_id(changes["path"])
+                                    if changes.get("path") else None)
                     result = "Saved. New requests use these settings."
                     if action == "settings" and changes.get("enabled") is False and changes.get("release_disable"):
                         try:
@@ -300,6 +324,7 @@ class Panel:
                     result = shortcuts.update(self.state, action == "login", changes["enabled"])
                 elif action in ("start", "stop", "restart", "free", "load", "benchmark"):
                     result = service.action(w, action)
+                    outcomes.notice(self.state,action,model=w.model)
                 else:
                     raise ValueError("Unknown panel action")
                 self.last_error = None

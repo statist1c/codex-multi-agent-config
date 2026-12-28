@@ -186,10 +186,11 @@ class Server:
                     raise ValueError("List every expected file for a local edit")
                 worker = worker.for_request(args)
                 if name == "recommend_route":
-                    effort = worker.reasoning if worker.reasoning != "auto" else "low"
-                    return tool_result(outcomes.recommend(worker, args["category"], args["complexity"],
-                        args.get("context", min(8192,worker.context)), args.get("reasoning",effort),
-                        args.get("override","auto")))
+                    advice=outcomes.guidance(worker,args["category"],args["complexity"],args.get("context"),
+                                             args.get("reasoning"),args.get("override","auto"))
+                    outcomes.notice(worker.state,"Advice",project=worker.project,category=args["category"],
+                                    recommendation=advice["recommendation"])
+                    return tool_result(advice)
                 if name == "record_local_outcome":
                     return tool_result(outcomes.feedback(worker.state, worker.project, args["delegation_id"],
                                                         args["outcome"], args.get("reason","unknown")))

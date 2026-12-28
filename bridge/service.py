@@ -240,6 +240,9 @@ def stop(worker):
 def action(worker, name):
     with worker_slot(worker.state, 8, True):
         worker.current()
+        if name in ("load","auto","benchmark"):
+            from control import admission
+            admission(getattr(worker,"values",{}))
         if name in ("stop", "restart"):
             result = stop(worker)
             if name == "stop":

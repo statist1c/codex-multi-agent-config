@@ -18,12 +18,12 @@ PLUGIN = "codex-local-accelerator@statist1c-local"
 LOCAL_PLUGIN = "codex-local-accelerator@accelerator-installed"
 SETTINGS = "ollama-bridge/settings.json"
 OWNER = "ollama-bridge/installed.json"
-DEFAULTS = dict(enabled=True, discovery=True, mode="auto", model=DEFAULT_MODEL, context=16384,
+DEFAULTS = dict(performance="custom",paused_inference=False,theme="system",refresh=5,timeout=900,enabled=True, discovery=True, mode="auto", model=DEFAULT_MODEL, context=16384,
                 workers=1, reasoning="auto", corrections=1, keep_alive=300,
                 tools=True, sessions=False, auto_start=False, idle=True, release_disable=False,
                 windows_sandbox="mxc", host=DEFAULT_HOST, profiles={})
 OVERRIDES = {"mode", "reasoning", "corrections", "context", "tools"}
-GLOBAL = OVERRIDES | {"discovery","enabled", "workers", "keep_alive", "sessions", "auto_start", "idle", "model", "release_disable"}
+GLOBAL = OVERRIDES | {"performance","paused_inference","theme","refresh","timeout","discovery","enabled", "workers", "keep_alive", "sessions", "auto_start", "idle", "model", "release_disable"}
 
 
 def project_id(root):
@@ -82,7 +82,15 @@ def validate(change, allowed):
     if not isinstance(change, dict) or change.keys() - allowed:
         raise ValueError("Unknown setting")
     for key, value in change.items():
-        if key == "model":
+        if key=="performance":
+            if value not in ("auto","balanced","savings","quality","gaming","battery","custom"):
+                raise ValueError("Unknown performance profile")
+        elif key=="theme":
+            if value not in ("system","light","dark"):
+                raise ValueError("Unknown theme")
+        elif key in ("refresh","timeout"):
+            integer(value,2 if key=="refresh" else 1,120 if key=="refresh" else 3600)
+        elif key == "model":
             model_id(value)
         elif key in ("mode", "reasoning"):
             if value not in (("smart", "max", "hybrid","cloud","auto") if key == "mode" else ("auto", "low", "medium", "high")):
@@ -97,6 +105,8 @@ def validate(change, allowed):
 def edit(state, values, action, changes):
     if action == "settings":
         validate(changes, GLOBAL)
+        if changes.get("performance")=="gaming" and values.get("performance")!="gaming":
+            values["before_gaming"]=values.get("performance","custom")
         values.update(changes)
         return
     if not isinstance(changes, dict):
@@ -159,7 +169,8 @@ def edit(state, values, action, changes):
         if not projects.available(path,values):
             raise ValueError("Missing or replaced project. Forget it before trusting another location.")
         report = profiles.detect(Path(path))
-        if changes.get("fingerprint",report["fingerprint"])!=report["fingerprint"]:
+        if (mode=="auto" and "fingerprint" not in changes or
+                changes.get("fingerprint",report["fingerprint"])!=report["fingerprint"]):
             raise ValueError("Profile evidence changed. Detect again.")
         policies[path]=dict(mode=mode, fingerprint=report["fingerprint"], denied=sorted(set(denied)))
         grants[path] = sorted(set(selected)-set(denied))
@@ -187,3 +198,31 @@ def save(state, revision, action, changes):
         data = encode(values)
         owner["owned"][SETTINGS] = digest(data)
         transaction(home, {SETTINGS: data, OWNER: encode(owner)}, before, False)
+
+def device(resident):
+    if not resident.get("resident"):
+        return "Unloaded"
+    if resident.get("gpu_offload") is False:
+        return "CPU"
+    if resident.get("gpu_offload"):
+        return "GPU + CPU" if resident.get("cpu_offload") else "GPU"
+    return "Unknown"
+
+
+PRESETS = {"auto":dict(mode="auto",reasoning="auto",workers=1),
+           "balanced":dict(mode="smart",reasoning="auto",workers=1,keep_alive=300),
+           "savings":dict(mode="max",reasoning="auto",workers=1),
+           "quality":dict(mode="hybrid",reasoning="medium",workers=1),
+           "gaming":{}, "battery":dict(mode="cloud",auto_start=False,idle=True,keep_alive=30),
+           "custom":{}}
+
+
+def admission(values):
+    if not values.get("enabled",True):
+        raise ValueError("Acceleration disabled")
+    if values.get("paused_inference") or values.get("performance")=="gaming":
+        raise ValueError("Inference paused")
+    if values.get("mode")=="cloud":
+        raise ValueError("Cloud Only disables local inference")
+    if not values.get("gpu",True) and not values.get("cpu",True):
+        raise ValueError("No permitted inference device")

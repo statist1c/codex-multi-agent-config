@@ -96,3 +96,29 @@ class Cases(unittest.TestCase):
         msg=self.ui.permission(w,"project",dict(path=self.path,write=True))
         self.assertIn(self.path,msg)
         self.assertNotIn("reasoning",msg)
+
+class Live(unittest.TestCase):
+    def test_activity_cross_connection_cancel_and_minimisation(self):
+        import outcomes, threading
+        with tempfile.TemporaryDirectory() as d:
+            state=Path(d).resolve()
+            work=outcomes.Activity(state,threading.Event(),dict(delegation_id="abc",task="private",model="model"))
+            work.stage("Generating")
+            self.assertNotIn("private",json.dumps(outcomes.timeline(state)))
+            outcomes.cancel_task(state,"abc")
+            work.stage("Verifying")
+            self.assertTrue(work.is_set())
+            work.close()
+            self.assertFalse(outcomes.timeline(state)["active"])
+            with self.assertRaises(ValueError):
+                outcomes.cancel_task(state,"abc")
+
+    def test_pause_does_not_disable_exact_work(self):
+        import outcomes
+        for changes in (dict(mode="cloud"),dict(performance="gaming"),dict(paused_inference=True)):
+            with self.assertRaises(ValueError):
+                control.admission(changes)
+            with tempfile.TemporaryDirectory() as d:
+                w=Worker(Path(d),dict(tools=True,**changes))
+                self.assertEqual("deterministic",outcomes.guidance(w,complexity="exact")["recommendation"])
+                self.assertEqual("primary",outcomes.guidance(w)["recommendation"])

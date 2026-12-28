@@ -288,6 +288,7 @@ def statistics(state, kind=None, metrics=None, *, since=0, project=None, session
         if kind:
             db.execute("INSERT INTO events VALUES (?, ?, ?)", (int(time.time()), kind, json.dumps(dict(session_id=outcomes.SESSION, **(metrics or {})))))
             db.commit()
+            outcomes.notice(state,kind,**(metrics or {}))
             return
         if since or project or session:
             # SQLite temporary objects shadow main.events only on this connection.
@@ -349,6 +350,7 @@ def statistics(state, kind=None, metrics=None, *, since=0, project=None, session
         summary["outcomes"] = {key: value["count"] for key, value in groups.items()
                                if isinstance(value, dict) and "count" in value}
         summary.update(outcomes.summarize(db))
+        summary.update(outcomes.efficiency(db))
         groups["summary"] = summary
         return groups
     finally:

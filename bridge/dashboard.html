@@ -30,7 +30,7 @@ details{margin:12px 0}summary{cursor:pointer;font-weight:600}footer{margin-top:2
 const $=s=>document.querySelector(s), embedded=window.parent!==window, token=location.hash.slice(1);
 if(!embedded) history.replaceState(null,'','/');
 let state, tab='Overview', busy=false, period='all', project=null, seq=0;
-const pending=new Map(), tabs=['Overview','Projects','Settings','Statistics','Hardware','Maintenance'];
+const pending=new Map(), tabs=['Overview','Projects','Activity','Settings','Statistics','Hardware','Maintenance'];
 function rpc(method,params){
  return new Promise((resolve,reject)=>{
   const id=++seq;
@@ -58,6 +58,7 @@ async function run(action='refresh',changes={}){
    data=await r.json()
   }
   if(data.failure)throw Error(data.failure);
+  if(action==='usage'){data.limits=data.result;data.result='Observed account usage. Changes include unrelated work.'}
   if(action==='hardware'){
    data.sample=data.result;data.result='Device counters sampled at '+new Date().toLocaleTimeString()
   }
@@ -86,17 +87,76 @@ function approve(message,action,changes={}){
  if(embedded||confirm(message))run(action,changes)
 }
 function render(){
- const s=state;$('#badge').textContent='';node($('#badge'),'span',s.settings.enabled?'Acceleration on':'Acceleration off','pill '+(s.settings.enabled?'green':''));
+ const s=state;document.documentElement.dataset.theme=s.settings.theme;$('#badge').textContent='';node($('#badge'),'span',s.settings.enabled?'Acceleration on':'Acceleration off','pill '+(s.settings.enabled?'green':''));
  $('nav').replaceChildren();for(const t of tabs)button($('nav'),t,()=>{tab=t;note('');render()}).setAttribute('aria-current',tab===t);
  $('#view').replaceChildren();
  if(s.updates.options.notify&&s.updates.result.available)node($('#view'),'p','A release is available. Review Maintenance.');
+ if(s.interrupted)node($('#view'),'p',s.interrupted+' interrupted publications. Inspect staging files and publication records before editing.','warn');
  if(s.error)node($('#view'),'p','Last error · '+s.error,'warn');
- ({Overview:overview,Projects:projects,Settings:settings,Statistics:stats,Hardware:hardware,Maintenance:maintenance})[tab](s)
+ ({Overview:overview,Projects:projects,Activity:activity,Settings:settings,Statistics:stats,Hardware:hardware,Maintenance:maintenance})[tab](s)
+}
+let activityType='',activityProject='';
+function activity(s){
+ const a=section('Local activity'),bar=row(a),paused=s.settings.paused_inference;
+ button(bar,paused?'Resume inference':'Pause new delegations',()=>run('settings',{paused_inference:!paused}));
+ button(bar,'Refresh',()=>run());button(bar,'Open diagnostics',()=>run('diagnostics'));
+ button(bar,'Free GPU memory',()=>approve('Unload the selected model?','free'));
+ node(a,'p','Local tasks only · stage and elapsed time are observed. No prompts or source code.','muted');
+ const live=node(a,'div');live.id='live';
+ const b=section('Recent events'),filters=row(b);
+ const scope=select(filters,'Project',[['','All projects'],...s.projects.map(p=>[p.id,p.name])],activityProject);
+ const kind=select(filters,'Event',[['','All events'],...new Set(s.timeline.recent.map(v=>v.kind))],activityType);
+ scope.onchange=kind.onchange=()=>{activityType=kind.value;activityProject=scope.value;drawActivity(s.timeline)};
+ node(b,'div').id='recent';drawActivity(s.timeline)
+}
+function drawActivity(t){
+ const live=$('#live'),recent=$('#recent');if(!live||!recent)return;
+ live.replaceChildren();recent.replaceChildren();
+ const projectName=v=>state.projects.find(i=>i.id===v.project)?.name||'Global';
+ for(const item of t.active){
+  sep(live);node(live,'b',projectName(item)+' · '+item.stage+' · '+Math.max(0,Math.floor(Date.now()/1000-item.started))+' s');
+  node(live,'p',item.delegation_id,'path');
+  const g=grid(live);
+  for(const k of ['category','model','device','reasoning','context','loaded_context','preload_ms','input_tokens','output_tokens'])cell(g,k.replaceAll('_',' '),item[k]);
+  if(item.cancelling)node(live,'p','Cancellation requested');else button(live,'Cancel task',()=>approve('Interrupt this local task? Review any already published files.','cancel',{id:item.delegation_id}),'danger')
+ }
+ if(!t.active.length)node(live,'p','No active local tasks');
+ for(const item of t.recent){
+  if(activityType&&item.kind!==activityType||activityProject&&item.project!==activityProject)continue;
+  const text=[new Date(item.at*1000).toLocaleTimeString(),projectName(item),item.kind,item.operation,item.recommendation,item.category,item.device,item.seconds!=null?item.seconds+' s':'',item.verified===true?'Check passed':item.verified===false?'Check failed':'',item.partial_publication?'Partially published':''].filter(Boolean).join(' · ');
+  node(recent,'p',text)
+ }
+}
+async function poll(){
+ if(!state||busy||document.hidden||tab!=='Activity')return;
+ busy=true;
+ try{
+  const request={action:'activity'};
+  const data=embedded?receive(await rpc('tools/call',{name:'accelerator_panel_action',arguments:{request:JSON.stringify(request)}})):
+    await (await fetch('/action',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(request)})).json();
+  if(data.timeline){state.timeline=data.timeline;drawActivity(data.timeline)}
+ }catch(e){note('Live refresh unavailable. Reopen the panel.',true)}finally{busy=false}
+}
+async function pulse(){await poll();setTimeout(pulse,1000*(state?.settings.refresh||5))}
+setTimeout(pulse,3000)
+function performanceControls(s,parent){
+ const names={auto:'Intelligent Auto',balanced:'Balanced',savings:'Maximum Savings',quality:'Maximum Quality',gaming:'Gaming',battery:'Battery Saver',custom:'Custom'};
+ node(parent,'p','Performance · '+names[s.settings.performance]+(s.settings.performance==='gaming'?' · Local inference paused':''),'muted');
+ const panel=node(parent,'details');node(panel,'summary','Performance profiles');
+ for(const [key,changes] of Object.entries(s.presets)){
+  const line=row(panel),msg=key==='gaming'?'Pause and unload until you leave Gaming':Object.entries(changes).map(([k,v])=>k.replaceAll('_',' ')+' → '+v).join(' · ')||'Keep individual preferences';
+  button(line,names[key],()=>key==='gaming'?approve(msg,'settings',{performance:key}):run('settings',{performance:key,...changes}));
+  node(line,'small',msg)
+ }
+ if(s.settings.performance==='gaming')button(parent,'Restore previous profile',()=>run('settings',{performance:s.previous_profile}),'primary')
 }
 function overview(s){
  const a=section('Ollama server'),g=grid(a),h=s.hardware,c=s.settings;
  cell(g,s.endpoint,s.version?'Online · '+s.version:'Offline');cell(g,'Ownership',s.owner?'Managed · PID '+s.owner:s.version?'External':'No listener verified');
  cell(g,'Active tasks',s.tasks?s.tasks+' active':s.slots?'Busy':'Idle · 0');cell(g,'Start on demand',s.paused?'Paused':c.auto_start?'Enabled':'Off');
+ const demand=check(a,'Start on demand',c.auto_start);
+ demand.onchange=()=>{demand.checked=c.auto_start;run('settings',{auto_start:!c.auto_start})};
+ performanceControls(s,a);
  const actions=row(a);
  for(const [op,title] of [['start','Start Server'],['stop','Stop Server'],['restart','Restart Server'],['load','Load Model'],['free','Free GPU Memory'],['refresh','Refresh Status']]){
   button(actions,title,()=>op==='refresh'?run():approve(title+' at '+s.endpoint+'? Check for external workloads first.',op),op==='start'?'primary':op==='stop'?'danger':'')
@@ -129,13 +189,15 @@ function fields(g,v,local){
 }
 function settings(s){
  const v=s.settings,a=section('Acceleration defaults'),g=grid(a),read=fields(g,v,false);
+ const theme=select(g,'Appearance',['system','dark','light'],v.theme),interval=number(g,'Refresh activity · seconds',v.refresh),timeout=number(g,'Worker timeout · seconds',v.timeout);
+ node(a,'p','Auto uses local performance evidence. Smart Hybrid prioritizes routine local work. Maximum Savings prefers more local work. Cloud First uses local fallback. Cloud Only permits deterministic tools and blocks model inference.','muted');
  const model=select(g,'Local model',[...new Set([v.model,...s.models])],v.model);
  const workers=number(g,'Worker limit · 1–8',v.workers),ttl=number(g,'Keep alive · 1–3600 seconds',v.keep_alive);
  sep(a);const r=grid(a),toggles={};
  for(const [k,l] of Object.entries({enabled:'Enable accelerator',discovery:'Discover Codex projects',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle',release_disable:'Free model on global disable'}))toggles[k]=check(r,l,v[k]);
  node(a,'p','Keep one worker on a 16 GB GPU. Restart managed Ollama for serving capacity and default idle changes. Cache use requires an explicit named session.','muted');sep(a);
  button(a,'Save Settings',()=>{
-  let changes={...read(),model:model.value,workers:Number(workers.value),keep_alive:Number(ttl.value)};
+  let changes={...read(),theme:theme.value,refresh:+interval.value,timeout:+timeout.value,model:model.value,workers:Number(workers.value),keep_alive:Number(ttl.value)};
   for(const [k,i] of Object.entries(toggles))changes[k]=i.checked;
   run('settings',changes)
  },'primary');
@@ -277,7 +339,10 @@ function stats(s){
  filter.onchange=time.onchange=()=>{project=filter.value||null;period=time.value;run()};
  sep(a);const g=grid(a);
  for(const [k,x] of Object.entries({'Delegated':v.delegations, 'Reports produced':v.reports,'Accepted':v.review?.accepted||0,'Corrected':v.review?.corrected||0,'Rejected':v.review?.rejected||0,'No review':v.review?.unknown||0,'Missing token data':v.missing_usage,'Cached CLI inputs':v.cached_input_tokens,'Warm · s':v.warm_seconds,'Cold · s':v.cold_seconds,'Mean check · s':v.mean_verification_s,'Mean coordination · s':v.mean_coordination_s,'Linked escalations':v.correlated,'Verified':o.verified||0,'Failed':o.failed||0,'Deterministic':o.deterministic||0,'Input tokens':v.input_tokens,'Output tokens':v.output_tokens,'Worker seconds':v.worker_seconds,'CLI generation · s':v.generation_wall_seconds,'Mean task · s':v.average_seconds,'Retries':v.retries,'Reported escalations':o.cloud_escalation||0,'Cache hits':v.cache_hits,'Peak VRAM · MiB':v.peak_vram_mib,'Peak GPU · %':v.peak_gpu_percent,'Mean load · ms':v.mean_load_ms??v.mean_preload_ms}))cell(g,k,x);
- for(const [k,m] of [['Context',v.context],['Reasoning',v.reasoning],['Outcomes',o]]){sep(a);node(a,'b',k);node(a,'p',Object.entries(m||{}).map(([k,n])=>k+' × '+n).join(' · ')||'No samples')}
+ button(a,'Read Codex limits',()=>run('usage'));
+ if(Array.isArray(s.limits))for(const item of s.limits)if(item?.windowDurationMins)node(a,'p',item.windowDurationMins/60+' h window · '+item.usedPercent+'% used');
+ if(v.cold_seconds>10)node(a,'p','Cold starts average '+v.cold_seconds+' s. Prefer exact tools for small tasks.','muted');
+ for(const [k,m] of [['Model',v.by_model],['Device',v.by_device],['Context',v.context],['Reasoning',v.reasoning],['Outcomes',o]]){sep(a);node(a,'b',k);node(a,'p',Object.entries(m||{}).map(([k,n])=>k+' × '+n).join(' · ')||'No samples')}
  const by=grid(a);for(const [k,item] of Object.entries(v.categories||{}))cell(by,k,`Tasks ${item.tasks} · Passed ${item.checks_passed||0}`);
  button(a,'Reset routing history',()=>approve('Ignore previous results for routing? Statistics remain intact.','reset'));
  button(a,'Export summary',()=>approve('Save numeric counters in the local state directory?','export'));

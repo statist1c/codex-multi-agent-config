@@ -36,7 +36,7 @@ def registry_path(home):
     return r"Software\Microsoft\Windows\CurrentVersion\Uninstall\CodexLocalAccelerator-" + control.project_id(home)
 
 
-def register(home, base, remove=False):
+def register(home, base, remove=False, version=VERSION):
     if not WINDOWS:
         return
     import winreg
@@ -53,7 +53,7 @@ def register(home, base, remove=False):
         return
     command = subprocess.list2cmdline([str(base/EXE), "/home="+str(home)])
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as entry:
-        for name, value in dict(DisplayName=NAME, DisplayVersion=VERSION, Publisher="statist1c",
+        for name, value in dict(DisplayName=NAME, DisplayVersion=version, Publisher="statist1c",
                                 InstallLocation=str(base), DisplayIcon=str(base/EXE), AcceleratorHome=str(home),
                                 UninstallString=command+" /uninstall", QuietUninstallString=command+" /uninstall /silent",
                                 ModifyPath=command+" /repair").items():
@@ -138,6 +138,7 @@ def cleanup_data(home):
 
 def deploy(home, opts):
     action = opts.action
+    removing = action in ("uninstall", "rollback")
     if action == "probe":
         return prerequisites(home)
     if (home.is_symlink() or home.resolve() != home or home == Path(home.anchor)
@@ -149,7 +150,7 @@ def deploy(home, opts):
         previous = json.loads(read(home/manage.OWNER) or b"{}")
         product = previous.get("product",{})
         base = destination(home,opts,product)
-        if action in ("repair","uninstall") and not product:
+        if action in ("repair","uninstall","rollback") and not product:
             raise ValueError("No matching installation for this Codex home")
         if action == "repair" and product.get("version") != VERSION:
             raise ValueError("Use the matching installer to repair")
@@ -161,15 +162,15 @@ def deploy(home, opts):
             raise ValueError("Choose an empty installation directory")
         if WINDOWS and not opts.setup:
             raise ValueError("Run the Windows setup executable")
-        if action != "uninstall":
+        if not removing:
             sync.sync()
             if not executable("ollama"):
                 raise ValueError("Install Ollama from https://ollama.com/download")
             if shutil.disk_usage(base.anchor).free < 128 << 20:
                 raise ValueError("At least 128 MiB of free space required")
         old = product.get("files",{})
-        files = {} if action == "uninstall" else package(opts.setup)
-        if action != "uninstall" and EXE in old:
+        files = {} if removing else package(opts.setup)
+        if not removing and EXE in old:
             if opts.restore and old.get(OLDER) != digest(files[EXE]):
                 raise ValueError("Previous installer ownership mismatch")
             if product["version"] != VERSION and digest(read(base/EXE)) == old[EXE]:
@@ -196,16 +197,19 @@ def deploy(home, opts):
             controls["host"] = opts.endpoint
         if opts.context:
             controls["context"] = opts.context
-        if action == "uninstall":
+        if removing:
             w = manage.Worker(state, control.load(state)[0])
             if service.ownership(state,w.api):
                 raise ValueError("Stop the managed server first. External services are left alone.")
+            for marker, kind in [("menu","menu"),("shortcuts",False),("login",True)]:
+                if (state/(marker+".json")).exists():
+                    shortcuts.update(state,kind,False,base,check=True)
         # Run the ownership and config preflight before any side effects.
         before = {name:read(home/name) for name in engine.FILES}
         engine.plan(home, before, base, action, controls)
         changed_links = []
         try:
-            if action != "uninstall":
+            if not removing:
                 for name in snapshot:
                     if read(target(base,name)) != snapshot[name]:
                         raise ValueError("Concurrent package change")
@@ -214,25 +218,26 @@ def deploy(home, opts):
                 for flag, kind, marker in [(opts.menu,"menu","menu"),(opts.desktop,False,"shortcuts"),(opts.login,True,"login")]:
                     if flag and not (state/(marker+".json")).exists():
                         changed_links.append(kind)
-                        shortcuts.update(state,kind,True)
+                        shortcuts.update(state,kind,True,base)
                 register(home,base)
             engine.apply(home,base,action,controls,lock=False)
         except Exception:
             restore_files(base,snapshot,files)
             for kind in changed_links:
                 with contextlib.suppress(Exception):
-                    shortcuts.update(state,kind,False)
-            if not product and WINDOWS and action!="uninstall":
+                    shortcuts.update(state,kind,False,base)
+            if not product and WINDOWS and not removing:
                 with contextlib.suppress(Exception):
                     register(home,base,True)
-            if product and action != "uninstall":
+            if product:
                 with contextlib.suppress(Exception):
+                    register(home,base,version=product["version"])
                     engine.cli(home,"add",engine.PLUGIN)
             raise
-        if action == "uninstall":
+        if removing:
             for marker, kind in [("menu","menu"),("shortcuts",False),("login",True)]:
                 if (state/(marker+".json")).exists():
-                    shortcuts.update(state,kind,False)
+                    shortcuts.update(state,kind,False,base)
             register(home,base,True)
             for name,data in snapshot.items():
                 path=target(base,name)
@@ -243,10 +248,10 @@ def deploy(home, opts):
                         break
                     with contextlib.suppress(OSError):
                         parent.rmdir()
-            if opts.purge:
+            if opts.purge and action == "uninstall":
                 cleanup_data(home)
         print(action,"verified",VERSION)
-    if opts.open and WINDOWS and action != "uninstall":
+    if opts.open and WINDOWS and not removing:
         subprocess.Popen([str(Path(sys.executable).with_name("pythonw.exe")),"-I","-B","-S",str(state/"panel.py"),
                           "panel",str(state)],creationflags=HIDDEN,stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -254,7 +259,7 @@ def deploy(home, opts):
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("action", choices=["probe","install","repair","uninstall"])
+    parser.add_argument("action", choices=["probe","install","repair","uninstall","rollback"])
     parser.add_argument("--home",default=os.getenv("CODEX_HOME") or str(Path.home()/".codex"))
     for name in ("directory","setup","models","endpoint"):
         parser.add_argument("--"+name)

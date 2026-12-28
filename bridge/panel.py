@@ -293,7 +293,10 @@ def command(state, action):
     if action == "panel":
         browser(panel, block=True)
         return
-    result = panel.snapshot() if action == "status" else service.action(panel.worker()[0], action)
+    if action == "diagnostics":
+        result = diagnose(panel.worker()[0])
+    else:
+        result = panel.snapshot() if action == "status" else service.action(panel.worker()[0], action)
     if sys.stdout:
         print(json.dumps(result, indent=2))
     elif action != "auto":

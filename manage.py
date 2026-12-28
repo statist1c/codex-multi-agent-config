@@ -82,6 +82,8 @@ def config(data):
 def plan(home, options):
     previous = read(home / OWNER)
     owner = json.loads(previous) if previous else {}
+    if owner.get("product") and options.action != "policy":
+        raise ValueError("Use unified setup for maintenance of an installed product")
     desired = {}
     original = {}
     for name in SHARED:
@@ -257,6 +259,8 @@ def maintain(home, options):
                 stack.enter_context(worker_slot(home / STATE, 8, True))
         before = {name: read(home / name) for name in (*FILES, OWNER)}
         if options.action == "rollback":
+            if json.loads(before[OWNER] or b"{}").get("product"):
+                raise ValueError("Use unified setup for product rollback")
             rollback(home, before, options.backup, options.dry_run)
         else:
             transaction(home, plan(home, options), before, options.dry_run)

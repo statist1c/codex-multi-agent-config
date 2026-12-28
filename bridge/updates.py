@@ -105,7 +105,7 @@ def product(state):
 def status(state):
     settings, result = state_info(state)
     installed = product(state)
-    return dict(options=settings, result=result, maintenance=bool(installed), previous=installed.get("previous"),
+    return dict(options=settings, result=result, maintenance=bool(installed), previous=installed.get("previous") or ("Direct bridge" if installed.get("legacy") else None),
                 auto_install=False, signing_available=bool(PUBLISHER_THUMBPRINT))
 
 
@@ -200,11 +200,12 @@ def command(state, action, changes):
             raise ValueError("Use the full installer for maintenance")
         args=["/home="+str(state.parent)]
         if action in ("update-repair","update-rollback"):
-            key="Maintenance.exe" if action=="update-repair" else "Previous.exe"
+            legacy = action=="update-rollback" and not owner.get("previous") and owner.get("legacy")
+            key="Maintenance.exe" if action=="update-repair" or legacy else "Previous.exe"
             exe=Path(owner["market"])/key
             if not owner["files"].get(key) or digest(read(exe))!=owner["files"][key]:
                 raise ValueError("Owned installer unavailable. Use the release recovery guide.")
-            args.append("/repair" if action=="update-repair" else "/restore")
+            args.append("/repair" if action=="update-repair" else "/rollback" if legacy else "/restore")
         elif action=="update-install":
             settings,info=state_info(state)
             if info.get("status")!="Ready for review":
@@ -215,7 +216,7 @@ def command(state, action, changes):
             exe=state/"updates/setup.exe"
             message=verify(exe,latest)
             import ctypes
-            question=f"{message}\\nOpen GitHub release {latest['latest']}?\\nSHA-256 {latest['sha']}"
+            question=f"{message}\nOpen GitHub release {latest['latest']}?\nSHA-256 {latest['sha']}"
             if ctypes.windll.user32.MessageBoxW(None,question,"Review installer",0x134)!=6:
                 raise ValueError("Cancelled")
             if digest(read(exe))!=latest["sha"]:

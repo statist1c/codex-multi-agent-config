@@ -13,7 +13,7 @@ import manage
 import control
 import sync
 from runtime import codex_binary, HIDDEN, worker_slot
-from storage import encode, digest, read, replace, transaction
+from storage import encode, digest, read, replace, transaction, timestamp
 
 MARKET = "accelerator-installed"
 PLUGIN = control.LOCAL_PLUGIN
@@ -73,6 +73,44 @@ def unrelated(cfg):
     return cfg
 
 
+def legacy_restore(home, before):
+    """Validate the migration snapshot and refuse to discard later user edits."""
+    import re
+    meta = json.loads(before[manage.OWNER])
+    stamp = meta["product"].get("legacy", "")
+    if not stamp or not re.fullmatch(r"[0-9]{8}T[0-9]{6}\.[0-9]{6}Z", stamp):
+        raise ValueError("No direct installation snapshot")
+    folder = home/manage.ARCHIVE/stamp
+    if folder.resolve() != folder or read(folder/"complete") != b"":
+        raise ValueError("Incomplete migration")
+    manifest = json.loads(read(folder/"manifest.json"))
+    if not {"config.toml", manage.OWNER} <= manifest.keys():
+        raise ValueError("Missing migration record")
+    restored = {}
+    for key, (old, new) in manifest.items():
+        path = folder/key
+        if key not in before or path.resolve() != path:
+            raise ValueError("Invalid migration path")
+        data = read(path)
+        if digest(data) != old:
+            raise ValueError("Invalid migration backup")
+        if key == "config.toml":
+            new = read(folder/"activated.sha256").decode("ascii")
+        if key in (*manage.SHARED, control.SETTINGS) and digest(before[key]) != new:
+            raise ValueError("Later configuration edits detected. Review the migration backup manually.")
+        restored[key] = data
+    prior = json.loads(restored[manage.OWNER])
+    if not prior.get("blocks", {}).get("config.toml"):
+        raise ValueError("No former direct registration")
+    for name in meta["owned"]:
+        if name not in prior["owned"]:
+            restored[name] = None
+    for name, fingerprint in prior["owned"].items():
+        if name not in before or digest(restored.get(name, before[name])) != fingerprint:
+            raise ValueError("Cannot reconstruct the complete former runtime")
+    return restored
+
+
 def plan(home, before, source, action, options):
     cfg = manage.config(before["config.toml"])
     record = json.loads(before[manage.OWNER] or b"{}")
@@ -99,11 +137,13 @@ def plan(home, before, source, action, options):
                 action == "repair" and name.startswith("ollama-bridge/") and name != control.SETTINGS):
             raise ValueError("Managed file changed. Use Repair for runtime damage.")
     desired = {}
-    if record.get("blocks"):
+    if record.get("blocks") and (action == "uninstall" or not record.get("product")):
         for name in manage.SHARED:
             desired[name] = manage.base_file(name, before[name], record)
     if "ollama_bridge" in manage.config(desired.get("config.toml", before["config.toml"])).get("mcp_servers", {}):
         raise ValueError("Unmanaged bridge registration")
+    if action == "rollback":
+        return legacy_restore(home, before)
     if action == "uninstall":
         for name in old:
             if name != control.SETTINGS:
@@ -126,7 +166,7 @@ def plan(home, before, source, action, options):
             raise ValueError(f"Refusing unowned file {module}")
         desired[key] = (ROOT / "bridge" / module).read_bytes()
     record.update(versions=control.VERSIONS, blocks={}, product=dict(market=str(source), version=VERSION, files=options.get("files", {}),
-                                                          previous=options.get("previous")))
+                                                          previous=options.get("previous"), legacy=options.get("legacy") or record.get("product",{}).get("legacy")))
     record.setdefault("absent", [])
     record.setdefault("owned", {}).update({name:digest(data) for name,data in desired.items()
                                            if name.startswith("ollama-bridge/")})
@@ -141,18 +181,36 @@ def apply(home, source, action, options=None, lock=True):
     control.safe_dir(home/"agents")
     with (control.lock(state) if lock else contextlib.nullcontext()), (worker_slot(state, 8, True) if lock else contextlib.nullcontext()):
         before = {name:read(home/name) for name in FILES}
-        desired = plan(home, before, source, action, options or {})
+        prior = json.loads(before[manage.OWNER] or b"{}")
+        options = dict(options or {})
+        stamp = timestamp()
+        migration = bool(prior.get("blocks", {}).get("config.toml"))
+        if migration:
+            options["legacy"] = stamp
+        desired = plan(home, before, source, action, options)
         expected = unrelated(manage.config(desired.get("config.toml", before["config.toml"])))
-        transaction(home, desired, before, False)
         try:
+            if action == "rollback":
+                uninstall_plugin(home)
+                current = read(home/"config.toml")
+                if unrelated(manage.config(before["config.toml"])) != manage.config(current):
+                    raise ValueError("Codex changed unrelated settings")
+                transaction(home, desired, {**before, "config.toml":current}, False)
+                return
+            transaction(home, desired, before, False, stamp)
             if action == "uninstall":
                 uninstall_plugin(home)
             else:
                 activate(home, source)
-            if unrelated(manage.config(read(home/"config.toml"))) != expected:
+            active = read(home/"config.toml")
+            if migration:
+                replace(home/manage.ARCHIVE/stamp/"activated.sha256", digest(active).encode("ascii"))
+            if unrelated(manage.config(active)) != expected:
                 raise ValueError("Codex changed unrelated settings")
         except Exception:
-            if not json.loads(before[manage.OWNER] or b"{}").get("product"):
+            if action == "rollback":
+                expected = unrelated(manage.config(before["config.toml"]))
+            if not prior.get("product"):
                 with contextlib.suppress(Exception):
                     uninstall_plugin(home)
             for name in [*desired, "config.toml"]:

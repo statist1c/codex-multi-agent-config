@@ -22,7 +22,7 @@ from worker import Worker, workspace
 STATE = "ollama-bridge"
 ARCHIVE = "ollama-bridge-backups"
 SHARED = ("config.toml", "AGENTS.md")
-MODULES = ("ollama_bridge.py", "local.py", "worker.py", "runtime.py", "workloads.py", "projects.py", "checks.py", "sessions.py", "changes.py", "profiles.py", "storage.py", "control.py")
+MODULES = ("ollama_bridge.py", "local.py", "worker.py", "runtime.py", "workloads.py", "projects.py", "checks.py", "sessions.py", "changes.py", "profiles.py", "storage.py", "control.py", "service.py", "shortcuts.py", "panel.py", "dashboard.html")
 POLICIES = {"smart": "AGENTS.smart.md", "max": "AGENTS.md", "hybrid": "AGENTS.hybrid.md"}
 ROLES = ("default", "explorer", "worker")
 FILES = (*SHARED, *(f"agents/{name}.toml" for name in ROLES),
@@ -81,8 +81,18 @@ def plan(home, options):
         if not owner or not owner["blocks"] or not plugin:
             raise ValueError("Install and enable the local plugin before migrating standalone")
         owner["blocks"] = {}
+        if options.models_dir:
+            folder = Path(options.models_dir)
+            if not folder.is_absolute() or not folder.is_dir():
+                raise ValueError("Provide an existing absolute model directory")
+            values = json.loads(read(home / control.SETTINGS))
+            values["models_dir"] = str(folder.resolve())
+            data = encode(values)
+            owner["owned"][control.SETTINGS] = digest(data)
+        else:
+            data = read(home / control.SETTINGS)
         # Keep the prior runtime and data intact for rollback.
-        return {**{k: desired[k] for k in SHARED}, OWNER: encode(owner)}
+        return {**{k: desired[k] for k in SHARED}, OWNER: encode(owner), control.SETTINGS: data}
     if plugin:
         raise ValueError("Disable the plugin before changing standalone registrations")
     if options.action == "uninstall":
@@ -102,6 +112,11 @@ def plan(home, options):
               "timeout": 900, "mode": "smart", "host": DEFAULT_HOST,
               "windows_sandbox": "elevated", "allow_write": False, "tools": False,
               "sessions": False, "corrections": 0, "keep_alive": 300, "reasoning": "auto", **old}
+    if options.models_dir:
+        folder = Path(options.models_dir)
+        if not folder.is_absolute() or not folder.is_dir():
+            raise ValueError("Provide the absolute existing Ollama models directory")
+        values["models_dir"] = str(folder.resolve())
     if options.production:
         if not old and not options.workspace:
             raise ValueError("Provide the first trusted project explicitly")
@@ -239,7 +254,9 @@ def inspect_service(home, options):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["prerequisites", "migrate", "install", "uninstall", "rollback", "diagnostics", "benchmark", "cache"])
+    parser.add_argument("action", choices=["server", "prerequisites", "migrate", "install", "uninstall", "rollback", "diagnostics", "benchmark", "cache"])
+    parser.add_argument("--operation", choices=("panel", "start", "stop", "restart", "status", "free",
+                                                "remove-login", "remove-shortcuts"))
     parser.add_argument("--home", default=os.getenv("CODEX_HOME") or str(Path.home() / ".codex"))
     roots = parser.add_mutually_exclusive_group()
     for flag in ("workspace", "add-workspace", "remove-workspace"):
@@ -251,7 +268,7 @@ def main():
     parser.add_argument("--mode", choices=POLICIES)
     parser.add_argument("--allow-write", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--windows-sandbox", choices=["elevated", "unelevated", "mxc"])
-    for key in ("backup", "host", "model", "codex"):
+    for key in ("backup", "host", "model", "codex", "models-dir"):
         parser.add_argument("--" + key)
     for key in ("workers", "context", "timeout", "corrections", "keep-alive"):
         parser.add_argument("--" + key, type=int)
@@ -268,6 +285,12 @@ def main():
         print(json.dumps({key: bool(executable(key)) for key in ("codex", "ollama")}))
         return
     home = Path(options.home).expanduser().resolve()
+    if options.action == "server":
+        import panel
+        if not options.operation or options.dry_run:
+            raise ValueError("Specify a server operation without dry-run")
+        panel.command(home / STATE, options.operation)
+        return
     if options.action == "cache":
         state = home / STATE
         if not state.is_dir() or state.resolve() != state or options.dry_run:

@@ -132,7 +132,7 @@ class Lifecycle(Base):
             self.assertEqual(result["protocolVersion"], "2025-11-25")
             process.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
             listing = request(2, "tools/list", {})
-            self.assertEqual(len(listing["tools"]), 6)
+            self.assertEqual(len(listing["tools"]), 11)
             self.assertNotIn("cacheScope", listing)
             models = request(3, "tools/call", {"name": "list_ollama_models"})
             self.assertEqual(models["structuredContent"]["models"], ["gpt-oss:20b"])

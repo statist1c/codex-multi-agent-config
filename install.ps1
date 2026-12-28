@@ -8,7 +8,7 @@ param(
     [switch]$Tools, [switch]$NoTools, [switch]$Sessions, [switch]$NoSessions,
     [string]$Workspace, [string]$CodexPath,
     [ValidateSet('smart','max','hybrid')][string]$Mode,
-    [string]$Model, [string]$OllamaHost, [int]$Context, [int]$Workers, [int]$TimeoutSec,
+    [string]$Model, [string]$ModelsDir, [string]$OllamaHost, [int]$Context, [int]$Workers, [int]$TimeoutSec,
     [ValidateSet('elevated','unelevated','mxc')][string]$WindowsSandbox,
     [Parameter(ParameterSetName='write')][switch]$AllowWrite,
     [Parameter(ParameterSetName='read')][switch]$ReadOnly,

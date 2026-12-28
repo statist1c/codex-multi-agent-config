@@ -49,7 +49,7 @@ function Invoke-BridgeManager([string]$Action, [hashtable]$Options) {
     $keys = @{CodexHome='home'; Workspace='workspace'; CodexPath='codex'; Mode='mode';
         AddWorkspace='add-workspace'; RemoveWorkspace='remove-workspace'; Reasoning='reasoning';
         Corrections='corrections'; KeepAlive='keep-alive'; Model='model'; Context='context'; Workers='workers'; TimeoutSec='timeout';
-        OllamaHost='host'; Backup='backup'; WindowsSandbox='windows-sandbox'}
+        Operation='operation'; ModelsDir='models-dir'; OllamaHost='host'; Backup='backup'; WindowsSandbox='windows-sandbox'}
     foreach ($key in $keys.Keys) {
         if ($Options.ContainsKey($key)) {
             $value = [string]$Options[$key]

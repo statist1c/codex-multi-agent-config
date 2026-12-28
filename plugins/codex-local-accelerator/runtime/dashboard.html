@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Codex Local Accelerator</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#1a3534;background:#f2f5f4;font:14px/1.5 "Segoe UI",system-ui,sans-serif}
+main{max-width:1020px;margin:auto;padding:clamp(12px,4vw,36px)}header,nav,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{margin-bottom:20px}.symbol{border-radius:13px;font:700 29px/48px monospace;text-align:center;width:48px;color:white;background:#087968}
+h1,h2,p{margin:0}h1{font-size:21px;letter-spacing:-.6px}h2{font-size:17px}small,.muted,label,dt{font-size:13px;color:#516969}
+nav{border-bottom:1px solid #cedbd7;gap:3px;margin-bottom:16px}
+button,input,select{font:inherit;color:inherit;background:white;border:1px solid #bbcfc9;border-radius:8px;padding:8px 13px;max-width:100%}
+button{cursor:pointer;font-weight:600}button:hover{background:#e2f5ec}button:disabled{opacity:.5;cursor:wait}nav button{background:none;border:none;border-radius:0;color:#526968;border-bottom:3px solid transparent}
+nav [aria-current=true]{border-color:#087968;color:#075b50}.primary,.primary:hover{color:white;background:#087968}.danger{color:#99372f}
+section{padding:20px;background:#fff;border-radius:14px;border:1px solid #dce5e2;margin:13px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(185px,100%),1fr));gap:16px;margin:15px 0}
+.data{overflow-wrap:anywhere;min-width:0}.data b{display:block;font-size:16px;letter-spacing:-.3px}.pill{padding:4px 11px;background:#fff2db;color:#91420d;border-radius:99px;font-weight:600}
+.green{background:#dff5e8;color:#075e40}.end{margin-left:auto}progress{width:100%;height:9px;accent-color:#088574}
+label{display:flex;flex-direction:column;gap:5px}label.check{flex-direction:row;align-items:center;color:#183636;cursor:pointer}
+input[type=checkbox]{appearance:none;border:none;width:34px;height:20px;border-radius:18px;background:#809491;cursor:pointer;padding:3px;margin:0}
+input[type=checkbox]:checked{background:#087968}input[type=checkbox]:before{display:block;content:"";width:14px;height:14px;border-radius:50%;background:white}
+input:checked:before{transform:translateX(14px)}.path,pre{font:13px/1.6 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+pre:not(:empty),#feedback:not(:empty){border-radius:9px;background:#dcf4ea;padding:12px;margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+#feedback.error{background:#ffe5de;color:#8f2820}.warn{color:#8f2820}hr{border:0;border-top:1px solid #e4ece9;margin:17px 0}
+details{margin:12px 0}summary{cursor:pointer;font-weight:600}footer{margin-top:22px;color:#607775;font-size:12px}
+</style></head>
+<body><main><header><div class="symbol">»</div><div><h1>Codex Local Accelerator</h1><small>Smart Hybrid 2.2 · Local controls</small></div><div id="badge" class="end"></div></header>
+<nav></nav><div id="feedback" aria-live="polite">Connecting to the local bridge…</div><div id="view"></div>
+<footer>Local inference via Ollama · Tool results shared with your primary model may enter the cloud conversation.</footer>
+</main><script>
+'use strict';
+const $=s=>document.querySelector(s), embedded=window.parent!==window, token=location.hash.slice(1);
+if(!embedded) history.replaceState(null,'','/');
+let state, tab='Overview', busy=false, period='all', project=null, seq=0;
+const pending=new Map(), tabs=['Overview','Projects','Settings','Statistics'];
+function rpc(method,params){
+ return new Promise((resolve,reject)=>{
+  const id=++seq;
+  const timer=setTimeout(()=>{pending.delete(id);reject(Error('Host timeout. Refresh before retrying.'))},650000);
+  pending.set(id,x=>{clearTimeout(timer);pending.delete(id);x.error?reject(Error(x.error.message)):resolve(x.result)});
+  parent.postMessage({jsonrpc:'2.0',id,method,params},'*');
+ });
+}
+function note(msg,error=false){$('#feedback').className=error?'error':'';$('#feedback').textContent=msg||''}
+function receive(result){
+ const data=result?._meta?.dashboard;
+ if(!data)throw Error(result?.content?.[0]?.text||'No UI data. Ask Codex to open the local panel.');
+ return data
+}
+async function run(action='refresh',changes={}){
+ if(busy)return;
+ const request={action,changes,period,project,revision:state?.revision};
+ busy=true;document.querySelectorAll('button,input,select').forEach(e=>e.disabled=true);note('Working…');
+ try{
+  let data;
+  if(embedded)data=receive(await rpc('tools/call',{name:'accelerator_panel_action',arguments:{request:JSON.stringify(request),...(state.cwd?{cwd:state.cwd}:{})}}));
+  else {
+   const r=await fetch('/action',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(request)});
+   if(!r.ok)throw Error('Access expired. Reopen the panel.');
+   data=await r.json()
+  }
+  if(data.failure)throw Error(data.failure);
+  state=data;render();note(typeof data.result==='object'&&data.result?JSON.stringify(data.result,null,2):data.result||'');
+ }catch(e){note(e.message+' Refresh to check the latest state.',true)}
+ finally{busy=false;document.querySelectorAll('button,input,select').forEach(e=>e.disabled=false)}
+}
+function node(parent,tag,text='',cls=''){
+ const e=document.createElement(tag);e.className=cls;e.textContent=text;parent.append(e);return e
+}
+function button(parent,text,fn,cls=''){const b=node(parent,'button',text,cls);b.onclick=fn;return b}
+function section(title){const el=node($('#view'),'section');node(el,'h2',title);return el}
+const row=e=>node(e,'div','','row'),grid=e=>node(e,'div','','grid'),sep=e=>node(e,'hr');
+function cell(g,name,value,percent){
+ const e=node(g,'div','','data');node(e,'small',name);node(e,'b',value??'Unavailable');
+ if(Number.isFinite(percent)){const p=node(e,'progress');p.max=100;p.value=percent}
+}
+function select(g,label,values,current){
+ const s=node(node(g,'label',label),'select');
+ for(let v of values){const [key,text]=Array.isArray(v)?v:[v,v];s.add(new Option(text,key,false,String(key)===String(current)))}
+ return s
+}
+function check(g,label,value){const l=node(g,'label','','check'),i=node(l,'input');i.type='checkbox';i.checked=value;node(l,'span',label);return i}
+function number(g,label,value){const i=node(node(g,'label',label),'input');i.type='number';i.value=value;return i}
+function approve(message,action,changes={}){
+ if(embedded||confirm(message))run(action,changes)
+}
+function render(){
+ const s=state;$('#badge').textContent='';node($('#badge'),'span',s.settings.enabled?'Acceleration on':'Acceleration off','pill '+(s.settings.enabled?'green':''));
+ $('nav').replaceChildren();for(const t of tabs)button($('nav'),t,()=>{tab=t;note('');render()}).setAttribute('aria-current',tab===t);
+ $('#view').replaceChildren();
+ if(s.error)node($('#view'),'p','Last error · '+s.error,'warn');
+ ({Overview:overview,Projects:projects,Settings:settings,Statistics:stats})[tab](s)
+}
+function overview(s){
+ const a=section('Ollama server'),g=grid(a),h=s.hardware,c=s.settings;
+ cell(g,s.endpoint,s.version?'Online · '+s.version:'Offline');cell(g,'Ownership',s.owner?'Managed · PID '+s.owner:s.version?'External':'No listener verified');
+ cell(g,'Worker slots',s.slots===8?'Exclusive or full':s.slots?s.slots+' occupied':'Idle');cell(g,'Start on demand',s.paused?'Paused':c.auto_start?'Enabled':'Off');
+ const actions=row(a);
+ for(const [op,title] of [['start','Start Server'],['stop','Stop Server'],['restart','Restart Server'],['free','Free GPU Memory'],['refresh','Refresh Status']]){
+  button(actions,title,()=>op==='refresh'?run():approve(title+' at '+s.endpoint+'? Check for external workloads first.',op),op==='start'?'primary':op==='stop'?'danger':'')
+ }
+ if(!s.version)node(a,'p','Start Ollama, then check Diagnostics. Start also resumes automatic startup.','muted');
+ const b=section(h.gpu||'Hardware'),r=grid(b);
+ const gib=n=>n==null?'—':(n/1024).toFixed(1);
+ cell(r,'GPU utilisation',h.gpu_percent==null?null:h.gpu_percent+'%',h.gpu_percent);
+ cell(r,'VRAM used / total',gib(h.vram_used_mib)+' / '+gib(h.vram_mib)+' GiB',100*h.vram_used_mib/h.vram_mib);
+ cell(r,'Available VRAM',gib(h.vram_free_mib)+' GiB');
+ cell(r,'RAM used / total',gib(h.ram_used_mib)+' / '+gib(h.ram_mib)+' GiB',100*h.ram_used_mib/h.ram_mib);
+ sep(b);const m=grid(b);
+ cell(m,'Selected worker',c.model);cell(m,'Loaded models',s.loaded.join(', ')||'None reported');
+ cell(m,'Budget / loaded context',c.context+' / '+(s.loaded_context||'—'));
+ cell(m,'GPU residency · CPU offload',s.size_bytes&&s.vram_bytes!=null?Math.round(s.vram_bytes*100/s.size_bytes)+'% · '+(s.cpu_offload?'Yes':'No'):'—');
+ node(b,'p',h.recommendation,'muted');
+ const t=section(s.installation+' · '+s.sandbox);node(t,'p',s.projects.length?'Review project access and local usage in the tabs above.':'Add a trusted folder in Projects. New folders begin read-only.','muted');sep(t);
+ const f=row(t);button(f,'Run Diagnostics',()=>run('diagnostics'));button(f,'Run Benchmark',()=>approve('Load the selected model and measure local generation?','benchmark'));
+}
+const modes=[['smart','Smart Hybrid'],['max','Maximum Savings'],['hybrid','Original Hybrid']],levels=['auto','low','medium','high'];
+function fields(g,v,local){
+ const opts=a=>local?[['','Inherit'],...a]:a;
+ const inputs={
+ mode:select(g,'Operating mode',opts(modes),v.mode),
+ reasoning:select(g,'Reasoning',opts(levels),v.reasoning),
+ context:select(g,'Context budget',opts([...new Set([4096,8192,16384,32768,65536,...(v.context?[v.context]:[])])]),v.context),
+ corrections:select(g,'Correction attempts',opts([0,1,2]),v.corrections),
+ tools:select(g,'Deterministic tools',opts([['true','On'],['false','Off']]),v.tools)};
+ return ()=>Object.fromEntries(Object.entries(inputs).filter(([,i])=>i.value!=='').map(([k,i])=>[k,k==='tools'?i.value==='true':['context','corrections'].includes(k)?Number(i.value):i.value]))
+}
+function settings(s){
+ const v=s.settings,a=section('Acceleration defaults'),g=grid(a),read=fields(g,v,false);
+ const model=select(g,'Local model',[...new Set([v.model,...s.models])],v.model);
+ const workers=number(g,'Worker limit · 1–8',v.workers),ttl=number(g,'Keep alive · 1–3600 seconds',v.keep_alive);
+ sep(a);const r=grid(a),toggles={};
+ for(const [k,l] of Object.entries({enabled:'Enable accelerator',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle'}))toggles[k]=check(r,l,v[k]);
+ node(a,'p','Keep one worker on a 16 GB GPU. Restart managed Ollama for serving capacity and default idle changes. Cache use requires an explicit named session.','muted');sep(a);
+ button(a,'Save Settings',()=>{
+  let changes={...read(),model:model.value,workers:Number(workers.value),keep_alive:Number(ttl.value)};
+  for(const [k,i] of Object.entries(toggles))changes[k]=i.checked;
+  approve('Apply these global defaults? Review automatic startup and evidence retention.', 'settings',changes)
+ },'primary');
+ if(s.windows){
+  const b=section('Windows integration');node(b,'p','Optional shortcuts for this Windows user. Remove before uninstalling.','muted');sep(b);
+  const x=row(b);for(const [k,l] of [['login','Start at Windows Login'],['shortcuts','Desktop shortcuts']]){
+   const i=check(x,l,s[k]);i.onchange=()=>{const enabled=i.checked;i.checked=!enabled;approve((enabled?'Enable ':'Disable ')+l+'?',k,{enabled})}
+  }
+ }
+}
+function projects(s){
+ const a=section('Trusted projects');node(a,'p','Confirm the canonical path before granting access. No drive scanning.','muted');sep(a);
+ const r=row(a),p=node(r,'input');p.placeholder='Absolute project directory';p.style.flex='1';p.value=s.cwd||'';
+ function add(path){if(path)approve('Trust for local read access?\n'+path,'add',{path})}
+ button(r,'Add Project Directory',()=>add(p.value),'primary');
+ if(s.cwd)button(r,'Add Current Project',()=>add(s.cwd));
+ button(r,'Refresh Projects',()=>run());
+ for(const item of s.projects){
+  const b=section(item.name);node(b,'p',item.path,'path');node(b,'p','Trusted · '+(item.enabled&&s.settings.enabled?'Read enabled':'Inactive')+' · '+item.tasks+' tasks · '+(item.overrides.mode||s.settings.mode)+' · Profiles '+(item.profiles.join(', ')||'none'),'muted');sep(b);
+  const controls=row(b),enabled=check(controls,'Accelerate project',item.enabled),write=check(controls,'Allow local writes',item.write);
+  const d=node(b,'details');node(d,'summary','Overrides and test profiles');const read=fields(grid(d),item.overrides,true);
+  node(d,'p','Approved profiles execute project code in the sandbox.','warn');
+  const g=grid(d),picks=s.profiles.map(k=>[k,check(g,k,item.profiles.includes(k))]);
+  const actions=row(b);
+  button(actions,'Save Project',()=>{
+   const profiles=picks.filter(([,i])=>i.checked).map(([k])=>k);
+   approve('Apply permissions to '+item.path+'?\nWrite access '+write.checked+'\nExecutable profiles '+profiles.join(', '),'project',{path:item.path,enabled:enabled.checked,write:write.checked,profiles,overrides:read()})
+  },'primary');
+  button(actions,'Remove Project',()=>approve('Forget this grant? Files will stay intact.\n'+item.path,'remove',{path:item.path}),'danger')
+ }
+}
+function stats(s){
+ const a=section('Local measurements'),r=grid(a),v=s.stats,o=v.outcomes||{};
+ const filter=select(r,'Scope',[['','All projects'],...s.projects.map(i=>[i.id,i.name])],project||'');
+ const time=select(r,'Period',[['all','All time'],['session','Since bridge started'],['1','Today'],['7','Last seven days'],['30','Last 30 days']],period);
+ filter.onchange=time.onchange=()=>{project=filter.value||null;period=time.value;run()};
+ sep(a);const g=grid(a);
+ for(const [k,x] of Object.entries({'Delegated':v.delegations,'Succeeded':v.successful,'Verified':o.verified||0,'Failed':o.failed||0,'Deterministic':o.deterministic||0,'Input tokens':v.input_tokens,'Output tokens':v.output_tokens,'Worker seconds':v.worker_seconds,'Mean task · s':v.average_seconds,'Retries':v.retries,'Reported escalations':o.cloud_escalation||0,'Cache hits':v.cache_hits,'Peak VRAM · MiB':v.peak_vram_mib,'Peak GPU · %':v.peak_gpu_percent,'Mean load · ms':v.mean_load_ms??v.mean_preload_ms}))cell(g,k,x);
+ for(const [k,m] of [['Context',v.context],['Reasoning',v.reasoning],['Outcomes',o]]){sep(a);node(a,'b',k);node(a,'p',Object.entries(m||{}).map(([k,n])=>k+' × '+n).join(' · ')||'No samples')}
+ node(a,'p','Worker time includes orchestration. Historical events without project IDs appear only under All projects. Cloud savings and subscription consumption are unknown.','muted')
+}
+if(embedded){
+ window.addEventListener('message',e=>{
+  if(e.source!==parent||e.data?.jsonrpc!=='2.0')return;
+  const x=e.data;
+  if(x.method==='ui/notifications/tool-result'){try{state=receive(x.params);render();note('')}catch(e){note(e.message,true)}}
+  else if(!x.method)pending.get(x.id)?.(x)
+ });
+ rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.2.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(()=>parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')).catch(e=>note(e.message,true))
+}else run()
+</script></body></html>

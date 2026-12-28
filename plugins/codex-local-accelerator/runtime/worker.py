@@ -141,6 +141,8 @@ class Worker:
         self.sessions = settings.get("sessions") is True
         self.corrections = integer(settings.get("corrections", 0), 0, 2)
         self.keep_alive = integer(settings.get("keep_alive", 300), 1, 3600)
+        if not settings.get("idle", True):
+            self.keep_alive = -1
         self.reasoning = settings.get("reasoning", "auto")
         if self.reasoning not in ("auto", "low", "medium", "high"):
             raise ValueError("Invalid reasoning level")
@@ -371,6 +373,11 @@ class Worker:
             raise ValueError("Sessions are for read-only exploration only")
         metrics.update(category=category, reasoning=effort, context=context, retries=0,
                        verification=verify, cache_hit=False)
+        if self.values.get("auto_start"):
+            import service
+            self.current()
+            if not service.online(self.api):
+                service.action(self, "auto")
         with worker_slot(self.state, 8 if write else self.limit, write) as held:
             self.current()
             checks.checkpoint(cancel, deadline)

@@ -274,7 +274,7 @@ def sample_hardware():
         thread.join()
 
 
-def statistics(state, kind=None, metrics=None):
+def statistics(state, kind=None, metrics=None, *, since=0, project=None):
     """Keep anonymous numbers only. Aggregate by kind without conflating benchmarks."""
     database = state / "statistics.sqlite3"
     if kind is None and not database.exists():
@@ -286,6 +286,11 @@ def statistics(state, kind=None, metrics=None):
             db.execute("INSERT INTO events VALUES (?, ?, ?)", (int(time.time()), kind, json.dumps(metrics)))
             db.commit()
             return
+        if since or project:
+            # SQLite temporary objects shadow main.events only on this connection.
+            db.execute("CREATE TEMP TABLE events AS SELECT * FROM main.events WHERE at >= ? "
+                       "AND (? IS NULL OR json_extract(data, '$.project')=?) ORDER BY rowid",
+                       (since, project, project))
         rows = db.execute("""
             SELECT kind, count(*), round(sum(json_extract(data, '$.seconds')),3),
                    sum(json_extract(data, '$.input_tokens')), sum(json_extract(data, '$.output_tokens')),

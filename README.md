@@ -1,7 +1,11 @@
-# Codex Local Accelerator · Smart Hybrid 2.3
+# Codex Local Accelerator · Smart Hybrid 2.4
+
+**[Download Latest Stable Release](https://github.com/statist1c/codex-multi-agent-config/releases/latest)** · [2.4.0 preview](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.4.0) · [Code signing policy](docs/signing.md) · [Privacy](docs/signing.md#privacy-policy)
+
+The unified installer is a preview. The earlier stable line uses the original bridge installation. See the [validation report](docs/validation-24.md) for Desktop and clean Windows checks still open.
 
 [![Bridge tests](https://github.com/statist1c/codex-multi-agent-config/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/statist1c/codex-multi-agent-config/actions/workflows/test.yml)
-[Download ZIP](https://github.com/statist1c/codex-multi-agent-config/archive/refs/heads/main.zip) · [Hardware results](docs/validation-23.md) · [Savings estimates](#estimated-codex-usage-savings) · [Source audit](docs/audit.md)
+[Download ZIP](https://github.com/statist1c/codex-multi-agent-config/archive/refs/heads/main.zip) · [Hardware results](docs/validation-24.md) · [Savings estimates](#estimated-codex-usage-savings) · [Source audit](docs/audit.md)
 
 Keep your chosen Codex Desktop or CLI model for decisions and final review.
 Delegate bounded tasks such as searching a repository, summarizing logs or
@@ -11,21 +15,32 @@ ChatGPT login and existing MCP servers. No WSL or paid API key is required.
 
 ## Windows 11 · install the unified preview
 
-[Download Setup 2.3.1 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.3.1/CodexLocalAccelerator-Setup-2.3.1-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.3.1) · [Migration, Linux and recovery](docs/unified.md) · [Test report](docs/validation-23.md)
+[Download Setup 2.4.0 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.4.0/CodexLocalAccelerator-Setup-2.4.0-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.4.0) · [Migration, Linux and recovery](docs/unified.md) · [Test report](docs/validation-24.md)
 
 1. Use a current Codex Desktop or CLI with `codex plugin`, [Python 3.11+](https://www.python.org/downloads/windows/) on PATH and [Ollama](https://ollama.com/download/windows). Keep your existing Codex login. Git is optional for Setup.
 2. Check the EXE against `SHA256SUMS.txt` with `Get-FileHash`. This community preview is **unsigned**. Review the release source before running it. Leave Windows protections on.
 3. Run Setup as your normal user. If upgrading a managed direct bridge, select **Import existing bridge settings**. Finish local work before upgrading. Keep only one accelerator plugin enabled. The adapter depends on the matching installed bridge. Installing only the plugin ZIP cannot run workers.
 4. After finishing your current session, restart Codex. Open a project and ask **Use open_local_panel for this project**. The private browser panel was tested in Edge. Native Desktop widget rendering and automatic routing in ordinary chats remain unverified.
 5. Under **Overview**, select **Start Server** and **Run Diagnostics**. Setup never downloads weights. If missing, explicitly run `ollama pull gpt-oss:20b` against the intended local server after allowing roughly 14 GB for the download.
-6. In **Projects**, confirm the exact directory and choose **Add Current Project**. Save project activation, write permission and approved tests separately. New projects start read-only.
-7. Ask **Use Smart Hybrid to inspect this repository and summarize its test layout. Review the evidence.** Look for a tool call and check **Statistics**. The primary model decides when to delegate.
+6. In **Projects**, find your folder or choose **Add Current Project**. Review the directory and suggested tests. Clear any tests you don’t trust. Approve read access first. Writes require a separate grant.
+7. Choose **Auto** in Settings or try **Local-First** for small file tasks. Enable **Managed routing instructions** if you want guidance in new conversations. Try **Summarize the changes in CHANGELOG.md for users.** Check Activity to see what ran. The primary model decides when to delegate.
 
-![Installed accelerator in Edge with a resident 32K model](docs/overview23.png)
+![2.4 control panel in Edge before starting the isolated server](docs/overview24.png)
+
+| Mode | When to use it |
+| --- | --- |
+| Auto · recommended | Exact tools for counts and searches. Automatic budgets for routine tasks. Consult recent outcomes when uncertain. |
+| Local-First | Prefer bounded local work. For a direct test, ask **Use delegate_ollama_agent with source_files set to README.md to draft a three-bullet summary.** |
+| Smart Hybrid | Routine work locally with primary review. Existing upgrades retain their preference. |
+| Maximum Savings | Prefer more local routine work when safe. |
+| Cloud First | Keep the original hybrid preference for the primary agent. |
+| Cloud Only | Block local generation while keeping authorized exact tools. Disable the project to stop both. |
+
+A test profile can execute code in the project. Limit grants to trusted directories. Read-only generation never needs a test profile. The [operating guide](docs/unified.md) explains tool approvals, Gaming, tray controls and recovery.
 
 **Maintenance** checks GitHub Releases, downloads verified packages on request and offers Repair and Rollback when available. Stop the managed server before uninstalling from Windows Installed apps. Standard uninstall keeps your settings and statistics. See [the operating guide](docs/unified.md) before switching registrations.
 
-**Measured on an RTX 5080 Laptop GPU** — five short synthetic checks passed, with 1.51 seconds on average for the four warm tasks. These measure local execution. No measured reduction in Codex allowances is available. See [the sample and its limits](docs/validation-23.md).
+**RTX 5080 Laptop GPU results** · Local-First matched 9/10 short tasks in 16.25 seconds. The sandbox matched 8/10 in 111.21 seconds including a 90-second timeout. Both missed a refactor. These are local fixture measurements. Codex allowance savings remain unknown. [Results and limitations](docs/validation-24.md).
 
 **Linux** — extract the Linux distribution and run `sh install-unified.sh` with the same prerequisites and a working `python` command. Use `python unified.py uninstall` for removal.
 

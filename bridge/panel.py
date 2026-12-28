@@ -150,6 +150,7 @@ class Panel:
         data = dict(updates=updates.status(state), versions=control.VERSIONS, revision=rev, endpoint=api.url, version=version, paused=(state/"paused").exists(),
                     owner=service.ownership(state, api), models=[], loaded=[], cwd=cwd,
                     hardware=hardware(), error=self.last_error, slots=activity(state), tasks=activity(state, "task"),
+                    tray=shortcuts.running(state),tray_login=(state/"tray.json").exists(),
                     login=(state/"login.json").exists(), shortcuts=(state/"shortcuts.json").exists(),
                     windows=WINDOWS,defaults={k:control.DEFAULTS[k] for k in control.GLOBAL},
                     previous=values.get("previous_preferences",{}),settings={k: values[k] for k in control.GLOBAL},
@@ -360,6 +361,14 @@ class Panel:
                             result = dict(saved=True,release=service.action(self.worker()[0],"free"))
                         except (ValueError,OSError) as exc:
                             result = dict(saved=True,release_error=str(exc))
+                elif action=="tray":
+                    if changes.get("enabled") is True:
+                        result=shortcuts.tray(self.state,True)
+                    else:
+                        (self.state/"exit-tray").touch()
+                        result="Exit requested. Allow up to 12 seconds."
+                elif action=="tray_login":
+                    result=shortcuts.update(self.state,"tray",changes["enabled"])
                 elif action in ("login", "shortcuts"):
                     result = shortcuts.update(self.state, action == "login", changes["enabled"])
                 elif action in ("start", "stop", "restart", "free", "load", "benchmark"):
@@ -454,7 +463,33 @@ def command(state, action):
     if action == "panel":
         browser(panel, block=True)
         return
-    if action == "diagnostics":
+    if action=="tray":
+        return shortcuts.tray(state)
+    w,rev=panel.worker()
+    if action=="indicator":
+        online=service.online(w.api)
+        active=len(outcomes.timeline(state)["active"])
+        paused=w.values.get("performance")=="gaming" or w.values.get("paused_inference") or (state/"paused").exists()
+        label="Disabled" if not w.values.get("enabled",True) else "Paused" if paused else (
+            "Offline" if not online else "Active" if active else
+            "Model loaded" if w.api.residency(w.model)["resident"] else "Online, idle")
+        result=f"{label} | {active} active"
+        if updates.status(state)["result"].get("available"):
+            result+=" | Update available"
+        if sys.stdout:
+            print(result)
+            return
+    elif action=="check":
+        updates.check(state)
+        result=updates.status(state)["result"]["status"]
+    elif action in ("enable","disable","pause","resume","game","restore"):
+        if action=="restore" and w.values.get("performance")!="gaming":
+            return
+        prefs={"enable":dict(enabled=True),"disable":dict(enabled=False,release_disable=w.values.get("release_disable",False)),
+               "pause":dict(paused_inference=True),"resume":dict(paused_inference=False),
+               "game":dict(performance="gaming"),"restore":dict(performance=w.values.get("before_gaming","custom"))}
+        result=panel.perform(dict(action="settings",changes=prefs[action],revision=rev))["result"]
+    elif action == "diagnostics":
         result = diagnose(panel.worker()[0])
     else:
         result = panel.snapshot() if action == "status" else service.action(panel.worker()[0], action)
@@ -468,7 +503,7 @@ if __name__ == "__main__":
     try:
         command(Path(sys.argv[2]), sys.argv[1])
     except Exception as error:
-        if WINDOWS and sys.argv[1] != "auto":
+        if WINDOWS and sys.argv[1] not in ("auto","indicator"):
             ctypes.windll.user32.MessageBoxW(None, str(error), "Local AI", 16)
         else:
             raise

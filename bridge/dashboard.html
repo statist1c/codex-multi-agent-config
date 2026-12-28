@@ -292,7 +292,7 @@ function settings(s){
  advanced(s,a);
  if(s.windows){
   const b=section('Windows integration');node(b,'p','Optional shortcuts for this Windows user. Remove before uninstalling.','muted');sep(b);
-  const x=row(b);for(const [k,l] of [['login','Start at Windows Login'],['shortcuts','Desktop shortcuts']]){
+  const x=row(b);for(const [k,l] of [['tray','Windows tray'],['tray_login','Start tray at login'],['login','Start Ollama at login'],['shortcuts','Desktop shortcuts']]){
    const i=check(x,l,s[k]);i.onchange=()=>{const enabled=i.checked;i.checked=!enabled;approve((enabled?'Enable ':'Disable ')+l+'?',k,{enabled})}
   }
  }

@@ -64,7 +64,7 @@ def attach(mapping, readings):
 
 
 def inventory():
-    info={"cpu":platform.processor() or None,"devices":[], "experimental_inference":"Disabled",
+    info={"cpu":None,"devices":[], "experimental_inference":"Disabled",
           "semantic_index":"Disabled", "npu_usage":None}
     if os.name!="nt":
         cpu=Path("/proc/cpuinfo")
@@ -90,7 +90,7 @@ $c=Get-CimInstance Win32_Processor | Select-Object -First 1
 } | ConvertTo-Json -Compress -Depth 4
 """
     data=json.loads(subprocess.check_output([str(shell),"-NoProfile","-NonInteractive","-Command",code],
-        timeout=27, stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW).decode("utf-8-sig"))
+        timeout=27, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW).decode("utf-8-sig"))
     info["engines"]=attach(adapters(),data)
     info.update({k:data.get(k) for k in ("cpu","cpu_percent","devices")})
     return info
@@ -102,7 +102,7 @@ def report():
     info=hardware()
     try:
         info.update(json.loads(subprocess.check_output([sys.executable,"-I","-B","-S",str(Path(__file__).resolve())],
-                    stderr=subprocess.DEVNULL,timeout=32,creationflags=HIDDEN)))
+                    stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=32,creationflags=HIDDEN)))
     except (ValueError,OSError,subprocess.SubprocessError):
         info["inventory"]="Device counters unavailable"
     if executable("nvidia-smi"):

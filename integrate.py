@@ -165,7 +165,14 @@ def plan(home, before, source, action, options):
         if key not in old and before[key] is not None:
             raise ValueError(f"Refusing unowned file {module}")
         desired[key] = (ROOT / "bridge" / module).read_bytes()
-    record.update(versions=control.VERSIONS, blocks={}, product=dict(market=str(source), version=VERSION, files=options.get("files", {}),
+    # Retain exactly one routing policy when importing an existing managed policy.
+    blocks = dict(record.get("blocks", {}))
+    if blocks.pop("config.toml", None) and "AGENTS.md" in blocks:
+        policy = (ROOT/manage.POLICIES["smart"]).read_text(encoding="utf-8")
+        managed = manage.block("AGENTS.md", policy)
+        desired["AGENTS.md"] += managed
+        blocks["AGENTS.md"] = managed.decode()
+    record.update(versions=control.VERSIONS, blocks=blocks, product=dict(market=str(source), version=VERSION, files=options.get("files", {}),
                                                           previous=options.get("previous"), legacy=options.get("legacy") or record.get("product",{}).get("legacy")))
     record.setdefault("absent", [])
     record.setdefault("owned", {}).update({name:digest(data) for name,data in desired.items()
@@ -189,6 +196,8 @@ def apply(home, source, action, options=None, lock=True):
             options["legacy"] = stamp
         desired = plan(home, before, source, action, options)
         expected = unrelated(manage.config(desired.get("config.toml", before["config.toml"])))
+        if action != "rollback":
+            transaction(home, desired, before, False, stamp)
         try:
             if action == "rollback":
                 uninstall_plugin(home)
@@ -197,7 +206,6 @@ def apply(home, source, action, options=None, lock=True):
                     raise ValueError("Codex changed unrelated settings")
                 transaction(home, desired, {**before, "config.toml":current}, False)
                 return
-            transaction(home, desired, before, False, stamp)
             if action == "uninstall":
                 uninstall_plugin(home)
             else:
@@ -213,7 +221,7 @@ def apply(home, source, action, options=None, lock=True):
             if not prior.get("product"):
                 with contextlib.suppress(Exception):
                     uninstall_plugin(home)
-            for name in [*desired, "config.toml"]:
+            for name in dict.fromkeys([*desired, "config.toml"]):
                 current = read(home/name)
                 if current == before[name]:
                     continue

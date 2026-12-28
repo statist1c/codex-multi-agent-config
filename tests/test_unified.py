@@ -101,10 +101,13 @@ class Product(Home):
         initial = read(self.config)
         replace(self.config,initial+block)
         replace(self.settings,encode(control.DEFAULTS))
-        replace(self.home/manage.OWNER,encode(dict(blocks={"config.toml":block.decode()},absent=[],
+        instructions = manage.block("AGENTS.md","old directions")
+        replace(self.home/"AGENTS.md",b"keep"+instructions)
+        replace(self.home/manage.OWNER,encode(dict(blocks={"config.toml":block.decode(),"AGENTS.md":instructions.decode()},absent=[],
                                                   owned={control.SETTINGS:digest(read(self.settings))})))
         before = {name:read(self.home/name) for name in integrate.FILES}
         self.deploy()
+        self.assertIn(b"Smart hybrid 2.3",read(self.home/"AGENTS.md"))
         active = read(self.config)
         replace(self.config,active+b"# later\n")
         self.assertRaises(ValueError,self.deploy,"rollback")

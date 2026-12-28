@@ -58,6 +58,9 @@ async function run(action='refresh',changes={}){
    data=await r.json()
   }
   if(data.failure)throw Error(data.failure);
+  if(action==='hardware'){
+   data.sample=data.result;data.result='Device counters sampled at '+new Date().toLocaleTimeString()
+  }
   state=data;render();note(typeof data.result==='object'&&data.result?JSON.stringify(data.result,null,2):data.result||'');
  }catch(e){note(e.message+' Refresh to check the latest state.',true)}
  finally{busy=false;document.querySelectorAll('button,input,select').forEach(e=>e.disabled=false)}
@@ -170,6 +173,18 @@ function hardware(s){
  cell(g,'Model',s.resident?'Resident':'Unloaded');cell(g,'Active bridge tasks',s.tasks);
  node(a,'p','Residency shows allocated weights. GPU and CPU counters include other applications. Missing readings are unavailable.','muted');
  sep(a);button(a,'Read device counters',()=>run('hardware'),'primary');
+ if(s.sample){
+  const m=s.sample, v=section('System sample'), z=grid(v);
+  cell(z,'Processor',m.cpu);cell(z,'CPU · %',m.cpu_percent,m.cpu_percent);
+  cell(z,'NVIDIA driver',m.nvidia_driver);cell(z,'Power · W',m.watts);cell(z,'Temperature · °C',m.temperature_C);
+  for(const d of m.devices||[])cell(z,d.DeviceName,d.DriverVersion);
+  if(m.inventory)node(v,'p',m.inventory,'warn');
+  for(const d of m.engines||[]){
+   const a=section(d.device), f=grid(a);
+   for(const k of ['3d','compute','cuda'])cell(f,k.toUpperCase()+' · %',d[k+'_percent'],d[k+'_percent']);
+   cell(f,'Dedicated · MiB',d.DedicatedUsage_MiB);cell(f,'Shared · MiB',d.SharedUsage_MiB)
+  }
+ }
  const b=section('Intel AI Boost and integrated graphics');
  node(b,'p','Experimental inference and indexing are disabled. No model or runtime is installed by this option. Device discovery does not establish inference support.');
 }
@@ -202,7 +217,7 @@ function stats(s){
  sep(a);const g=grid(a);
  for(const [k,x] of Object.entries({'Delegated':v.delegations, 'Reports produced':v.reports,'Accepted':v.review?.accepted||0,'Corrected':v.review?.corrected||0,'Rejected':v.review?.rejected||0,'No review':v.review?.unknown||0,'Missing token data':v.missing_usage,'Cached CLI inputs':v.cached_input_tokens,'Warm · s':v.warm_seconds,'Cold · s':v.cold_seconds,'Mean check · s':v.mean_verification_s,'Mean coordination · s':v.mean_coordination_s,'Linked escalations':v.correlated,'Verified':o.verified||0,'Failed':o.failed||0,'Deterministic':o.deterministic||0,'Input tokens':v.input_tokens,'Output tokens':v.output_tokens,'Worker seconds':v.worker_seconds,'CLI generation · s':v.generation_wall_seconds,'Mean task · s':v.average_seconds,'Retries':v.retries,'Reported escalations':o.cloud_escalation||0,'Cache hits':v.cache_hits,'Peak VRAM · MiB':v.peak_vram_mib,'Peak GPU · %':v.peak_gpu_percent,'Mean load · ms':v.mean_load_ms??v.mean_preload_ms}))cell(g,k,x);
  for(const [k,m] of [['Context',v.context],['Reasoning',v.reasoning],['Outcomes',o]]){sep(a);node(a,'b',k);node(a,'p',Object.entries(m||{}).map(([k,n])=>k+' × '+n).join(' · ')||'No samples')}
- const by=grid(a);for(const [k,item] of Object.entries(v.categories||{}))cell(by,k,item.tasks+' tasks · '+(item.checks_passed||0)+' checks passed');
+ const by=grid(a);for(const [k,item] of Object.entries(v.categories||{}))cell(by,k,`Tasks ${item.tasks} · Passed ${item.checks_passed||0}`);
  button(a,'Reset routing history',()=>approve('Ignore previous results for routing? Statistics remain intact.','reset'));
  button(a,'Export summary',()=>approve('Save numeric counters in the local state directory?','export'));
  node(a,'p','Worker time includes orchestration. Historical events without project IDs appear only under All projects. Cloud savings and subscription consumption are unknown.','muted')

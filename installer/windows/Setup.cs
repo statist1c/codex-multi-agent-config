@@ -79,6 +79,7 @@ class Wizard : Form {
             var error=p.StandardError.ReadToEndAsync();
             string output=p.StandardOutput.ReadToEnd();
             p.WaitForExit();
+            error.Wait();
             string text=output.Trim().Replace("\r\n","\n").Replace("\n","\r\n");
             if(action!="probe" || p.ExitCode!=0)
                 File.WriteAllText(log, DateTime.UtcNow.ToString("s")+" "+action+" exit="+p.ExitCode+"\r\n"+text);
@@ -160,7 +161,7 @@ class Wizard : Form {
         Add(banner,0,0,680,72);
         heading.Font=new Font("Segoe UI",15,FontStyle.Bold);
         Add(heading,32,93,618,37);Add(sub,34,136,612,55);
-        details.Multiline=true;details.ReadOnly=true;details.ScrollBars=ScrollBars.Vertical;
+        details.TabStop=false;details.Multiline=true;details.ReadOnly=true;details.ScrollBars=ScrollBars.Vertical;
         details.BackColor=Color.FromArgb(244,248,247);details.BorderStyle=BorderStyle.FixedSingle;
         Add(details,34,194,610,270);
         choices.FlowDirection=FlowDirection.TopDown;choices.WrapContents=false;
@@ -170,10 +171,11 @@ class Wizard : Form {
         Add(label,34,514,290,30);
         Add(back,365,501,120,41);Add(next,496,501,148,41);
         next.BackColor=Color.FromArgb(6,115,98);next.ForeColor=Color.White;next.FlatStyle=FlatStyle.Flat;
+        Shown+=(o,e)=>next.Focus();
         next.Click+=(o,e)=>Advance(); back.Click+=(o,e)=>{if(page==1 || page==2){page--;Draw();}else Close();};
         FormClosing+=(o,e)=>{if(running)e.Cancel=true;};
         if(mode=="install"){
-            Option("migrate","Import existing bridge settings and switch to the plugin",true);
+            Option("migrate","Import existing bridge settings and switch to the plugin",false);
             Option("menu","Create Start menu launcher",true);
             Option("desktop","Create desktop shortcuts",false);
             Option("auto","Start Ollama on demand",false);

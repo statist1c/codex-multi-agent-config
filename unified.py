@@ -18,6 +18,7 @@ import manage
 import control
 import panel
 import service
+import devices
 import shortcuts
 import sync
 from runtime import HIDDEN, WINDOWS, executable, worker_slot
@@ -106,14 +107,21 @@ def prerequisites(home):
     info = panel.diagnose(w)
     info.update(architecture=platform.machine(), existing=meta.get("versions",{}).get("product","legacy" if meta else "none"),
                 free_MiB=shutil.disk_usage(home.anchor).free >> 20,
-                plugin=control.registered(state,True), **manage.hardware())
+                plugin=control.registered(state,True), **devices.report())
+    info.pop("engines", None)
+    info["configuration"] = bool(read(home/"config.toml"))
     if executable("ollama"):
         with contextlib.suppress(Exception):
             info["ollama_version"] = subprocess.check_output([executable("ollama"),"--version"],
                 timeout=6, creationflags=HIDDEN, stderr=subprocess.DEVNULL, text=True).strip()[:100]
     if service.online(w.api):
         info["models"] = w.api.models()
-    print(json.dumps(info, indent=2))
+    # List the important checks first. Omit machine paths and configuration contents.
+    fields = ("os","architecture","python","desktop","cli","ollama_version","existing","plugin",
+              "configuration","gpu","nvidia_driver","vram_free_mib","ram_mib","free_MiB","models",
+              "tools_supported","model_check","guidance")
+    print("\n".join(f"{key.replace('_',' ').capitalize()}    {info[key]}" for key in fields
+                    if info.get(key) is not None))
     if not info.get("cli"):
         raise ValueError("Install Codex Desktop or CLI with plugin support from developers.openai.com/codex")
     if not executable("ollama"):
@@ -129,10 +137,17 @@ def restore_files(base, snapshot, published):
 
 def cleanup_data(home):
     state = home/manage.STATE
+    saved = read(state/"update-state.json")
     for name in DATA:
         path = state/name
         if path.is_file() and not path.is_symlink() and path.resolve() == path and path.stat().st_nlink == 1:
             path.unlink()
+    updates = state/"updates"
+    if updates.resolve() == updates and saved:
+        for name in ("setup.exe","linux.tar.gz"):
+            path = updates/name
+            if path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1 and digest(read(path)) == json.loads(saved).get("sha"):
+                path.unlink()
     # Do not recurse into user data. Keep unknown files and shared config backups.
 
 
@@ -146,7 +161,7 @@ def deploy(home, opts):
         raise ValueError("Use a canonical Codex home")
     home.mkdir(parents=True,exist_ok=True)
     state = control.safe_dir(home/manage.STATE)
-    with control.lock(state), worker_slot(state,8,True):
+    with control.lock(state), worker_slot(state,8,True,prefix="task"), worker_slot(state,8,True):
         previous = json.loads(read(home/manage.OWNER) or b"{}")
         product = previous.get("product",{})
         base = destination(home,opts,product)

@@ -219,15 +219,19 @@ packages. If your script policy blocks PowerShell scripts, use the
 ### 2. Start local inference
 
 If your local server already runs with the desired settings, leave it running.
-Otherwise, quit the Ollama tray app to free the default port and run the
-following in a **second PowerShell window**. Keep this window open.
+For background operation, proceed to step 3 and use **Start Server** in
+the panel before diagnostics. To keep the tray app separate, choose a free
+dedicated loopback port and the existing model folder during installation.
+
+For manual foreground troubleshooting only, free the default port and run
+the following in a second PowerShell window. Keep that window open during the test.
 These settings last for this process only. To reuse models stored on another
 drive, set `OLLAMA_MODELS` to the directory containing `blobs` and `manifests`
 before starting the server.
 
 ```powershell
 # Optional example for a model library on another drive
-# $env:OLLAMA_MODELS = 'D:\Codex\Ollama\models'
+# $env:OLLAMA_MODELS = 'D:\Models\Ollama'
 $env:OLLAMA_HOST = '127.0.0.1:11434'
 $env:OLLAMA_CONTEXT_LENGTH = '16384'
 $env:OLLAMA_NUM_PARALLEL = '1'
@@ -247,6 +251,7 @@ up changed files and merges the bridge registration and delegation policy.
 
 ```powershell
 .\install.ps1 -Workspace $project
+# If offline, double-click Open-Accelerator.pyw and choose Start Server.
 .\diagnostics.ps1
 # Optional short benchmark with one initial and two warm requests
 .\benchmark.ps1 -Contexts 16384,16384,16384
@@ -277,7 +282,7 @@ Restart Codex after changes.
 .\install.ps1 -Mode smart -Model gpt-oss:20b -Context 16384 -Workers 1 -TimeoutSec 900
 .\install.ps1 -AllowWrite                 # opt in for the primary root
 .\install.ps1 -ReadOnly                   # disable edits on the primary root
-.\install.ps1 -CodexHome 'D:\Codex Home' -Workspace 'D:\Work\Project A' -DryRun
+.\install.ps1 -CodexHome 'D:\Custom Home' -Workspace 'D:\Work\Project A' -DryRun
 ```
 
 - All scripts honor `-CodexHome`, then `CODEX_HOME`, then `~/.codex`. Set

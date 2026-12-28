@@ -113,7 +113,14 @@ def detect(root):
     root = workspace(root)
     names, tech, reasons, fingerprints = set(), set(), {}, {}
     samples, configs = [], {}
-    folders = [".","tests","test","src","app","app/src/main","src/main",".github/workflows"]
+    folders = [".","tests","test","src","app","app/src/main","src/main",".github/workflows","src/test","src/main/kotlin",
+               "src/test/kotlin","app/src/main/kotlin","app/src/test","gradle","__tests__","spec"]
+    # Include bounded first-level test projects in mixed .NET solutions.
+    with os.scandir(root) as entries:
+        for entry in itertools.islice(entries,128):
+            if (entry.name.lower().endswith((".tests",".test")) and
+                    entry.is_dir(follow_symlinks=False) and len(folders)<24):
+                folders.append(entry.name)
     budget = 768 * 1024
     for folder in folders:
         try:
@@ -133,9 +140,9 @@ def detect(root):
                 names.add(name)
                 manifest = (name in {"pyproject.toml","package.json","pytest.ini","requirements.txt",
                     "setup.cfg","build.gradle","build.gradle.kts","settings.gradle","settings.gradle.kts",
-                    "cmakelists.txt","cmakepresets.json","cargo.toml","gradlew","gradlew.bat","setup.py"}
+                    "cmakelists.txt","cmakepresets.json","cargo.toml","gradlew","gradlew.bat","setup.py","libs.versions.toml","tox.ini","conftest.py"}
                     or name.endswith((".csproj",".sln","tests.ps1")) or name.startswith(("vitest.config.","jest.config.")))
-                test = name.endswith(".py") and (folder in ("tests","test") or name.startswith("test"))
+                test = name.endswith(".py") and (folder in ("tests","test") or name.startswith("test") or name.endswith("_test.py"))
                 ci = folder==".github/workflows" and name.endswith((".yml",".yaml"))
                 if not (manifest or test or ci):
                     continue
@@ -165,11 +172,11 @@ def detect(root):
         tech.add("Python")
         if re.search(r"(?m)^\s*(?:from unittest|import .*unittest)|-m unittest\b",sample):
             rec("unittest","unittest imports or CI step")
-        if ("pytest.ini" in names or re.search(r"(?m)^\s*(?:from pytest|import .*pytest)|-m pytest\b",sample) or re.search(r"\bpytest\b",configs.get("pyproject.toml","")+
+        if ({"pytest.ini","conftest.py"} & names or "pytest" in configs.get("tox.ini","") or re.search(r"(?m)^\s*(?:from pytest|import .*pytest)|-m pytest\b",sample) or re.search(r"\bpytest\b",configs.get("pyproject.toml","")+
                 configs.get("requirements.txt","")+configs.get("setup.cfg","")) or
                 re.search(r"^def test_",sample,re.M)):
             rec("pytest","pytest configuration, tests or CI")
-    for language, ext in {"JavaScript":(".js",".jsx",".mjs"),"TypeScript":(".ts",".tsx","tsconfig.json"),
+    for language, ext in {"JavaScript":(".js",".jsx",".mjs",".cjs"),"TypeScript":(".ts",".tsx",".cts",".mts","tsconfig.json"),
                           "Kotlin":(".kt",".kts"),"Java":(".java",),"C":(".c",),"C++":(".cpp",".hpp",".cc"),
                           "PowerShell":(".ps1",".psm1"),".NET":(".sln",".csproj",".cs")}.items():
         if has(*ext):
@@ -188,7 +195,7 @@ def detect(root):
                 rec(runner,"Runner config or package test script")
         if script.strip() and "no test specified" not in script and not ({"jest","vitest"} & reasons.keys()):
             rec("npm","package.json test script")
-    android = "androidmanifest.xml" in names or any("com.android." in t for n,t in configs.items() if "gradle" in n)
+    android = "androidmanifest.xml" in names or any("com.android." in t for n,t in configs.items() if "gradle" in n or n=="libs.versions.toml")
     if android:
         tech.add("Android")
     if has(".gradle",".gradle.kts"):
@@ -241,3 +248,18 @@ def selection(values, root, report=None):
         effective.clear()
     return dict(profile_mode=mode, approved=approved, effective=sorted(effective), stale=stale,
                 denied=policy.get("denied",[]))
+
+
+def legacy(overrides,selection,report):
+    notes=[]
+    if overrides.get("mode"):
+        notes.append("Explicit mode override. Review whether to inherit the global mode.")
+    if selection["stale"]:
+        notes.append("Changed executable configuration. Review approvals.")
+    if report:
+        unused=set(selection["approved"])-set(report["recommended"])
+        if unused:
+            notes.append("No matching evidence for "+", ".join(sorted(unused))+". Review before removing.")
+        if selection["profile_mode"]=="manual":
+            notes.append("Consider Auto to restrict approved profiles to detected tools.")
+    return notes

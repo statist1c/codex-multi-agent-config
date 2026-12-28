@@ -102,7 +102,7 @@ function approve(message,action,changes={}){
 }
 function render(){
  const s=state;document.documentElement.dataset.theme=s.settings.theme;$('#badge').textContent='';node($('#badge'),'span',s.settings.enabled?'Acceleration on':'Acceleration off','pill '+(s.settings.enabled?'green':''));
- $('nav').replaceChildren();for(const t of tabs)button($('nav'),t,()=>{tab=t;note('');render()}).setAttribute('aria-current',tab===t);
+ $('nav').replaceChildren();for(const t of tabs)button($('nav'),t,()=>{tab=t;note('');render();if(t==='Projects'&&state.settings.discovery)run('discover')}).setAttribute('aria-current',tab===t);
  $('#view').replaceChildren();
  if(s.updates.options.notify&&s.updates.result.available)node($('#view'),'p','A release is available. Review Maintenance.');
  if(s.interrupted)node($('#view'),'p',s.interrupted+' interrupted publications. Inspect staging files and publication records before editing.','warn');
@@ -201,7 +201,7 @@ function fields(g,v,local){
  tools:select(g,'Deterministic tools',opts([['true','On'],['false','Off']]),v.tools)};
  return ()=>Object.fromEntries(Object.entries(inputs).filter(([,i])=>i.value!=='').map(([k,i])=>[k,k==='tools'?i.value==='true':['context','corrections'].includes(k)?Number(i.value):i.value]))
 }
-const confidential=['models_dir','codex','host','windows_sandbox','enabled','sessions','auto_start','discovery','gpu','cpu','release_disable'];
+const confidential=['models_dir','codex','host','windows_sandbox','enabled','sessions','auto_start','discovery','discover_archived','gpu','cpu','release_disable'];
 function exportText(a,title,data){
  const d=node(a,'details');node(d,'summary',title);
  const area=node(d,'textarea');area.value=JSON.stringify(data,null,2);area.readOnly=true;
@@ -280,13 +280,14 @@ function settings(s){
  node(a,'p','Host permissions · In Codex, review the tool prompt. If offered, remember only get_accelerator_status, local_read and record_local_outcome for your trusted server. Keep tests, writes and management separate. Start a fresh conversation after policy changes.','muted');
  const theme=select(g,'Appearance',['system','dark','light'],v.theme),interval=number(g,'Refresh activity · seconds',v.refresh),timeout=number(g,'Worker timeout · seconds',v.timeout);
  node(a,'p','Auto uses local performance evidence. Local-First prefers bounded local processing with no shell when you supply files. Smart Hybrid prioritizes routine local work. Maximum Savings prefers more local work. Cloud First uses local fallback. Cloud Only permits deterministic tools and blocks model inference.','muted');
+ const cap=number(g,'Discovery limit · 100–5000',v.discovery_limit),wait=number(g,'Seconds per host list · 3–30',v.discovery_timeout);
  const model=select(g,'Local model',[...new Set([v.model,...s.models])],v.model);
  const workers=number(g,'Worker limit · 1–8',v.workers),ttl=number(g,'Keep alive · 1–3600 seconds',v.keep_alive);
  sep(a);const r=grid(a),toggles={};
- for(const [k,l] of Object.entries({enabled:'Enable accelerator',discovery:'Discover Codex projects',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle',release_disable:'Free model on global disable'}))toggles[k]=check(r,l,v[k]);
+ for(const [k,l] of Object.entries({enabled:'Enable accelerator',discovery:'Discover Codex projects',discover_archived:'Include archived thread folders',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle',release_disable:'Free model on global disable'}))toggles[k]=check(r,l,v[k]);
  node(a,'p','Keep one worker on a 16 GB GPU. Restart managed Ollama for serving capacity and default idle changes. Cache use requires an explicit named session.','muted');sep(a);
  button(a,'Save Settings',()=>{
-  let changes={...read(),theme:theme.value,refresh:+interval.value,timeout:+timeout.value,model:model.value,workers:Number(workers.value),keep_alive:Number(ttl.value)};
+  let changes={...read(),theme:theme.value,discovery_limit:+cap.value,discovery_timeout:+wait.value,refresh:+interval.value,timeout:+timeout.value,model:model.value,workers:Number(workers.value),keep_alive:Number(ttl.value)};
   for(const [k,i] of Object.entries(toggles))changes[k]=i.checked;
   savePreferences(s,changes)
  },'primary');
@@ -302,7 +303,7 @@ function settings(s){
   }
  }
 }
-let search='',filter='All',hide=false;
+let search='',filter='All',origin='All',hide=false;
 function projects(s){
  const a=section('Projects'),r=row(a),p=node(r,'input');
  p.placeholder='Absolute project directory';p.style.flex='1';p.value=s.cwd||'';
@@ -310,6 +311,14 @@ function projects(s){
  button(r,'Add Project Directory',()=>review(p.value),'primary');
  if(s.cwd)button(r,'Add Current Project',()=>review(s.cwd));
  button(r,'Refresh Projects',()=>run('discover'));
+ const all=[...s.projects,...s.discovered],trusted=s.projects.filter(x=>x.available),on=trusted.filter(x=>x.enabled).length;
+ node(a,'p',s.discovered.length+' discovered outside registry · '+trusted.length+' trusted · '+on+' enabled · '+(trusted.length-on)+' disabled · '+all.filter(x=>!x.available).length+' unavailable');
+ const reviewBox=node(a,'div');
+ button(r,'Review Legacy Configuration',()=>{
+   reviewBox.replaceChildren();
+   for(const x of s.projects)if(x.legacy.length)node(reviewBox,'p',x.path+' · '+x.legacy.join(' '));
+   node(reviewBox,'small',reviewBox.children.length?'Review Permissions and overrides below. No settings changed.':'No flagged configurations in inspected projects.')
+ });
  node(a,'p',s.discovery_status+' · Discovery grants no access. Moved folders need fresh approval.','muted');
  if(s.result?.fingerprint && s.result?.path){
   const v=s.result,d=section('Review '+v.path);
@@ -324,23 +333,25 @@ function projects(s){
  }
  const bar=row(a),q=node(bar,'input');q.type='search';q.placeholder='Search by project or path';q.value=search;
  const f=select(bar,'Show',['All','Enabled','Disabled','Discovered','Recent'],filter),h=check(bar,'Hide unavailable',hide);
+ const src=select(bar,'Source',['All','Current','Project','Thread','Archived','Observed','Configured','Registered','Cached'],origin);
  const commands=row(a),selected=new Set();
  const toggle=(paths,enabled)=>{if(paths.length)run('toggle',{paths,enabled})};
  for(const value of [true,false])button(commands,value?'Enable selected':'Disable selected',()=>toggle([...selected],value));
  button(commands,'Disable all acceleration',()=>run('settings',{enabled:false}),'danger');
  const list=node($('#view'),'div'),now=Date.now()/1000;
  function draw(){
-  list.replaceChildren();selected.clear();search=q.value;filter=f.value;hide=h.checked;
-  for(const item of [...s.projects,...s.discovered]){
+  list.replaceChildren();selected.clear();search=q.value;filter=f.value;hide=h.checked;origin=src.value;
+  for(const item of [...all].sort((a,b)=>Number(!!b.current)-Number(!!a.current)||(b.recent||0)-(a.recent||0))){
+   if(origin!=='All'&&!item.source.split(' + ').includes(origin))continue;
    if(!item.path.toLowerCase().includes(search.toLowerCase())||hide&&!item.available||
-      filter==='Enabled'&&!item.enabled||filter==='Disabled'&&item.enabled||filter==='Discovered'&&item.id||
+      filter==='Enabled'&&!item.enabled||filter==='Disabled'&&(!item.id||!item.available||item.enabled)||filter==='Discovered'&&item.id||
       filter==='Recent'&&!(item.recent>now-604800))continue;
    const b=node(list,'section'),line=row(b);
    if(item.id&&item.available){
-    const selectBox=check(line,'Select',false);
+    const selectBox=check(line,'Bulk select',false);
     selectBox.onchange=()=>selectBox.checked?selected.add(item.path):selected.delete(item.path)
    }
-   node(line,'h2',item.name);
+   node(line,'h2',item.name);if(item.current)node(line,'span','Current','pill green');
    node(line,'span',!item.available?'Unavailable':!item.id?'Untrusted':item.write?'Read + write':'Read only','pill '+(item.id?'green':''));
    node(b,'p',item.path,'path');
    node(b,'small',item.source+(item.recent?' · '+new Date(item.recent*1000).toLocaleDateString():''));
@@ -381,7 +392,7 @@ function projects(s){
   }
   if(!list.children.length)node(list,'p','No matching projects. Add a directory or refresh the project list.','muted')
  }
- q.oninput=f.onchange=h.onchange=draw;draw()
+ src.onchange=draw;q.oninput=f.onchange=h.onchange=draw;draw()
 }
 function hardware(s){
  const a=section('Hardware and experimental features'),h=s.hardware,g=grid(a);

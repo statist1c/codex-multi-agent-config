@@ -172,14 +172,18 @@ class Panel:
         data["discovery_status"] = "Automatic discovery off"
         found = {}
         if values.get("discovery",True):
-            if time.monotonic() >= self.refresh_after:
-                self.discovery = projects.inventory(state,w.override)
+            if time.monotonic() >= self.refresh_after or getattr(self,"discovery_rev",None)!=rev:
+                self.discovery = projects.inventory(state,w.override,values)
+                self.discovery_rev=rev
                 self.refresh_after = time.monotonic()+60
             found,status = self.discovery
             data["discovery_status"]=status
-            found = dict(found)
-            if projects.candidate(cwd,state):
-                found[Path(cwd)] = dict(path=cwd,source="Current",recent=int(time.time()))
+            found = {root:dict(row) for root,row in found.items()}
+            current=projects.canonical(cwd,state)
+            if current:
+                record=found.setdefault(current,dict(path=str(current),sources=[]))
+                record.update(current=True,recent=int(time.time()))
+                record["source"]=" + ".join(["Current"]+record["sources"])
         for row in control.entries(values):
             root=Path(row["path"])
             trusted=root in w.projects
@@ -197,7 +201,7 @@ class Panel:
             if not report:
                 selection["effective"]=[]
             data["projects"].append(dict(id=key,path=str(root),name=root.name,write=row.get("write",False),
-                available=trusted,source=record.get("source","Registered"),recent=record.get("recent"),
+                available=trusted,current=record.get("current",False),legacy=profiles.legacy(prefs,selection,report),source=record.get("source","Registered"),recent=record.get("recent"),
                 enabled=enabled and trusted, overrides=prefs, profiles=selection["approved"],
                 tasks=usage(state,period,key)["delegations"],**(report or dict(recommended=[],technologies=[],reasons={},fingerprint=None)),**selection))
         for root,entry in found.items():
@@ -234,7 +238,7 @@ class Panel:
             risks={"codex":"Trust this executable to run with local user privileges",
                    "gpu":"Change GPU permission","cpu":"Change CPU permission","host":"Change the local endpoint","models_dir":"Change the model library",
                    "windows_sandbox":"Change the Windows sandbox","auto_start":"Enable automatic server startup",
-                   "sessions":"Allow local evidence caching"}
+                   "discover_archived":"Change archived folder discovery","sessions":"Allow local evidence caching"}
             questions=[f"{label} → {changes[k]}" for k,label in risks.items() if k in changes and
                        changes[k]!=w.values.get(k,control.DEFAULTS.get(k))]
             if gaming:

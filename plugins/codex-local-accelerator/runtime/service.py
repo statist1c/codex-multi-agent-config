@@ -1,0 +1,259 @@
+"""Local Ollama lifecycle. No command, PID or endpoint parameters from tools."""
+import contextlib
+import ctypes
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from control import load, safe_dir
+from local import Ollama, hardware, statistics
+from runtime import WINDOWS, HIDDEN, executable, worker_slot
+from storage import encode, read, replace
+
+
+def listening(port):
+    with socket.socket() as sock:
+        sock.settimeout(.5)
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def online(api):
+    if not listening(api.port):
+        return None
+    try:
+        version = api.request("version", timeout=2).get("version")
+        if not version or not isinstance(api.request("ps", timeout=2)["models"], list):
+            raise ValueError("Invalid Ollama service")
+        return version
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def windows_listener(port, pid):
+    size = ctypes.c_uint32()
+    query = ctypes.windll.iphlpapi.GetExtendedTcpTable
+    query(None, ctypes.byref(size), False, socket.AF_INET, 3, 0)
+    buf = ctypes.create_string_buffer(size.value + 4096)
+    size.value = len(buf)
+    if query(buf, ctypes.byref(size), False, socket.AF_INET, 3, 0):
+        return False
+    for i in range(struct.unpack_from("<I", buf)[0]):
+        _, address, local, _, _, owner = struct.unpack_from("<6I", buf, 4+i*24)
+        if address == 0x0100007f and socket.ntohs(local & 65535) == port and owner == pid:
+            return True
+    return False
+
+
+def linux_listener(port, pid):
+    target = f"0100007F:{port:04X}"
+    sockets = {f"socket:[{row[9]}]" for line in Path("/proc/net/tcp").read_text().splitlines()[1:]
+               if (row := line.split())[1] == target and row[3] == "0A"}
+    for path in Path(f"/proc/{pid}/fd").iterdir():
+        with contextlib.suppress(FileNotFoundError):
+            if os.readlink(path) in sockets:
+                return True
+    return False
+
+
+@contextlib.contextmanager
+def process(pid, port):
+    """Hold an OS handle over identity check and termination to exclude PID reuse."""
+    if WINDOWS:
+        k = ctypes.windll.kernel32
+        k.OpenProcess.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p(k.OpenProcess(0x1001, False, pid))
+        if not handle:
+            raise OSError("Process unavailable")
+        try:
+            times = (ctypes.c_uint64 * 4)()
+            name = ctypes.create_unicode_buffer(32768)
+            length = ctypes.c_uint32(len(name))
+            if not (k.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(length))
+                    and k.GetProcessTimes(handle, *[ctypes.byref(times, i*8) for i in range(4)])
+                    and windows_listener(port, pid)):
+                raise OSError("Listener mismatch")
+            yield (times[0], Path(name.value).resolve()), lambda: k.TerminateProcess(handle, 0)
+        finally:
+            k.CloseHandle(handle)
+    else:
+        if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+            raise OSError("Linux pidfd required")
+        fd = os.pidfd_open(pid)
+        try:
+            proc = Path("/proc") / str(pid)
+            born = (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]
+            if not linux_listener(port, pid):
+                raise OSError("Listener mismatch")
+            yield (born, (proc / "exe").resolve(strict=True)), lambda: signal.pidfd_send_signal(fd, signal.SIGTERM)
+        finally:
+            os.close(fd)
+
+
+def ownership(state, api, terminate=False):
+    try:
+        record = json.loads(read(state / "server.json") or b"{}")
+        binary = executable("ollama")
+        if not binary or record.get("url") != api.url or type(record.get("pid")) is not int:
+            return None
+        with process(record["pid"], api.port) as ((born, path), stop):
+            if (path == Path(binary).resolve() == Path(record["exe"]) and record["created"] == born
+                    and record["file"] == fingerprint(path)):
+                if terminate:
+                    stop()
+                return record["pid"]
+    except (KeyError, ValueError, OSError, TypeError, OverflowError):
+        pass
+    return None
+
+
+def fingerprint(path):
+    stat = path.stat()
+    return [stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size]
+
+
+def serve(state):
+    """Bounded log drain, lifetime tied to the child. Never inherits MCP stdio."""
+    values, _ = load(state)
+    api = Ollama(values["host"])
+    binary = executable("ollama")
+    if not binary or listening(api.port):
+        return
+    env = {k: v for k, v in os.environ.items() if k.upper() in {
+        "PATH", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "WINDIR",
+        "SYSTEMDRIVE", "HOME", "TEMP", "TMP", "LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES",
+        "ROCR_VISIBLE_DEVICES", "OLLAMA_MODELS", "OLLAMA_FLASH_ATTENTION", "OLLAMA_KV_CACHE_TYPE"}}
+    if values.get("models_dir"):
+        folder = Path(values["models_dir"])
+        if not folder.is_absolute() or not folder.is_dir():
+            raise ValueError("Model directory unavailable")
+        env.update(OLLAMA_MODELS=str(folder))
+        temp = safe_dir(folder.parent / "tmp")
+        env.update(TEMP=str(temp), TMP=str(temp))
+    env.update(OLLAMA_HOST=api.url, OLLAMA_NO_CLOUD="1", OLLAMA_NUM_PARALLEL="1",
+               OLLAMA_MAX_LOADED_MODELS="1", OLLAMA_CONTEXT_LENGTH=str(values["context"]),
+               OLLAMA_KEEP_ALIVE=str(values["keep_alive"])+"s" if values.get("idle", True) else "-1")
+    log = state / "ollama.log"
+    if log.exists() and log.stat().st_size > 1024 * 1024:
+        raise ValueError("Oversized log. Archive it before startup.")
+    read(log)
+    with subprocess.Popen([binary, "serve"], cwd=state, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=HIDDEN) as child:
+        try:
+            deadline = time.monotonic() + 16
+            while child.poll() is None and time.monotonic() < deadline:
+                if listening(api.port):
+                    with process(child.pid, api.port) as ((born, path), _):
+                        if path != Path(binary).resolve():
+                            raise ValueError("Executable mismatch")
+                        replace(state / "server.json", encode(dict(pid=child.pid, url=api.url,
+                                created=born, exe=str(path), file=fingerprint(path))))
+                    break
+                time.sleep(.15)
+            else:
+                return
+            while chunk := child.stdout.read1(8192):
+                if log.exists() and log.stat().st_size >= 512 * 1024:
+                    os.replace(log, state / "ollama.previous.log")
+                with log.open("ab") as stream:
+                    stream.write(chunk)
+        finally:
+            if child.poll() is None:
+                child.terminate()
+
+
+def start(worker, automatic=False):
+    state, api = worker.state, worker.api
+    pause = state / "paused"
+    if online(api):
+        if not automatic:
+            pause.unlink(missing_ok=True)
+        return "Reused online Ollama"
+    if listening(api.port):
+        raise ValueError("Port occupied by an incompatible or unresponsive service")
+    attempt = state / "last-start"
+    if automatic and (pause.exists() or attempt.exists() and time.time()-attempt.stat().st_mtime < 60):
+        raise ValueError("Auto-start paused or cooling down. Use Start Server.")
+    if not executable("ollama"):
+        raise ValueError("Install Ollama and refresh Codex")
+    attempt.touch()
+    proc = subprocess.Popen([sys.executable, "-I", "-B", "-S", str(Path(__file__).resolve()), str(state)],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            cwd=state, creationflags=HIDDEN, start_new_session=not WINDOWS)
+    # Reap the supervisor when this long-lived MCP host outlives Ollama.
+    import threading
+    threading.Thread(target=proc.wait, daemon=True).start()
+    deadline = time.monotonic()+20
+    while time.monotonic() < deadline and proc.poll() is None:
+        if ownership(state, api) and online(api):
+            pause.unlink(missing_ok=True)
+            return "Started managed Ollama"
+        time.sleep(.25)
+    raise ValueError("Startup failed. Check Ollama installation, model directory and launch permissions.")
+
+
+def unload(worker):
+    api, model = worker.api, worker.model
+    api.verify(model)
+    if not api.residency(model)["resident"]:
+        return "Model already unloaded"
+    before = hardware().get("vram_used_mib")
+    api.request("generate", {"model": model, "keep_alive": 0, "stream": False}, timeout=15)
+    for _ in range(40):
+        if not api.residency(model)["resident"] and online(api):
+            return dict(unloaded=model, before_mib=before, after_mib=hardware().get("vram_used_mib"))
+        time.sleep(.25)
+    raise ValueError("Unload not confirmed")
+
+
+def stop(worker):
+    state, api = worker.state, worker.api
+    if listening(api.port):
+        if not ownership(state, api) or not online(api):
+            raise ValueError("External or unverified server. Use its own controls.")
+        loaded = api.request("ps")["models"]
+        if any(worker.model not in (m.get("model"), m.get("name")) for m in loaded):
+            raise ValueError("Other models are loaded. Close them first.")
+        if loaded:
+            unload(worker)
+        if not ownership(state, api, terminate=True):
+            raise ValueError("Process identity changed")
+        for _ in range(40):
+            if not listening(api.port):
+                break
+            time.sleep(.25)
+        else:
+            raise ValueError("Shutdown not confirmed")
+    (state / "paused").touch()
+    (state / "server.json").unlink(missing_ok=True)
+    return "Stopped. Automatic startup suspended until Start Server."
+
+
+def action(worker, name):
+    with worker_slot(worker.state, 8, True):
+        worker.current()
+        if name in ("stop", "restart"):
+            result = stop(worker)
+            if name == "stop":
+                return result
+        if name in ("start", "restart", "auto"):
+            return start(worker, name == "auto")
+        if name == "free":
+            return unload(worker)
+        if name == "benchmark":
+            result = worker.api.benchmark(worker.model, worker.context)
+            statistics(worker.state, "benchmark", result)
+            return result
+        raise ValueError("Unknown server action")
+
+
+if __name__ == "__main__":
+    serve(Path(sys.argv[1]))

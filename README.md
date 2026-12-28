@@ -1,4 +1,4 @@
-# Codex local workers for Windows 11 and Linux
+# Codex Local Accelerator · Smart Hybrid 2.2
 
 [![Bridge tests](https://github.com/statist1c/codex-multi-agent-config/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/statist1c/codex-multi-agent-config/actions/workflows/test.yml)
 [Download ZIP](https://github.com/statist1c/codex-multi-agent-config/archive/refs/heads/main.zip) · [Hardware results](docs/windows-validation.md) · [Savings estimates](#estimated-codex-usage-savings) · [Source audit](docs/audit.md)
@@ -9,7 +9,41 @@ writing unit tests to a local Ollama model through MCP. If you already use
 GPT-6.3 Astra (`gpt-6.3-astra`), the installer keeps that selection, your
 ChatGPT login and existing MCP servers. No WSL or paid API key is required.
 
-[Set up multiple projects and optional tools](#smart-hybrid-20-on-multiple-projects)
+## Install the plugin preview
+
+**Already using standalone?** Keep it active until you have tested the plugin in
+a separate Codex home. Follow the [migration and recovery guide](docs/accelerator.md#migration-and-recovery)
+before changing your normal registration. Edition 2.1 remains the validated standalone baseline.
+
+For a new installation, use a current Codex CLI, Python 3.11+ available as
+`python`, Git and Ollama. On Windows use the real Python executable on PATH.
+On Linux ensure `python` resolves to Python 3.11 or newer. Register this
+community marketplace once from a terminal.
+
+```sh
+codex plugin marketplace add statist1c/codex-multi-agent-config --ref main
+codex plugin add codex-local-accelerator@statist1c-local
+codex plugin list
+```
+
+1. Refresh Plugins or restart Codex after finishing current work. Open a project.
+2. Ask **Open Accelerator for this project**. If the conversation has no interactive card,
+   ask **Use open_local_panel for this project**. This opens a private local browser window.
+3. Choose **Start Server** and **Run Diagnostics**. Ollama must already have a
+   tool-capable local model. Download `gpt-oss:20b` explicitly only if you want the roughly 14 GB download.
+4. In **Projects**, review the full path and choose **Add Current Project**.
+   Enable writes or named test profiles separately and select **Save Project**.
+5. Ask **Use Smart Hybrid to inspect this project and summarize the test layout**.
+   Verify the tool call and check **Statistics**. Automatic routing is advisory.
+
+![Live Windows browser panel on the RTX 5080 Laptop GPU](docs/overview.png)
+
+The Desktop-bundled CLI discovered the installed plugin and executed local inference.
+The screenshot shows the tested Edge interface. Native Desktop widget rendering,
+Plugins tab placement and automatic tool selection in ordinary chats remain unverified.
+
+[Control panel and security](docs/accelerator.md) · [Windows standalone setup](#windows-quick-start)
+· [Linux](#linux-and-direct-python) · [2.2 validation and 2.1 evaluation](docs/windows-validation.md#smart-hybrid-22-preview)
 
 **Windows defaults** are Smart Hybrid, `gpt-oss:20b`, a 16K context budget
 and one read-only worker. File edits require explicit opt-in.
@@ -22,7 +56,7 @@ also made mistakes, including summing the wrong column in a log.
 retests. Automatic tool selection in Desktop chats and changes to five-hour
 or weekly Codex allowances were not measured.
 
-## Smart Hybrid 2.1 production setup
+## Standalone production preset
 
 On the tested RTX 5080 Laptop GPU with 32 GB RAM, use **32K serving capacity,
 one worker and adaptive reasoning**. Start small tasks at 8K or 16K. In the
@@ -40,7 +74,7 @@ you omit `-Workspace`. New projects are read-only unless enabled individually.
 # First installation only
 $project = 'D:\Projects\Example'
 .\install.ps1 -Production -WindowsSandbox mxc -Workspace $project -OllamaHost http://127.0.0.1:11435 -DryRun
-.\install.ps1 -Production -Workspace $project -OllamaHost http://127.0.0.1:11435
+.\install.ps1 -Production -WindowsSandbox mxc -Workspace $project -OllamaHost http://127.0.0.1:11435
 .\install.ps1 -ListWorkspaces
 .\diagnostics.ps1
 ```
@@ -84,8 +118,7 @@ dependencies. A build profile is separate from edit publication.
 The bridge compares file bytes and modes, Git status and index flags before
 publication. Staged, unstaged, ignored and untracked paths are protected.
 A proposal touching a dirty path or unexpected file is withheld as a whole.
-Without a scope, deletions and edits to existing non-Git files are withheld.
-Clean tracked files can still be edited with legacy calls. New files are
+The 2.2 MCP bridge requires explicit scope for every write. New files are
 created exclusively. Renames are inferred only for identical content.
 Concurrent external edits remain a risk. Publication is per file and can
 stop midway. Never rely on configuration rollback to undo source edits.
@@ -110,8 +143,8 @@ minutes. File evidence is kept out of the statistics database.
 
 Use `operation=profile`, `profile=unittest` and the exact approved project
 root. Only select a profile after reviewing the project scripts. The profile
-list replaces that root's previous list. Legacy `operation=tests` remains
-available with `-Tools` for read-only unittest discovery. No free-form shell
+list replaces that root's previous list. Approve the unittest profile and
+enable tools for `operation=tests` and `verify=tests`. No free-form shell
 arguments are accepted.
 
 | Profile | Fixed action and constraints |
@@ -186,15 +219,19 @@ packages. If your script policy blocks PowerShell scripts, use the
 ### 2. Start local inference
 
 If your local server already runs with the desired settings, leave it running.
-Otherwise, quit the Ollama tray app to free the default port and run the
-following in a **second PowerShell window**. Keep this window open.
+For background operation, proceed to step 3 and use **Start Server** in
+the panel before diagnostics. To keep the tray app separate, choose a free
+dedicated loopback port and the existing model folder during installation.
+
+For manual foreground troubleshooting only, free the default port and run
+the following in a second PowerShell window. Keep that window open during the test.
 These settings last for this process only. To reuse models stored on another
 drive, set `OLLAMA_MODELS` to the directory containing `blobs` and `manifests`
 before starting the server.
 
 ```powershell
 # Optional example for a model library on another drive
-# $env:OLLAMA_MODELS = 'D:\Codex\Ollama\models'
+# $env:OLLAMA_MODELS = 'D:\Models\Ollama'
 $env:OLLAMA_HOST = '127.0.0.1:11434'
 $env:OLLAMA_CONTEXT_LENGTH = '16384'
 $env:OLLAMA_NUM_PARALLEL = '1'
@@ -214,6 +251,7 @@ up changed files and merges the bridge registration and delegation policy.
 
 ```powershell
 .\install.ps1 -Workspace $project
+# If offline, double-click Open-Accelerator.pyw and choose Start Server.
 .\diagnostics.ps1
 # Optional short benchmark with one initial and two warm requests
 .\benchmark.ps1 -Contexts 16384,16384,16384
@@ -244,7 +282,7 @@ Restart Codex after changes.
 .\install.ps1 -Mode smart -Model gpt-oss:20b -Context 16384 -Workers 1 -TimeoutSec 900
 .\install.ps1 -AllowWrite                 # opt in for the primary root
 .\install.ps1 -ReadOnly                   # disable edits on the primary root
-.\install.ps1 -CodexHome 'D:\Codex Home' -Workspace 'D:\Work\Project A' -DryRun
+.\install.ps1 -CodexHome 'D:\Custom Home' -Workspace 'D:\Work\Project A' -DryRun
 ```
 
 - All scripts honor `-CodexHome`, then `CODEX_HOME`, then `~/.codex`. Set
@@ -284,7 +322,7 @@ $logs = 'D:\Projects\Diagnostics'
 .\diagnostics.ps1
 ```
 
-Restart Codex after changes. Open the **individual project** and try one of
+Restart Codex after installer changes. Panel grants apply on the next request. Open the **individual project** and try one of
 these requests with synthetic or non-sensitive data.
 
 > Use inspect_workspace to summarize events.log for level=ERROR and sum
@@ -384,7 +422,7 @@ when tools are enabled. Check for partial edits before retrying.
 | `success` | Report returned, correctness unchecked. Look for `cache_hit`. |
 | `verified` | Named check passed. Syntax or whitespace checks alone cannot establish behavior. |
 | `needs_review` | Failed command, missing evidence, unavailable or failed check. Review even if later steps worked. |
-| `partial` | Report clipped or context uncertain. Split the input. |
+| `partial` | Check for partial publication first. Reports may also be clipped or context uncertain. |
 | `escalate` | Local correction exhausted. The primary should review. No automatic forwarding. |
 | `failed`, `timeout`, `cancelled` | No reliable final report. Inspect any edits. |
 

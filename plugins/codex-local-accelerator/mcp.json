@@ -1,0 +1,17 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "ollama_bridge": {
+      "type": "stdio",
+      "command": "python",
+      "args": [
+        "-I",
+        "-B",
+        "-S",
+        "${PLUGIN_ROOT}/runtime/ollama_bridge.py",
+        "--plugin"
+      ],
+      "cwd": "${PLUGIN_ROOT}"
+    }
+  }
+}

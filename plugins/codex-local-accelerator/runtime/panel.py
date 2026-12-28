@@ -1,0 +1,272 @@
+"""Shared panel controller. MCP apps and a short-lived, authenticated browser fallback."""
+import ctypes
+import datetime
+import http.server
+import json
+import os
+from pathlib import Path
+import platform
+import secrets
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import control
+import profiles
+import service
+import shortcuts
+from local import hardware, statistics
+from runtime import WINDOWS, HIDDEN, codex_binary, executable, lease
+from worker import Worker
+
+RESOURCE = dict(uri="ui://accelerator/dashboard-v2.html", name="Local Accelerator",
+                mimeType="text/html;profile=mcp-app")
+POLICY = {"smart": "Use deterministic tools for exact work and local inference for substantial routine work.",
+          "hybrid": "Prefer the primary model. Use local fallback when requested or constrained.",
+          "max": "Prefer local processing for all suitable routine work. Verify the result."}
+STARTED = int(time.time())
+
+
+def html():
+    return Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
+
+
+def activity(state, prefix="worker"):
+    busy = 0
+    for i in range(8):
+        try:
+            with lease(state / f"{prefix}-{i}.lock"):
+                pass
+        except BlockingIOError:
+            busy += 1
+    # Exclusive actions reserve every slot.
+    return busy
+
+
+def usage(state, period="all", project=None):
+    today = datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    since = {"all": 0, "session": STARTED, **{
+        str(n): int((today-datetime.timedelta(days=n-1)).timestamp()) for n in (1, 7, 30)}}[period]
+    data = statistics(state, since=since, project=project)
+    summary = data.get("summary", {})
+    outcomes = summary.get("outcomes", {})
+    summary.update(delegations=data.get("delegations", 0),
+                   successful=sum(outcomes.get(k, 0) for k in ("verified", "success")),
+                   worker_seconds=round(sum(data.get(k, {}).get("seconds") or 0 for k in
+                       ("success", "verified", "needs_review", "timeout", "partial", "failed", "cancelled", "escalate")), 3))
+    return summary
+
+
+def diagnose(worker):
+    result = dict(os=platform.platform(), python=sys.version.split()[0], ollama=bool(executable("ollama")),
+                  sandbox=worker.windows_sandbox if WINDOWS else "Linux", desktop=None)
+    try:
+        binary = codex_binary(worker.override)
+        result["cli"] = subprocess.check_output([binary, "--version"], timeout=8, creationflags=HIDDEN,
+                                                stderr=subprocess.DEVNULL, text=True).strip()[:100]
+        if WINDOWS:
+            shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+            result["desktop"] = subprocess.check_output([str(shell), "-NoProfile", "-NonInteractive",
+                "-Command", "(Get-AppxPackage OpenAI.Codex | Select-Object -First 1).Version.ToString()"],
+                timeout=10, creationflags=HIDDEN, stderr=subprocess.DEVNULL, text=True).strip()
+    except (ValueError, OSError, subprocess.SubprocessError):
+        result["guidance"] = "Check CLI and Desktop installation. Run codex --version."
+    try:
+        limits = {}
+        worker.api.verify(worker.model, limits=limits)
+        result.update(tools_supported=True, **limits)
+    except ValueError as exc:
+        result["model_check"] = str(exc)
+    return result
+
+
+class Panel:
+    def __init__(self, state, plugin=None):
+        self.state, self.plugin = control.safe_dir(state), plugin
+        self.last_error = None
+
+    def worker(self):
+        values, revision = control.load(self.state)
+        worker = Worker(self.state, values)
+        worker.registration = self.plugin
+        return worker, revision
+
+    def status(self, cwd=None):
+        w, _ = self.worker()
+        active = self.plugin is None or control.registered(self.state, self.plugin)
+        data = dict(enabled=active and w.values.get("enabled", True), registered=active,
+                    online=bool(service.online(w.api)), model=w.model,
+                    auto_start=w.values.get("auto_start", False), paused=(self.state/"paused").exists())
+        if cwd:
+            if not Path(cwd).is_absolute():
+                raise ValueError("Provide the absolute project directory")
+            try:
+                scoped = w.for_request({"cwd": cwd})
+                mode = scoped.values.get("mode", "smart")
+                data.update(mode=mode, policy=POLICY[mode], tools=scoped.tools, context=scoped.context,
+                            write=scoped.projects[next(p for p in scoped.projects if Path(cwd).is_relative_to(p))])
+            except (OSError, ValueError):
+                data.update(enabled=False, policy="Skip local work in this project.")
+        return data
+
+    def snapshot(self, cwd=None, period="all", project=None):
+        w, rev = self.worker()
+        values = {**control.DEFAULTS, **w.values}
+        state, api = self.state, w.api
+        version = service.online(api)
+        data = dict(revision=rev, endpoint=api.url, version=version, paused=(state/"paused").exists(),
+                    owner=service.ownership(state, api), models=[], loaded=[], cwd=cwd,
+                    hardware=hardware(), error=self.last_error, slots=activity(state), tasks=activity(state, "task"),
+                    login=(state/"login.json").exists(), shortcuts=(state/"shortcuts.json").exists(),
+                    windows=WINDOWS, settings={k: values[k] for k in control.GLOBAL},
+                    sandbox=w.windows_sandbox, profiles=list(profiles.PROFILES),
+                    installation="Plugin" if control.registered(state, True) else "Standalone",
+                    stats=usage(state, period, project), projects=[])
+        if version:
+            data.update(models=api.models(), loaded=[item.get("name") for item in api.request("ps")["models"]],
+                        **api.residency(w.model))
+        elif service.listening(api.port):
+            data["error"] = "Endpoint busy or incompatible"
+        for root, writable in w.projects.items():
+            prefs = dict(control.controls(values, root))
+            key = control.project_id(root)
+            data["projects"].append(dict(id=key, path=str(root), name=root.name, write=writable,
+                enabled=prefs.pop("enabled", True), overrides=prefs, profiles=w.profiles.get(str(root), []),
+                tasks=usage(state, period, key)["delegations"]))
+        return data
+
+    def perform(self, request, cwd=None, embedded=False):
+        action = request.get("action", "refresh")
+        changes = request.get("changes", {})
+        w, revision = self.worker()
+        result = None
+        try:
+            if action == "diagnostics":
+                result = diagnose(w)
+            elif action != "refresh":
+                if request.get("revision") != revision:
+                    raise ValueError("Stale settings. Refresh before continuing.")
+                w.current()
+                if embedded:
+                    # Tool visibility is a client hint, never a permission boundary.
+                    if not WINDOWS:
+                        raise ValueError("Use open_local_panel for changes on Linux")
+                    prompt = f"Approve {action} on {w.api.url}?\n{json.dumps(changes, ensure_ascii=True, indent=1)}"
+                    if len(prompt) > 1600 or ctypes.windll.user32.MessageBoxW(
+                            None, prompt, "Codex Local Accelerator", 0x10134) != 6:
+                        raise ValueError("Approval declined")
+                if action in ("settings", "project", "add", "remove"):
+                    control.save(self.state, revision, action, changes)
+                    result = "Saved. New requests use these settings."
+                elif action in ("login", "shortcuts"):
+                    result = shortcuts.update(self.state, action == "login", changes["enabled"])
+                elif action in ("start", "stop", "restart", "free", "benchmark"):
+                    result = service.action(w, action)
+                else:
+                    raise ValueError("Unknown panel action")
+                self.last_error = None
+            return dict(self.snapshot(cwd, request.get("period", "all"), request.get("project")), result=result)
+        except ValueError as exc:
+            self.last_error = str(exc)
+            raise
+
+
+def browser(panel, cwd=None, *, block=False, launch=webbrowser.open):
+    if getattr(panel, "browser_thread", None) and panel.browser_thread.is_alive():
+        panel.browser_stop.set()
+    closed = threading.Event()
+    panel.browser_stop = closed
+    token = secrets.token_urlsafe(32)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(4)
+
+        def reply(self, body, mime):
+            data = body.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", mime+"; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; "
+                             "style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if self.path != "/" or self.headers.get("Host") != host:
+                return self.send_error(404)
+            self.reply(html(), "text/html")
+
+        def do_POST(self):
+            if (self.path != "/action" or self.headers.get("Host") != host
+                    or self.headers.get("Origin") != origin or not secrets.compare_digest(
+                        self.headers.get("Authorization", "").encode(), ("Bearer "+token).encode())):
+                return self.send_error(403)
+            try:
+                n = int(self.headers["Content-Length"])
+                if not 0 < n <= 16384:
+                    return self.send_error(413)
+                result = panel.perform(json.loads(self.rfile.read(n)), cwd)
+            except ValueError as exc:
+                result = {"failure": str(exc)}
+            except Exception:
+                result = {"failure": "Local operation failed. Refresh or check diagnostics."}
+            self.reply(json.dumps(result), "application/json")
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    host = f"127.0.0.1:{server.server_port}"
+    origin = "http://" + host
+    server.timeout = 1
+
+    def run():
+        with server:
+            end = time.monotonic()+1800
+            while not closed.is_set() and time.monotonic() < end:
+                server.handle_request()
+
+    thread = threading.Thread(target=run, daemon=True)
+    panel.browser_thread = thread
+    thread.start()
+    if not launch(origin+"/#"+token):
+        closed.set()
+        raise ValueError("No desktop browser available")
+    if block:
+        thread.join()
+
+
+def command(state, action):
+    if action in ("remove-login", "remove-shortcuts"):
+        return shortcuts.update(state, action == "remove-login", False)
+    active = control.registered(state, True)
+    if not active and not control.registered(state, False):
+        raise ValueError("Install or upgrade to 2.2 before opening this panel")
+    panel = Panel(state, active)
+    if action == "panel":
+        browser(panel, block=True)
+        return
+    result = panel.snapshot() if action == "status" else service.action(panel.worker()[0], action)
+    if sys.stdout:
+        print(json.dumps(result, indent=2))
+    elif action != "auto":
+        ctypes.windll.user32.MessageBoxW(None, str(result), "Local AI", 0)
+
+
+if __name__ == "__main__":
+    try:
+        command(Path(sys.argv[2]), sys.argv[1])
+    except Exception as error:
+        if WINDOWS and sys.argv[1] != "auto":
+            ctypes.windll.user32.MessageBoxW(None, str(error), "Local AI", 16)
+        else:
+            raise

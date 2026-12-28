@@ -274,7 +274,7 @@ def sample_hardware():
         thread.join()
 
 
-def statistics(state, kind=None, metrics=None):
+def statistics(state, kind=None, metrics=None, *, since=0, project=None):
     """Keep anonymous numbers only. Aggregate by kind without conflating benchmarks."""
     database = state / "statistics.sqlite3"
     if kind is None and not database.exists():
@@ -286,6 +286,11 @@ def statistics(state, kind=None, metrics=None):
             db.execute("INSERT INTO events VALUES (?, ?, ?)", (int(time.time()), kind, json.dumps(metrics)))
             db.commit()
             return
+        if since or project:
+            # SQLite temporary objects shadow main.events only on this connection.
+            db.execute("CREATE TEMP TABLE events AS SELECT * FROM main.events WHERE at >= ? "
+                       "AND (? IS NULL OR json_extract(data, '$.project')=?) ORDER BY rowid",
+                       (since, project, project))
         rows = db.execute("""
             SELECT kind, count(*), round(sum(json_extract(data, '$.seconds')),3),
                    sum(json_extract(data, '$.input_tokens')), sum(json_extract(data, '$.output_tokens')),
@@ -327,10 +332,11 @@ def statistics(state, kind=None, metrics=None):
             round(avg(json_extract(data,'$.load_ms')),2), max(json_extract(data,'$.peak_gpu_percent')),
             max(json_extract(data,'$.peak_vram_used_mib')), max(json_extract(data,'$.peak_ram_used_mib')),
             round(avg(json_extract(data,'$.verified')),4),count(json_extract(data,'$.verified')),
-            round(avg(json_extract(data,'$.preload_ms')),2)""" + where).fetchone()
+            round(avg(json_extract(data,'$.preload_ms')),2),
+            round(sum(json_extract(data,'$.generation_wall_seconds')),3)""" + where).fetchone()
         summary = dict(zip(("average_seconds", "input_tokens", "output_tokens", "retries", "cache_hits",
                             "mean_load_ms", "peak_gpu_percent", "peak_vram_mib", "peak_ram_mib",
-                            "verification_pass_fraction", "checks", "mean_preload_ms"), row))
+                            "verification_pass_fraction", "checks", "mean_preload_ms", "generation_wall_seconds"), row))
         for field in ("reasoning", "context"):
             summary[field] = {str(k): n for k,n in db.execute(
                 f"SELECT json_extract(data,'$.{field}'), count(*)" + where + " GROUP BY 1") if k is not None}

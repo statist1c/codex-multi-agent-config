@@ -102,7 +102,7 @@ class Lifecycle(Base):
                 raise PermissionError("test")
             replace(path, data)
 
-        with patch.object(manage, "replace", fail), self.assertRaises(PermissionError):
+        with patch("storage.replace", fail), self.assertRaises(PermissionError):
             self.invoke()
         self.assertEqual(self.config.read_bytes(), self.original)
         self.assertEqual(self.agents.read_bytes(), "Потребител".encode())
@@ -132,7 +132,7 @@ class Lifecycle(Base):
             self.assertEqual(result["protocolVersion"], "2025-11-25")
             process.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
             listing = request(2, "tools/list", {})
-            self.assertEqual(len(listing["tools"]), 6)
+            self.assertEqual(len(listing["tools"]), 11)
             self.assertNotIn("cacheScope", listing)
             models = request(3, "tools/call", {"name": "list_ollama_models"})
             self.assertEqual(models["structuredContent"]["models"], ["gpt-oss:20b"])

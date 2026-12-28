@@ -1,5 +1,6 @@
 """Validated worker requests. Only the installer controls the trust boundary."""
 
+import control
 import changes
 import checks
 import re
@@ -129,14 +130,19 @@ class Worker:
         self.evidence = {}
         self.lock = threading.Lock()
         self.settings = settings.copy() if (state / "settings.json").exists() else None
-        self.projects = registry(state, settings)
+        self.projects = registry(state, settings) if settings.get("workspace") else {}
+        self.values = settings
+        self.registration = None
+        self.project = None
         self.profiles = settings.get("profiles", {})
-        self.root = next(iter(self.projects))
+        self.root = next(iter(self.projects), None)
         self.write = any(self.projects.values())
         self.tools = settings.get("tools") is True
         self.sessions = settings.get("sessions") is True
         self.corrections = integer(settings.get("corrections", 0), 0, 2)
         self.keep_alive = integer(settings.get("keep_alive", 300), 1, 3600)
+        if not settings.get("idle", True):
+            self.keep_alive = -1
         self.reasoning = settings.get("reasoning", "auto")
         if self.reasoning not in ("auto", "low", "medium", "high"):
             raise ValueError("Invalid reasoning level")
@@ -150,6 +156,21 @@ class Worker:
             raise ValueError("Invalid Windows sandbox")
         self.api = Ollama(settings.get("host", DEFAULT_HOST))
 
+    def for_request(self, args):
+        """Apply project defaults in a request-local snapshot, never to siblings."""
+        cwd = self.directory(args)
+        root = next(r for r in self.projects if cwd.is_relative_to(r))
+        prefs = control.controls(self.values, root)
+        values = {**self.values, **{k: prefs[k] for k in control.OVERRIDES if k in prefs}}
+        scoped = Worker(self.state, values)
+        scoped.registration = self.registration
+        scoped.settings = self.settings
+        scoped.project = control.project_id(root)
+        scoped.evidence, scoped.lock = self.evidence, self.lock
+        if args.get("context", 0) > scoped.context:
+            raise ValueError("Requested context exceeds project budget")
+        return scoped
+
     def directory(self, args):
         cwd = Path(args.get("cwd") or ".")
         write = args.get("sandbox") == "workspace-write"
@@ -159,6 +180,9 @@ class Worker:
             cwd = self.root / cwd
         for root, writable in self.projects.items():
             if cwd.is_relative_to(root):
+                if (not self.values.get("enabled", True)
+                        or not control.controls(self.values, root).get("enabled", True)):
+                    raise ValueError("Local acceleration disabled")
                 if write and not writable:
                     raise ValueError("Sandbox unavailable for this project")
                 if any(checks.blocked(p) for p in cwd.relative_to(root).parts):
@@ -167,6 +191,8 @@ class Worker:
         raise ValueError("Outside trusted workspaces")
 
     def current(self):
+        if self.registration is not None and not control.registered(self.state, self.registration):
+            raise ValueError("Registration changed. Refresh Codex.")
         if self.settings is not None:
             current = self.state / "settings.json"
             if not current.exists() or json.loads(current.read_bytes()) != self.settings:
@@ -183,13 +209,13 @@ class Worker:
             if op in checks.OPS:
                 with contextlib.suppress(sqlite3.Error):
                     statistics(self.state, "deterministic", {
-                        "operation": op, "seconds": round(time.monotonic()-started, 3),
+                        "project": self.project, "operation": op, "seconds": round(time.monotonic()-started, 3),
                         "passed": result is not None and result.get("passed", True)})
 
     def _inspect(self, args, stop):
         if not self.tools or os.getenv("OLLAMA_BRIDGE_WORKER"):
             raise ValueError("Local tools unavailable")
-        with worker_slot(self.state, self.limit, args["operation"] == "profile"):
+        with worker_slot(self.state, 8 if args["operation"] == "profile" else self.limit, args["operation"] == "profile"):
             self.current()
             cwd = self.directory(args)
             if args["operation"] == "evidence":
@@ -234,9 +260,14 @@ class Worker:
             report = str(exc)
         except (OSError, KeyError, TypeError, sqlite3.Error):
             report = "Worker unavailable. Check diagnostics, permissions and workspace."
+        if self.project:
+            metrics["project"] = self.project
         paths = metrics.pop("_paths", {})
         model = metrics.pop("_model", None)
         cwd = metrics.pop("_cwd", None)
+        if paths.get("applied") and "changes" not in paths:
+            metrics["partial_publication"] = len(paths["applied"])
+            status = "partial"
         metrics["seconds"] = round(time.monotonic() - start, 3)
         try:
             statistics(self.state, status, metrics)
@@ -342,7 +373,12 @@ class Worker:
             raise ValueError("Sessions are for read-only exploration only")
         metrics.update(category=category, reasoning=effort, context=context, retries=0,
                        verification=verify, cache_hit=False)
-        with worker_slot(self.state, self.limit, write) as held:
+        if self.values.get("auto_start"):
+            import service
+            self.current()
+            if not service.online(self.api):
+                service.action(self, "auto")
+        with worker_slot(self.state, 8 if write else self.limit, write) as held:
             self.current()
             checks.checkpoint(cancel, deadline)
             identity = {} if "session" in args else None
@@ -376,7 +412,7 @@ class Worker:
             metrics["warm"] = loaded == capacity if "server_context" in metrics else loaded >= context
             if not metrics["warm"]:
                 # Changing allocation must not evict another in-flight reader.
-                guard = contextlib.nullcontext() if write else worker_slot(self.state, self.limit, True, held)
+                guard = contextlib.nullcontext() if write else worker_slot(self.state, 8, True, held)
                 with guard:
                     before = time.monotonic()
                     load = self.api.allocate(model, capacity, self.keep_alive, deadline, cancel)
@@ -397,7 +433,8 @@ class Worker:
                 def run(directory):
                     return self.turn(binary, directory, model, context, effort, sandbox, prompt, deadline, cancel)
                 report, turn = (changes.propose(self, cwd, scope, run, cancel, deadline, metrics["_paths"],
-                                                args.get("target") if verify == "syntax" else None)
+                                                args.get("target") if verify == "syntax" else None,
+                                                verify, args.get("target"))
                                 if write else run(cwd))
                 if "_reads" in turn:
                     metrics["_paths"]["observed_reads"] = sorted(turn.pop("_reads"))
@@ -405,7 +442,7 @@ class Worker:
                     metrics.update(turn)
                     raise ValueError("Worker returned no report. Check context and sandbox setup.")
                 for key, value in turn.items():
-                    if key.endswith("_tokens") or key in ("samples", "failed_commands"):
+                    if key.endswith("_tokens") or key in ("samples", "failed_commands", "generation_wall_seconds"):
                         metrics[key] = metrics.get(key, 0) + value
                     elif key.startswith("peak_"):
                         metrics[key] = max(metrics.get(key, 0), value)
@@ -468,11 +505,12 @@ class Worker:
             last = scratch / "report.txt"
             cmd = command(binary, model, context, sandbox, last, self.windows_sandbox, effort)
             cmd[2:2] = ["--cd", str(cwd)]
+            started = time.monotonic()
             with tempfile.TemporaryFile(dir=scratch) as events:
                 with sample_hardware() as peaks:
                     code = run_tree(cmd, cwd, environment(home, self.api.url), prompt,
                                     events, deadline, cancel)
-                metrics = {**peaks, **usage(events, cwd)}
+                metrics = {**peaks, **usage(events, cwd), "generation_wall_seconds": round(time.monotonic()-started, 3)}
             if code or not last.is_file():
                 if metrics.get("context_warning"):
                     return None, metrics
@@ -481,5 +519,6 @@ class Worker:
             with last.open(encoding="utf-8", errors="replace") as stream:
                 report = stream.read(4097).strip()
             if not report:
-                raise ValueError("Worker returned an empty report")
+                metrics["empty_report"] = True
+                return None, metrics
             return report, metrics

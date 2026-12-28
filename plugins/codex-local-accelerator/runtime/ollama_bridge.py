@@ -11,12 +11,14 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import control
+import panel
 import profiles
 import checks
 from local import statistics
 from worker import Worker, CATEGORIES
 
-INFO = {"name": "ollama-bridge", "version": "2.1.0"}
+INFO = {"name": "ollama-bridge", "version": "2.2.0"}
 MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
@@ -93,9 +95,26 @@ def valid(spec, value):
 
 
 class Server:
-    def __init__(self, worker):
+    def __init__(self, worker, controller=None):
+        self.controller = controller
         self.worker = worker
         self.tools = {spec["name"]: spec for spec in catalog(worker)}
+        if controller:
+            # Stable schemas across live permission changes. Dispatch checks every grant.
+            import copy
+            schema = copy.copy(worker)
+            schema.write = schema.tools = schema.sessions = True
+            schema.corrections = 2
+            optional = {"cwd": {"type": "string", "maxLength": 1024}}
+            dashboard = tool("open_accelerator_dashboard", "Render local controls. Pass current absolute cwd.", optional)
+            dashboard["_meta"] = {"ui": {"resourceUri": panel.RESOURCE["uri"]}}
+            action = tool("accelerator_panel_action", "Interactive panel only. Changes require desktop confirmation.",
+                          {**optional, "request": {"type": "string", "maxLength": 16384}}, ["request"])
+            action["_meta"] = {"ui": {"visibility": ["app"]}}
+            status = tool("get_accelerator_status", "Check local availability and policy. Pass absolute cwd.", optional)
+            status["annotations"] = {"readOnlyHint": True}
+            launch = tool("open_local_panel", "Open a private local browser panel on user request.", optional)
+            self.tools = {spec["name"]: spec for spec in (*catalog(schema), dashboard, action, status, launch)}
         self.lock = threading.RLock()
         self.pending = {}
         self.silent = set()
@@ -126,18 +145,45 @@ class Server:
             return True
 
     def call(self, name, args, stop):
+        worker = self.worker
+        if self.controller:
+            ctl = self.controller
+            cwd = args.get("cwd")
+            if name == "get_accelerator_status":
+                return tool_result(ctl.status(cwd))
+            if name == "open_local_panel":
+                panel.browser(ctl, cwd)
+                return tool_result({"opened": True, "expires_minutes": 30})
+            if name in ("open_accelerator_dashboard", "accelerator_panel_action"):
+                request = json.loads(args.get("request", "{}"))
+                view = ctl.perform(request, cwd, embedded=True)
+                result = tool_result({"online": bool(view["version"]), "panel": "Local Accelerator"})
+                result["_meta"] = {"dashboard": view}
+                return result
+            worker = ctl.worker()[0]
+            worker.evidence, worker.lock = self.worker.evidence, self.worker.lock
+            if name in ("inspect_workspace", DELEGATE):
+                worker.current()
+                if not cwd or not Path(cwd).is_absolute():
+                    raise ValueError("Provide the approved absolute cwd")
+                if args.get("sandbox") == "workspace-write" and not args.get("expected_files"):
+                    raise ValueError("List every expected file for a local edit")
+                worker = worker.for_request(args)
+                if (args.get("operation") == "tests" or args.get("verify") == "tests") and (
+                        "unittest" not in worker.profiles.get(str(Path(cwd)), [])):
+                    raise ValueError("Approve unittest for this exact project root first")
         if name == "inspect_workspace":
-            data = self.worker.inspect(args, stop)
+            data = worker.inspect(args, stop)
             return tool_result(data, data.get("passed") is False)
         if name == DELEGATE:
-            data = self.worker.execute(args, stop)
+            data = worker.execute(args, stop)
             # A worker can recover after a shell error. Preserve the final report and
             # flag it for review without suggesting an automatic retry of edits.
             return tool_result(data, data["status"] not in ("success", "needs_review", "verified", "partial"))
         if name == "list_ollama_models":
-            return tool_result({"models": self.worker.api.models()})
+            return tool_result({"models": worker.api.models()})
         if name == "ollama_health":
-            return tool_result(self.worker.health())
+            return tool_result(worker.health())
         if name == "cancel_worker":
             return tool_result({"cancel_requested": self.cancel(args["request_id"])})
         if name == "record_cloud_escalation":
@@ -153,7 +199,12 @@ class Server:
 
     def dispatch(self, key, name, args, modern, stop):
         try:
-            result = self.call(name, args, stop)
+            if name in ("inspect_workspace", DELEGATE):
+                from runtime import worker_slot
+                with worker_slot(self.worker.state, 8, False, prefix="task"):
+                    result = self.call(name, args, stop)
+            else:
+                result = self.call(name, args, stop)
         except (InterruptedError, TimeoutError):
             result = tool_result({"error": "Operation cancelled or timed out"}, True)
         except ValueError as exc:
@@ -190,15 +241,23 @@ class Server:
             requested = params.get("protocolVersion")
             self.legacy = requested if requested in LEGACY else LEGACY[0]
             return self.send(key, {"protocolVersion": self.legacy, "serverInfo": INFO,
-                                   "capabilities": {"tools": {}}})
+                                   "capabilities": {"tools": {}, "resources": {}}})
         if method == "server/discover":
             return self.send(key, {**CACHE_HINTS, "supportedVersions": [MODERN, *LEGACY],
                                    "_meta": {"io.modelcontextprotocol/serverInfo": INFO},
-                                   "capabilities": {"tools": {}}}, modern=True)
+                                   "capabilities": {"tools": {}, "resources": {}}}, modern=True)
         if method == "ping":
             return self.send(key, {}, modern=modern)
         if not modern and not self.legacy:
             return self.error(key, -32600, "Initialize or supply protocol version")
+        if method == "resources/list":
+            return self.send(key, {"resources": [panel.RESOURCE]}, modern=modern)
+        if method == "resources/templates/list":
+            return self.send(key, {"resourceTemplates": []}, modern=modern)
+        if method == "resources/read":
+            if params.get("uri") != panel.RESOURCE["uri"]:
+                return self.error(key, -32002, "Unknown resource")
+            return self.send(key, {"contents": [{**panel.RESOURCE, "text": panel.html()}]}, modern=modern)
         if method == "tools/list":
             listing = {"tools": list(self.tools.values())}
             if modern:
@@ -241,4 +300,7 @@ if __name__ == "__main__":
     if os.getenv("OLLAMA_BRIDGE_WORKER"):
         sys.exit("Nested delegation disabled")
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
-    Server(Worker(HERE, json.loads((HERE / "settings.json").read_bytes()))).serve()
+    plugin = sys.argv[1:] == ["--plugin"]
+    state = control.safe_dir(control.plugin_state(HERE) if plugin else HERE)
+    controller = panel.Panel(state, plugin)
+    Server(controller.worker()[0], controller).serve()

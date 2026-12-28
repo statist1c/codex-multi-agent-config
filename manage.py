@@ -2,20 +2,17 @@
 
 import argparse
 import contextlib
-from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
-import stat
 import sys
-import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT / "mcp"))
+sys.path.insert(0, str(ROOT / "plugins/codex-local-accelerator/runtime"))
 from local import DEFAULT_CONTEXT, DEFAULT_HOST, DEFAULT_MODEL, Ollama, hardware, statistics
 from runtime import codex_binary, executable, lease, worker_slot
+import control
 import sessions
 import profiles
 import projects
@@ -25,7 +22,7 @@ from worker import Worker, workspace
 STATE = "ollama-bridge"
 ARCHIVE = "ollama-bridge-backups"
 SHARED = ("config.toml", "AGENTS.md")
-MODULES = ("ollama_bridge.py", "local.py", "worker.py", "runtime.py", "workloads.py", "projects.py", "checks.py", "sessions.py", "changes.py", "profiles.py")
+MODULES = ("ollama_bridge.py", "local.py", "worker.py", "runtime.py", "workloads.py", "projects.py", "checks.py", "sessions.py", "changes.py", "profiles.py", "storage.py", "control.py", "service.py", "shortcuts.py", "panel.py", "dashboard.html")
 POLICIES = {"smart": "AGENTS.smart.md", "max": "AGENTS.md", "hybrid": "AGENTS.hybrid.md"}
 ROLES = ("default", "explorer", "worker")
 FILES = (*SHARED, *(f"agents/{name}.toml" for name in ROLES),
@@ -33,44 +30,7 @@ FILES = (*SHARED, *(f"agents/{name}.toml" for name in ROLES),
 OWNER = f"{STATE}/installed.json"
 
 
-def read(path):
-    if path.is_symlink() or getattr(path.lstat() if path.exists() else None,
-                                    "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-        raise ValueError(f"Refusing linked file {path.name}")
-    if path.exists() and path.stat().st_nlink != 1:
-        raise ValueError(f"Refusing hard-linked file {path.name}")
-    return path.read_bytes() if path.exists() else None
-
-
-def digest(data):
-    return hashlib.sha256(data).hexdigest() if data is not None else None
-
-
-def replace(path, data):
-    if data is None:
-        path.unlink(missing_ok=True)
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
-        temporary = Path(out.name)
-        try:
-            out.write(data)
-            out.flush()
-            os.fsync(out.fileno())
-        except BaseException:
-            out.close()
-            temporary.unlink(missing_ok=True)
-            raise
-    try:
-        if path.exists():
-            temporary.chmod(stat.S_IMODE(path.stat().st_mode))
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def encode(value):
-    return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode()
+from storage import digest, encode, read, replace, transaction
 
 
 def block(name, body):
@@ -83,11 +43,30 @@ def block(name, body):
 def base_file(name, current, previous):
     content = current or b""
     content.decode("utf-8-sig")
-    if previous:
+    if previous and name in previous["blocks"]:
         managed = previous["blocks"][name].encode()
-        if content.count(managed) != 1:
+        if content.count(managed) == 1:
+            content = content.replace(managed, b"", 1)
+        elif name == "config.toml":
+            # The Codex CLI can append new tables *before* a trailing comment.
+            # Accept only untouched owned bytes and independently parseable tables.
+            prefix, end = managed.rsplit(b"# END", 1)
+            end = b"# END" + end
+            head, found, tail = content.partition(prefix)
+            added, closed, rest = tail.partition(end)
+            if (not found or not closed or not added.lstrip().startswith(b"[")
+                    or not config(added) or "mcp_servers" in config(added)):
+                raise ValueError("Managed block changed in config.toml. Review it before continuing.")
+            candidate = head + b"\n" + added + rest
+            expected = config(content)
+            expected["mcp_servers"].pop("ollama_bridge")
+            if not expected["mcp_servers"] and "mcp_servers" not in config(candidate):
+                del expected["mcp_servers"]
+            if config(candidate) != expected:
+                raise ValueError("Migration would alter unrelated Codex settings")
+            content = candidate
+        else:
             raise ValueError(f"Managed block changed in {name}. Review it before continuing.")
-        content = content.replace(managed, b"", 1)
     if b"codex-ollama-bridge managed" in content:
         raise ValueError(f"Unrecognized managed block in {name}")
     return content
@@ -116,7 +95,41 @@ def plan(home, options):
         if name not in FILES or name in SHARED or digest(read(home / name)) != fingerprint:
             raise ValueError(f"Managed file changed. Review {name} before continuing.")
         desired[name] = None
+    plugin = parsed.get("plugins", {}).get(control.PLUGIN, {}).get("enabled", False)
+    if options.action == "policy":
+        if not owner or not options.policy or owner.get("blocks", {}).get("config.toml"):
+            raise ValueError("Set up the plugin and choose --policy smart or off")
+        if options.policy == "smart":
+            if not plugin:
+                raise ValueError("Enable the plugin before adding its policy")
+            policy = (ROOT / POLICIES["smart"]).read_text(encoding="utf-8")
+            managed = block("AGENTS.md", policy)
+            owner["blocks"]["AGENTS.md"] = managed.decode()
+            desired["AGENTS.md"] += managed
+        else:
+            owner["blocks"].pop("AGENTS.md", None)
+        return {"AGENTS.md": desired["AGENTS.md"], OWNER: encode(owner)}
+    if options.action == "migrate":
+        if not owner or not owner["blocks"].get("config.toml") or not plugin:
+            raise ValueError("Install and enable the local plugin before migrating standalone")
+        owner["blocks"] = {}
+        if options.models_dir:
+            folder = Path(options.models_dir)
+            if not folder.is_absolute() or not folder.is_dir():
+                raise ValueError("Provide an existing absolute model directory")
+            values = json.loads(read(home / control.SETTINGS))
+            values["models_dir"] = str(folder.resolve())
+            data = encode(values)
+            owner["owned"][control.SETTINGS] = digest(data)
+        else:
+            data = read(home / control.SETTINGS)
+        # Keep the prior runtime and data intact for rollback.
+        return {**{k: desired[k] for k in SHARED}, OWNER: encode(owner), control.SETTINGS: data}
+    if plugin:
+        raise ValueError("Disable the plugin before changing standalone registrations")
     if options.action == "uninstall":
+        if owner and not owner["blocks"].get("config.toml"):
+            raise ValueError("Plugin data retained. Use Codex plugin remove.")
         if not owner:
             return {}
         for name in absent:
@@ -131,13 +144,23 @@ def plan(home, options):
               "timeout": 900, "mode": "smart", "host": DEFAULT_HOST,
               "windows_sandbox": "elevated", "allow_write": False, "tools": False,
               "sessions": False, "corrections": 0, "keep_alive": 300, "reasoning": "auto", **old}
+    if options.models_dir:
+        folder = Path(options.models_dir)
+        if not folder.is_absolute() or not folder.is_dir():
+            raise ValueError("Provide the absolute existing Ollama models directory")
+        values["models_dir"] = str(folder.resolve())
     if options.production:
         if not old and not options.workspace:
             raise ValueError("Provide the first trusted project explicitly")
         values.update(mode="smart", model=DEFAULT_MODEL, reasoning="auto", context=32768, workers=1,
                       tools=True, corrections=1, keep_alive=300, sessions=False, windows_sandbox=(
                           "mxc" if old.get("windows_sandbox") == "mxc" else "elevated"))
+    if old and not old.get("workspace") and not options.workspace:
+        raise ValueError("Choose a trusted workspace explicitly")
     projects.update(values, options)
+    if "project_settings" in values:
+        values["project_settings"] = {e["path"]: control.controls(values, e["path"])
+                                      for e in control.entries(values)}
     profiles.configure(values, options)
     for key in (*values, "codex"):
         if key in ("workspace", "allow_write", "additional", "profiles"):
@@ -153,7 +176,7 @@ def plan(home, options):
     print("Existing config:", original["config.toml"] is not None,
           "| Existing servers:", len(parsed.get("mcp_servers", {})))
     print(json.dumps(hardware(), ensure_ascii=False))
-    files = {f"{STATE}/{name}": (ROOT / "mcp" / name).read_bytes() for name in MODULES}
+    files = {f"{STATE}/{name}": (ROOT / "plugins/codex-local-accelerator/runtime" / name).read_bytes() for name in MODULES}
     files[f"{STATE}/settings.json"] = encode(values)
     if values["mode"] == "hybrid":
         for role in ROLES:
@@ -184,40 +207,6 @@ def plan(home, options):
     desired[OWNER] = encode({"absent": absent, "blocks": {k: v.decode() for k, v in blocks.items()},
                              "owned": {k: digest(v) for k, v in files.items()}})
     return desired
-
-
-def transaction(home, desired, before, dry):
-    changed = {k: v for k, v in desired.items() if v != before[k]}
-    if not changed:
-        print("Already up to date.")
-        return
-    print("Planned files:", ", ".join(changed))
-    if dry:
-        return
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-    backup = home / ARCHIVE / stamp
-    backup.mkdir(mode=0o700)
-    manifest = {}
-    for name, data in changed.items():
-        old = before[name]
-        if old is not None:
-            replace(backup / name, old)
-        manifest[name] = [digest(old), digest(data)]
-    replace(backup / "manifest.json", encode(manifest))
-    print("Backup:", backup)
-    applied = []
-    try:
-        for name, data in changed.items():
-            if read(home / name) != before[name]:
-                raise ValueError(f"Concurrent edit to {name}. Retry when idle.")
-            replace(home / name, data)
-            applied.append(name)
-        replace(backup / "complete", b"")
-    except BaseException:
-        for name in reversed(applied):
-            if read(home / name) == changed[name]:
-                replace(home / name, before[name])
-        raise
 
 
 def rollback(home, before, stamp, dry):
@@ -297,7 +286,10 @@ def inspect_service(home, options):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["prerequisites", "install", "uninstall", "rollback", "diagnostics", "benchmark", "cache"])
+    parser.add_argument("action", choices=["policy", "server", "prerequisites", "migrate", "install", "uninstall", "rollback", "diagnostics", "benchmark", "cache"])
+    parser.add_argument("--policy", choices=("smart", "off"))
+    parser.add_argument("--operation", choices=("panel", "start", "stop", "restart", "status", "free",
+                                                "remove-login", "remove-shortcuts"))
     parser.add_argument("--home", default=os.getenv("CODEX_HOME") or str(Path.home() / ".codex"))
     roots = parser.add_mutually_exclusive_group()
     for flag in ("workspace", "add-workspace", "remove-workspace"):
@@ -309,7 +301,7 @@ def main():
     parser.add_argument("--mode", choices=POLICIES)
     parser.add_argument("--allow-write", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--windows-sandbox", choices=["elevated", "unelevated", "mxc"])
-    for key in ("backup", "host", "model", "codex"):
+    for key in ("backup", "host", "model", "codex", "models-dir"):
         parser.add_argument("--" + key)
     for key in ("workers", "context", "timeout", "corrections", "keep-alive"):
         parser.add_argument("--" + key, type=int)
@@ -326,6 +318,12 @@ def main():
         print(json.dumps({key: bool(executable(key)) for key in ("codex", "ollama")}))
         return
     home = Path(options.home).expanduser().resolve()
+    if options.action == "server":
+        import panel
+        if not options.operation or options.dry_run:
+            raise ValueError("Specify a server operation without dry-run")
+        panel.command(home / STATE, options.operation)
+        return
     if options.action == "cache":
         state = home / STATE
         if not state.is_dir() or state.resolve() != state or options.dry_run:

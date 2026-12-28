@@ -1,3 +1,11 @@
+# Smart Hybrid 2.2.0 · Plugin preview
+
+- New local marketplace package with seven skills and a shared Windows/Linux runtime.
+- The interactive dashboard supports Ollama lifecycle, project grants, modes, idle memory, hardware readings and filtered usage.
+- Settings changes check revisions, create backups and invalidate pending writes. The plugin and standalone registration can be switched reversibly.
+- **Upgrade note** — MCP edits now require exact `expected_files`. Approve the unittest profile for tests. Requested test, syntax and exact checks can withhold proposals before publication. Multi-file publication remains sequential.
+- Windows preview tested with Codex app-server and a real Edge panel. Native Desktop rendering and automatic routing remain open. See [validation](docs/windows-validation.md) and [migration](docs/accelerator.md).
+
 # Smart Hybrid 2.1.0
 
 This release promotes the Windows port from v2.0.0-beta.1 and includes the

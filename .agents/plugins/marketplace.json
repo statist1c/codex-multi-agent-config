@@ -1,0 +1,20 @@
+{
+  "name": "statist1c-local",
+  "interface": {
+    "displayName": "statist1c \u2022 Local AI"
+  },
+  "plugins": [
+    {
+      "name": "codex-local-accelerator",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex-local-accelerator"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

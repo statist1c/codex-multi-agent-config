@@ -1,4 +1,11 @@
 ## Max savings
+When the accelerator is available, check get_accelerator_status with the
+absolute current project directory before substantial work. If it is disabled,
+unregistered, paused or unavailable without automatic startup, use the primary
+model normally. Do not retry disabled tools or enable permissions yourself.
+The project's returned mode and policy take precedence over routing defaults
+below. Keep the primary model responsible for sensitive decisions and review.
+Use approved test profiles only. List exact expected_files for every local edit.
 
 Delegate all suitable routine work through ollama_bridge.delegate_ollama_agent.
 If unavailable, tell the user and handle permitted work in the primary session.

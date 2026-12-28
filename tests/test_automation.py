@@ -213,4 +213,4 @@ class LocalFirst(unittest.TestCase):
             self.assertFalse(control.unpack(dict(raw,revision="y"))["enabled"])
 
     def test_policy_match(self):
-        self.assertIn("get_accelerator_status",Path("AGENTS.smart.md").read_text(encoding="utf-8"))
+        self.assertEqual(control.ROUTING,Path("AGENTS.smart.md").read_text(encoding="utf-8").strip())

@@ -150,6 +150,7 @@ class Panel:
         data = dict(updates=updates.status(state), versions=control.VERSIONS, revision=rev, endpoint=api.url, version=version, paused=(state/"paused").exists(),
                     owner=service.ownership(state, api), models=[], loaded=[], cwd=cwd,
                     hardware=hardware(), error=self.last_error, slots=activity(state), tasks=activity(state, "task"),
+                    routing="AGENTS.md" in json.loads(control.read(state/"installed.json") or b"{}").get("blocks",{}),
                     tray=shortcuts.running(state),tray_login=(state/"tray.json").exists(),
                     login=(state/"login.json").exists(), shortcuts=(state/"shortcuts.json").exists(),
                     windows=WINDOWS,defaults={k:control.DEFAULTS[k] for k in control.GLOBAL},
@@ -241,7 +242,8 @@ class Panel:
             return "\n".join(questions)
         if action in ("toggle","refresh","discover","diagnostics","logs","hardware","usage","models","update-check"):
             return ""
-        return {"retention":"Back up statistics and delete events older than "+str(changes.get("days"))+" days?",
+        return {"routing":("Add" if changes.get("enabled") else "Remove")+" managed routing instructions in global AGENTS.md?",
+                "retention":"Back up statistics and delete events older than "+str(changes.get("days"))+" days?",
                 "run-suite":"Use local memory for a synthetic "+str(changes.get("suite"))+" benchmark of "+
                 str(changes.get("model"))+" at "+str(changes.get("context"))+"? This can replace the loaded model.",
                 "stop":"Stop the managed Ollama server?","restart":"Restart the managed server?",
@@ -296,7 +298,9 @@ class Panel:
                     if len(prompt) > 1600 or ctypes.windll.user32.MessageBoxW(
                             None, prompt, "Codex Local Accelerator", 0x10134) != 6:
                         raise ValueError("Approval declined")
-                if action=="run-suite":
+                if action=="routing":
+                    result=control.policy(self.state,revision,changes.get("enabled"))
+                elif action=="run-suite":
                     if activity(self.state) or activity(self.state,"task"):
                         raise ValueError("Finish active tasks first")
                     result=service.start_benchmark(w,changes)

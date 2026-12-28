@@ -290,6 +290,10 @@ function settings(s){
   savePreferences(s,changes)
  },'primary');
  advanced(s,a);
+ if(s.installation==='Plugin'){
+  const opt=check(a,'Managed routing instructions for new Codex chats',s.routing);
+  opt.onchange=()=>{opt.checked=s.routing;approve((s.routing?'Remove':'Add')+' managed routing instructions in global AGENTS.md? Personal text stays intact.','routing',{enabled:!s.routing})};
+ }
  if(s.windows){
   const b=section('Windows integration');node(b,'p','Optional shortcuts for this Windows user. Remove before uninstalling.','muted');sep(b);
   const x=row(b);for(const [k,l] of [['tray','Windows tray'],['tray_login','Start tray at login'],['login','Start Ollama at login'],['shortcuts','Desktop shortcuts']]){

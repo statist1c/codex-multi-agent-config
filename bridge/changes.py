@@ -225,7 +225,7 @@ def propose(worker, cwd, scope, run, stop, deadline, evidence, syntax=None, veri
             evidence["unexpected"] = sorted(p.as_posix() for p in unexpected)
         if dirty:
             evidence["protected"] = sorted(p.as_posix() for p in dirty)
-        if (not report or turn.get("failed_commands") or turn.get("context_warning") or len(report) > 4096
+        if (not report or turn.get("command_review") or turn.get("failed_commands") or turn.get("context_warning") or len(report) > 4096
                 or unexpected or dirty or len(changed) > 64 or not changed):
             turn["withheld"] = True
             return report, turn

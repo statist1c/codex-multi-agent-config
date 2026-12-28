@@ -15,7 +15,7 @@ from xml.etree import ElementTree
 from projects import plain
 from runtime import codex_binary, executable, run_tree
 
-OPS = ["search", "compare", "summary", "logs", "json", "csv", "xml", "syntax", "git", "tests", "evidence", "smoke", "profile"]
+OPS = ["command", "search", "compare", "summary", "logs", "json", "csv", "xml", "syntax", "git", "tests", "evidence", "smoke", "profile"]
 LIMIT = 64 * 1024 * 1024
 SKIP = {".git", ".codex", ".ssh", ".aws", ".gnupg", ".venv", "node_modules", "__pycache__"}
 
@@ -219,6 +219,8 @@ def inspect(worker, cwd, args, stop, deadline):
     field = args.get("field", "")
     query = args.get("query", "")
     checkpoint(stop, deadline)
+    if op == "command":
+        return command_evidence(worker, args.get("query",""))
     if op == "smoke":
         return {"trusted": True, "writable": worker.projects[next(
             p for p in worker.projects if cwd.is_relative_to(p))], "tools": worker.tools}
@@ -270,3 +272,25 @@ def inspect(worker, cwd, args, stop, deadline):
     if op in ("json", "csv", "xml"):
         return extract(path, op, field)
     raise ValueError("Unknown operation")
+
+def command_evidence(worker, query):
+    """Match only known command prefixes. Never run suggested arguments."""
+    import subprocess
+    from runtime import executable, HIDDEN
+    parts = query.strip().split()
+    prefix = " ".join(word for word in parts if not word.startswith("-"))
+    allowed = {"codex", "codex exec", "codex sandbox", "codex plugin", "codex plugin add",
+               "codex plugin remove", "codex plugin list", "codex plugin marketplace add",
+               "ollama", "ollama run", "ollama serve", "ollama list", "ollama ps"}
+    if prefix not in allowed:
+        return {"passed":False, "reason":"Unsupported prefix. Supply a known command and flags without values."}
+    base = prefix.split()
+    binary = codex_binary(worker.override) if base[0] == "codex" else executable("ollama")
+    if not binary:
+        return {"passed":False, "reason":"Executable missing"}
+    result = subprocess.run([binary, *base[1:], "--help"], cwd=worker.state, stdin=subprocess.DEVNULL,
+                            timeout=6, capture_output=True, encoding="utf-8", errors="replace", creationflags=HIDDEN)
+    flags = set(re.findall(r"(?<![a-zA-Z0-9-])--?[a-zA-Z][a-zA-Z0-9-]*",result.stdout))
+    unknown = [word for word in parts if word.startswith("-") and word not in flags]
+    return {"passed":result.returncode == 0 and not unknown, "unconfirmed_flags":unknown,
+            "check":"Help listing only. No target command executed."}

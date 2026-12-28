@@ -18,6 +18,7 @@ if __name__ == "__main__":
 
 import control
 import profiles
+import outcomes
 import service
 import shortcuts
 from local import hardware, statistics
@@ -52,13 +53,14 @@ def usage(state, period="all", project=None):
     today = datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     since = {"all": 0, "session": STARTED, **{
         str(n): int((today-datetime.timedelta(days=n-1)).timestamp()) for n in (1, 7, 30)}}[period]
-    data = statistics(state, since=since, project=project)
+    data = statistics(state, since=since, project=project, session=outcomes.SESSION if period == "session" else None)
     summary = data.get("summary", {})
     outcomes = summary.get("outcomes", {})
     summary.update(delegations=data.get("delegations", 0),
                    successful=sum(outcomes.get(k, 0) for k in ("verified", "success")),
                    worker_seconds=round(sum(data.get(k, {}).get("seconds") or 0 for k in
                        ("success", "verified", "needs_review", "timeout", "partial", "failed", "cancelled", "escalate")), 3))
+    summary["categories"] = data.get("by_category", {})
     return summary
 
 
@@ -160,7 +162,16 @@ class Panel:
                     if len(prompt) > 1600 or ctypes.windll.user32.MessageBoxW(
                             None, prompt, "Codex Local Accelerator", 0x10134) != 6:
                         raise ValueError("Approval declined")
-                if action in ("settings", "project", "add", "remove"):
+                if action == "reset":
+                    outcomes.reset(self.state)
+                    result = "Earlier history excluded from routing."
+                elif action == "export":
+                    from storage import encode, replace
+                    summary = usage(self.state)
+                    data = {k:v for k,v in summary.items() if type(v) in (float,int)}
+                    replace(self.state/"usage-summary.json", encode(data))
+                    result = "Saved anonymous counters in ollama-bridge/usage-summary.json"
+                elif action in ("settings", "project", "add", "remove"):
                     control.save(self.state, revision, action, changes)
                     result = "Saved. New requests use these settings."
                 elif action in ("login", "shortcuts"):

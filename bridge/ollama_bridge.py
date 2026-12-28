@@ -11,6 +11,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import outcomes
 import control
 import panel
 import profiles
@@ -114,7 +115,19 @@ class Server:
             status = tool("get_accelerator_status", "Check local availability and policy. Pass absolute cwd.", optional)
             status["annotations"] = {"readOnlyHint": True}
             launch = tool("open_local_panel", "Open a private local browser panel on user request.", optional)
-            self.tools = {spec["name"]: spec for spec in (*catalog(schema), dashboard, action, status, launch)}
+            route = tool("recommend_route", "Advisory route for an enabled project. Never changes permissions.",
+                         {**optional, "category":{"type":"string","enum":CATEGORIES},
+                          "reasoning":{"type":"string","enum":["low","medium","high"]},
+                          "context":{"type":"integer","minimum":2048,"maximum":131072},
+                          "complexity":{"type":"string","enum":["exact","routine","critical"]},
+                          "override":{"type":"string","enum":["auto","primary","local"]}},
+                         ["cwd","category","complexity"])
+            feedback = tool("record_local_outcome", "Record one reviewed result and optionally a separate escalation.",
+                          {**optional, "delegation_id":{"type":"string","maxLength":32},
+                           "outcome":{"type":"string","enum":["accepted","corrected","rejected","escalated"]},
+                           "reason":{"type":"string","enum":outcomes.REASONS}},
+                          ["cwd","delegation_id","outcome"])
+            self.tools = {spec["name"]: spec for spec in (*catalog(schema), dashboard, action, status, launch, route, feedback)}
         self.lock = threading.RLock()
         self.pending = {}
         self.silent = set()
@@ -162,13 +175,21 @@ class Server:
                 return result
             worker = ctl.worker()[0]
             worker.evidence, worker.lock = self.worker.evidence, self.worker.lock
-            if name in ("inspect_workspace", DELEGATE):
+            if name in ("inspect_workspace", DELEGATE, "recommend_route", "record_local_outcome"):
                 worker.current()
                 if not cwd or not Path(cwd).is_absolute():
                     raise ValueError("Provide the approved absolute cwd")
                 if args.get("sandbox") == "workspace-write" and not args.get("expected_files"):
                     raise ValueError("List every expected file for a local edit")
                 worker = worker.for_request(args)
+                if name == "recommend_route":
+                    effort = worker.reasoning if worker.reasoning != "auto" else "low"
+                    return tool_result(outcomes.recommend(worker, args["category"], args["complexity"],
+                        args.get("context", min(8192,worker.context)), args.get("reasoning",effort),
+                        args.get("override","auto")))
+                if name == "record_local_outcome":
+                    return tool_result(outcomes.feedback(worker.state, worker.project, args["delegation_id"],
+                                                        args["outcome"], args.get("reason","unknown")))
                 if (args.get("operation") == "tests" or args.get("verify") == "tests") and (
                         "unittest" not in worker.profiles.get(str(Path(cwd)), [])):
                     raise ValueError("Approve unittest for this exact project root first")

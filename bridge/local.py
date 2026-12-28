@@ -14,6 +14,7 @@ import time
 from urllib.parse import urlsplit
 
 import workloads
+import outcomes
 from runtime import executable, HIDDEN, WINDOWS
 
 DEFAULT_MODEL = "gpt-oss:20b"
@@ -94,6 +95,8 @@ class Ollama:
         if limits is not None:
             if model in sizes:
                 limits["model_mib"] = sizes[model] >> 20
+            if model in digests:
+                limits["model_digest"] = digests[model]
             size = info.get("serving_context_length")
             if type(size) is int and size > 0:
                 limits["server_context"] = size
@@ -274,23 +277,24 @@ def sample_hardware():
         thread.join()
 
 
-def statistics(state, kind=None, metrics=None, *, since=0, project=None):
+def statistics(state, kind=None, metrics=None, *, since=0, project=None, session=None):
     """Keep anonymous numbers only. Aggregate by kind without conflating benchmarks."""
     database = state / "statistics.sqlite3"
     if kind is None and not database.exists():
         return {}
     db = sqlite3.connect(database, timeout=3)
     try:
-        db.execute("CREATE TABLE IF NOT EXISTS events (at INTEGER, kind TEXT, data TEXT)")
+        outcomes.migrate(db)
         if kind:
-            db.execute("INSERT INTO events VALUES (?, ?, ?)", (int(time.time()), kind, json.dumps(metrics)))
+            db.execute("INSERT INTO events VALUES (?, ?, ?)", (int(time.time()), kind, json.dumps(dict(session_id=outcomes.SESSION, **(metrics or {})))))
             db.commit()
             return
-        if since or project:
+        if since or project or session:
             # SQLite temporary objects shadow main.events only on this connection.
             db.execute("CREATE TEMP TABLE events AS SELECT * FROM main.events WHERE at >= ? "
-                       "AND (? IS NULL OR json_extract(data, '$.project')=?) ORDER BY rowid",
-                       (since, project, project))
+                       "AND (? IS NULL OR json_extract(data, '$.project')=?) "
+                       "AND (? IS NULL OR json_extract(data,'$.session_id')=?) ORDER BY rowid",
+                       (since, project, project, session, session))
         rows = db.execute("""
             SELECT kind, count(*), round(sum(json_extract(data, '$.seconds')),3),
                    sum(json_extract(data, '$.input_tokens')), sum(json_extract(data, '$.output_tokens')),
@@ -344,6 +348,7 @@ def statistics(state, kind=None, metrics=None, *, since=0, project=None):
             FROM events WHERE kind='deterministic' GROUP BY 1"""))
         summary["outcomes"] = {key: value["count"] for key, value in groups.items()
                                if isinstance(value, dict) and "count" in value}
+        summary.update(outcomes.summarize(db))
         groups["summary"] = summary
         return groups
     finally:

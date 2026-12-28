@@ -238,7 +238,8 @@ class Worker:
 
     def execute(self, args, cancel):
         start = time.monotonic()
-        metrics = {}
+        metrics = {"delegation_id": uuid.uuid4().hex}
+        self.last_turn = {}
         status = "failed"
         try:
             report = self._run(args, cancel, start, metrics)
@@ -248,7 +249,7 @@ class Worker:
                 status = "escalate"
             elif (metrics.get("withheld") or metrics.get("failed_commands") or metrics.get("verified") is False
                   or metrics.get("check_unavailable") or metrics.get("residency_warning")
-                  or metrics.get("no_tracked_diff")):
+                  or metrics.get("command_review") or metrics.get("no_tracked_diff")):
                 status = "needs_review"
             else:
                 status = "verified" if metrics.get("verified") else "success"
@@ -260,6 +261,11 @@ class Worker:
             report = str(exc)
         except (OSError, KeyError, TypeError, sqlite3.Error):
             report = "Worker unavailable. Check diagnostics, permissions and workspace."
+        if status in ("cancelled","failed","timeout") and self.last_turn:
+            for field, value in self.last_turn.items():
+                if not field.startswith("_"):
+                    metrics.setdefault(field, value)
+        metrics["report_produced"] = bool(metrics.get("report_produced") or status in ("success", "verified", "needs_review", "escalate"))
         if self.project:
             metrics["project"] = self.project
         paths = metrics.pop("_paths", {})
@@ -269,11 +275,16 @@ class Worker:
             metrics["partial_publication"] = len(paths["applied"])
             status = "partial"
         metrics["seconds"] = round(time.monotonic() - start, 3)
+        if "generation_wall_seconds" in metrics:
+            metrics["coordination_seconds"] = round(max(0, metrics["seconds"] - metrics["generation_wall_seconds"]
+                - metrics.get("preload_ms", 0)/1000 - metrics.get("verification_seconds", 0)), 3)
+        if "retry_started" in metrics:
+            metrics["retry_seconds"] = round(time.monotonic() - metrics.pop("retry_started"),3)
         try:
             statistics(self.state, status, metrics)
         except sqlite3.Error:
             metrics["statistics_error"] = True
-        result = {"status": status, "summary": report, "metrics": metrics}
+        result = {"delegation_id": metrics["delegation_id"], "status": status, "summary": report, "metrics": metrics}
         if model:
             result["model"] = model
         if status not in ("verified", "success"):
@@ -338,7 +349,8 @@ class Worker:
             "First inspect actual inputs with a simple read before writing or parsing. "
             "Check each requested result against command output. Use Python for arithmetic "
             "or parsing when possible. Never guess missing values. If blocked say exactly "
-            "what failed. Give a brief final report with evidence, no credentials.\nTask: " + task
+            "what failed. Do not invent commands, paths or APIs. Use only supplied or inspected references. "
+            "Give a brief final report with evidence, no credentials.\nTask: " + task
         )
         write = sandbox == "workspace-write"
         scope = args.get("expected_files", [])
@@ -430,6 +442,8 @@ class Worker:
             for attempt in range(1 + (0 if write else retries)):
                 checks.checkpoint(cancel, deadline)
                 metrics["retries"] = attempt
+                if attempt:
+                    metrics.setdefault("retry_started", time.monotonic())
                 def run(directory):
                     return self.turn(binary, directory, model, context, effort, sandbox, prompt, deadline, cancel)
                 report, turn = (changes.propose(self, cwd, scope, run, cancel, deadline, metrics["_paths"],
@@ -438,9 +452,7 @@ class Worker:
                                 if write else run(cwd))
                 if "_reads" in turn:
                     metrics["_paths"]["observed_reads"] = sorted(turn.pop("_reads"))
-                if not report:
-                    metrics.update(turn)
-                    raise ValueError("Worker returned no report. Check context and sandbox setup.")
+
                 for key, value in turn.items():
                     if key.endswith("_tokens") or key in ("samples", "failed_commands", "generation_wall_seconds"):
                         metrics[key] = metrics.get(key, 0) + value
@@ -448,6 +460,12 @@ class Worker:
                         metrics[key] = max(metrics.get(key, 0), value)
                     else:
                         metrics[key] = value
+                if not report:
+                    if turn.get("empty_report") and not write and attempt < retries and not turn.get("context_warning"):
+                        prompt = original + "\nReturn only a short final report. State missing evidence explicitly."
+                        continue
+                    raise ValueError("Worker returned no report. Check exit code, context and sandbox setup.")
+                metrics["report_produced"] = True
                 if len(report) > 4096:
                     metrics["report_truncated"] = True
                     report = report[:4096] + "\n[truncated]"
@@ -455,6 +473,7 @@ class Worker:
                     report = "No edits published. Inspect file evidence and verification status."
                     break
                 if verify:
+                    checking = time.monotonic()
                     if verify == "exact":
                         metrics["verified"] = report == args["target"]
                     else:
@@ -471,6 +490,7 @@ class Worker:
                         except (ValueError, OSError):
                             metrics["check_unavailable"] = True
                             break
+                    metrics["verification_seconds"] = round(metrics.get("verification_seconds",0)+time.monotonic()-checking,3)
                 retry = metrics.get("verified") is False or turn.get("failed_commands")
                 if not retry or metrics.get("context_warning") or metrics.get("report_truncated"):
                     break
@@ -507,10 +527,15 @@ class Worker:
             cmd[2:2] = ["--cd", str(cwd)]
             started = time.monotonic()
             with tempfile.TemporaryFile(dir=scratch) as events:
+                code = None
                 with sample_hardware() as peaks:
-                    code = run_tree(cmd, cwd, environment(home, self.api.url), prompt,
-                                    events, deadline, cancel)
-                metrics = {**peaks, **usage(events, cwd), "generation_wall_seconds": round(time.monotonic()-started, 3)}
+                    try:
+                        code = run_tree(cmd, cwd, environment(home, self.api.url), prompt,
+                                        events, deadline, cancel)
+                    finally:
+                        metrics = {**peaks, **usage(events, cwd), "exit_code": code,
+                                   "generation_wall_seconds": round(time.monotonic()-started, 3)}
+                        self.last_turn = metrics
             if code or not last.is_file():
                 if metrics.get("context_warning"):
                     return None, metrics
@@ -521,4 +546,9 @@ class Worker:
             if not report:
                 metrics["empty_report"] = True
                 return None, metrics
+            if "\x00" in report or "\ufffd" in report:
+                metrics["invalid_report"] = True
+                return None, metrics
+            if re.search(r"(?im)(?:^|[\x60])\s*(?:codex|ollama|git|python|npm|pip|pwsh|powershell|[a-z]+-[a-z]+)\s+\S", report):
+                metrics["command_review"] = True
             return report, metrics

@@ -22,7 +22,7 @@ pre:not(:empty),#feedback:not(:empty){border-radius:9px;background:#dcf4ea;paddi
 #feedback.error{background:#ffe5de;color:#8f2820}.warn{color:#8f2820}hr{border:0;border-top:1px solid #e4ece9;margin:17px 0}
 details{margin:12px 0}summary{cursor:pointer;font-weight:600}footer{margin-top:22px;color:#607775;font-size:12px}
 </style></head>
-<body><main><header><div class="symbol">»</div><div><h1>Codex Local Accelerator</h1><small>Smart Hybrid 2.3 · Local controls</small></div><div id="badge" class="end"></div></header>
+<body><main><header><div class="symbol">»</div><div><h1>Codex Local Accelerator</h1><small>Smart Hybrid 2.4 · Local controls</small></div><div id="badge" class="end"></div></header>
 <nav></nav><div id="feedback" aria-live="polite">Connecting to the local bridge…</div><div id="view"></div>
 <footer>Local inference via Ollama · Tool results shared with your primary model may enter the cloud conversation.</footer>
 </main><script>
@@ -47,7 +47,7 @@ function receive(result){
 }
 async function run(action='refresh',changes={}){
  if(busy)return;
- const request={action,changes,period,project,revision:state?.revision};
+ const request={action,changes,period,project,revision:state?.revision,ui:state?.ui};
  busy=true;document.querySelectorAll('button,input,select').forEach(e=>e.disabled=true);note('Working…');
  try{
   let data;
@@ -61,8 +61,8 @@ async function run(action='refresh',changes={}){
   if(action==='hardware'){
    data.sample=data.result;data.result='Device counters sampled at '+new Date().toLocaleTimeString()
   }
-  state=data;render();note(typeof data.result==='object'&&data.result?JSON.stringify(data.result,null,2):data.result||'');
- }catch(e){note(e.message+' Refresh to check the latest state.',true)}
+  state=data;render();note(action==='detect'?'Detection complete':typeof data.result==='object'&&data.result?JSON.stringify(data.result,null,2):data.result||'');
+ }catch(e){if(state)render();note(e.message+' Refresh to check the latest state.',true)}
  finally{busy=false;document.querySelectorAll('button,input,select').forEach(e=>e.disabled=false)}
 }
 function node(parent,tag,text='',cls=''){
@@ -116,9 +116,9 @@ function overview(s){
  const t=section(s.installation+' · '+s.sandbox);node(t,'p',s.projects.length?'Review project access and local usage in the tabs above.':'Add a trusted folder in Projects. New folders begin read-only.','muted');sep(t);
  const f=row(t);button(f,'View Logs',()=>run('logs'));button(f,'Run Diagnostics',()=>run('diagnostics'));button(f,'Run Benchmark',()=>approve('Load the selected model and measure local generation?','benchmark'));
 }
-const modes=[['smart','Smart Hybrid'],['max','Maximum Savings'],['hybrid','Original Hybrid']],levels=['auto','low','medium','high'];
+const modes=[['auto','Auto · recommended'],['smart','Smart Hybrid'],['max','Maximum Savings'],['hybrid','Cloud First'],['cloud','Cloud Only']],levels=['auto','low','medium','high'];
 function fields(g,v,local){
- const opts=a=>local?[['','Inherit'],...a]:a;
+ const opts=a=>local?[['','Use global default'],...a]:a;
  const inputs={
  mode:select(g,'Operating mode',opts(modes),v.mode),
  reasoning:select(g,'Reasoning',opts(levels),v.reasoning),
@@ -132,12 +132,12 @@ function settings(s){
  const model=select(g,'Local model',[...new Set([v.model,...s.models])],v.model);
  const workers=number(g,'Worker limit · 1–8',v.workers),ttl=number(g,'Keep alive · 1–3600 seconds',v.keep_alive);
  sep(a);const r=grid(a),toggles={};
- for(const [k,l] of Object.entries({enabled:'Enable accelerator',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle',release_disable:'Free model on global disable'}))toggles[k]=check(r,l,v[k]);
+ for(const [k,l] of Object.entries({enabled:'Enable accelerator',discovery:'Discover Codex projects',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle',release_disable:'Free model on global disable'}))toggles[k]=check(r,l,v[k]);
  node(a,'p','Keep one worker on a 16 GB GPU. Restart managed Ollama for serving capacity and default idle changes. Cache use requires an explicit named session.','muted');sep(a);
  button(a,'Save Settings',()=>{
   let changes={...read(),model:model.value,workers:Number(workers.value),keep_alive:Number(ttl.value)};
   for(const [k,i] of Object.entries(toggles))changes[k]=i.checked;
-  approve('Apply these global defaults? Review automatic startup and evidence retention.', 'settings',changes)
+  run('settings',changes)
  },'primary');
  if(s.windows){
   const b=section('Windows integration');node(b,'p','Optional shortcuts for this Windows user. Remove before uninstalling.','muted');sep(b);
@@ -146,26 +146,86 @@ function settings(s){
   }
  }
 }
+let search='',filter='All',hide=false;
 function projects(s){
- const a=section('Trusted projects');node(a,'p','Confirm the canonical path before granting access. No drive scanning.','muted');sep(a);
- const r=row(a),p=node(r,'input');p.placeholder='Absolute project directory';p.style.flex='1';p.value=s.cwd||'';
- function add(path){if(path)approve('Trust for local read access?\n'+path,'add',{path})}
- button(r,'Add Project Directory',()=>add(p.value),'primary');
- if(s.cwd)button(r,'Add Current Project',()=>add(s.cwd));
- button(r,'Refresh Projects',()=>run());
- for(const item of s.projects){
-  const b=section(item.name);node(b,'p',item.path,'path');node(b,'p','Trusted · '+(item.enabled&&s.settings.enabled?'Read enabled':'Inactive')+' · '+item.tasks+' tasks · '+(item.overrides.mode||s.settings.mode)+' · Profiles '+(item.profiles.join(', ')||'none'),'muted');sep(b);
-  const controls=row(b),enabled=check(controls,'Accelerate project',item.enabled),write=check(controls,'Allow local writes',item.write);
-  const d=node(b,'details');node(d,'summary','Overrides and test profiles');const read=fields(grid(d),item.overrides,true);
-  node(d,'p','Approved profiles execute project code in the sandbox.','warn');
-  const g=grid(d),picks=s.profiles.map(k=>[k,check(g,k,item.profiles.includes(k))]);
-  const actions=row(b);
-  button(actions,'Save Project',()=>{
+ const a=section('Projects'),r=row(a),p=node(r,'input');
+ p.placeholder='Absolute project directory';p.style.flex='1';p.value=s.cwd||'';
+ const review=path=>{if(path)approve('Inspect manifests and test metadata once? No execution.\n'+path,'detect',{path})};
+ button(r,'Add Project Directory',()=>review(p.value),'primary');
+ if(s.cwd)button(r,'Add Current Project',()=>review(s.cwd));
+ button(r,'Refresh Projects',()=>run('discover'));
+ node(a,'p',s.discovery_status+' · Discovery grants no access. Moved folders need fresh approval.','muted');
+ if(s.result?.fingerprint && s.result?.path){
+  const v=s.result,d=section('Review '+v.path);
+  node(d,'p',v.technologies.join(' · ')||'No recognized project metadata');
+  const grants=grid(d),picks=v.recommended.map(k=>[k,check(grants,k+' · '+v.reasons[k],true)]);
+  for(const [k,i] of picks)i.parentElement.title=s.profile_help[k];
+  if(!s.projects.some(x=>x.path===v.path))button(d,'Trust read access & approve selection',()=>{
    const profiles=picks.filter(([,i])=>i.checked).map(([k])=>k);
-   approve('Apply permissions to '+item.path+'?\nWrite access '+write.checked+'\nExecutable profiles '+profiles.join(', '),'project',{path:item.path,enabled:enabled.checked,write:write.checked,profiles,overrides:read()})
-  },'primary');
-  button(actions,'Remove Project',()=>approve('Forget this grant? Files will stay intact.\n'+item.path,'remove',{path:item.path}),'danger')
+   approve('Trust for local read access?\n'+v.path+'\nSandboxed project execution · '+(profiles.join(', ')||'None'),'add',
+     {path:v.path,profiles,identity:v.identity,fingerprint:v.fingerprint})
+  },'primary')
  }
+ const bar=row(a),q=node(bar,'input');q.type='search';q.placeholder='Search by project or path';q.value=search;
+ const f=select(bar,'Show',['All','Enabled','Disabled','Discovered','Recent'],filter),h=check(bar,'Hide unavailable',hide);
+ const commands=row(a),selected=new Set();
+ const toggle=(paths,enabled)=>{if(paths.length)run('toggle',{paths,enabled})};
+ for(const value of [true,false])button(commands,value?'Enable selected':'Disable selected',()=>toggle([...selected],value));
+ button(commands,'Disable all acceleration',()=>run('settings',{enabled:false}),'danger');
+ const list=node($('#view'),'div'),now=Date.now()/1000;
+ function draw(){
+  list.replaceChildren();selected.clear();search=q.value;filter=f.value;hide=h.checked;
+  for(const item of [...s.projects,...s.discovered]){
+   if(!item.path.toLowerCase().includes(search.toLowerCase())||hide&&!item.available||
+      filter==='Enabled'&&!item.enabled||filter==='Disabled'&&item.enabled||filter==='Discovered'&&item.id||
+      filter==='Recent'&&!(item.recent>now-604800))continue;
+   const b=node(list,'section'),line=row(b);
+   if(item.id&&item.available){
+    const selectBox=check(line,'Select',false);
+    selectBox.onchange=()=>selectBox.checked?selected.add(item.path):selected.delete(item.path)
+   }
+   node(line,'h2',item.name);
+   node(line,'span',!item.available?'Unavailable':!item.id?'Untrusted':item.write?'Read + write':'Read only','pill '+(item.id?'green':''));
+   node(b,'p',item.path,'path');
+   node(b,'small',item.source+(item.recent?' · '+new Date(item.recent*1000).toLocaleDateString():''));
+   if(!item.id){if(item.available)button(line,'Review access',()=>review(item.path));continue}
+   if(item.available){
+    const sw=check(line,'Accelerate project',item.enabled);sw.parentElement.classList.add('end');
+    sw.onchange=()=>{sw.checked=item.enabled;toggle([item.path],!item.enabled)};
+   }
+   const visible=item.available&&item.enabled&&s.settings.enabled;
+   node(b,'p',(visible?(item.technologies.join(' · ')||'Unknown type'):'Inactive')+' · '+item.tasks+' tasks · '+(modes.find(([k])=>k===(item.overrides.mode||s.settings.mode))?.[1]||'Use global default'));
+   if(visible)node(b,'p','Recommended · '+(item.recommended.join(', ')||'None')+'   /   Effective · '+(item.effective.join(', ')||'None'),'muted');
+   if(item.stale)node(b,'p','Executable configuration changed. Review the profiles before running them.','warn');
+   const d=node(b,'details');node(d,'summary','Permissions and overrides');
+   if(visible){
+    const write=check(d,'Allow local writes',item.write);write.parentElement.title='Grant edit access to explicitly named project files.';
+    const read=fields(grid(d),item.overrides,true);
+    const mode=select(d,'Test execution',[['auto','Auto · recommended'],['manual','Manual selection'],['disabled','Disable test execution']],item.profile_mode);
+    node(d,'p','Approved profiles can run sandboxed project code. Auto uses the approved subset that matches current metadata.','muted');
+    const g=grid(d),picks=s.profiles.map(k=>{
+     const i=check(g,k,item.approved.includes(k));
+     i.parentElement.title=s.profile_help[k]+' · '+(item.reasons[k]||'No matching evidence');
+     return [k,i]
+    });
+    const buttons=row(d);
+    button(buttons,'Detect Again',()=>run('detect',{path:item.path}));
+    button(buttons,'Apply Recommended Profiles',()=>{mode.value='auto';for(const [k,i] of picks)i.checked=item.recommended.includes(k)&&!item.denied.includes(k)});
+    button(buttons,'Save Project',()=>{
+     const profiles=picks.filter(([,i])=>i.checked).map(([k])=>k);
+     const denied=picks.filter(([k,i])=>!i.checked&&(item.approved.includes(k)||item.denied.includes(k))).map(([k])=>k);
+     const change={path:item.path,enabled:item.enabled,write:write.checked,profiles,overrides:read(),denied,profile_mode:mode.value,fingerprint:item.fingerprint};
+     const extra=profiles.filter(k=>item.stale||!item.approved.includes(k)||item.profile_mode==='disabled'||item.profile_mode==='auto'&&mode.value==='manual');
+     const risks=[write.checked&&!item.write?'Read only → allow edits to explicitly named files':'',extra.length&&mode.value!=='disabled'?'Permit sandboxed execution · '+extra.join(', '):''].filter(Boolean);
+     if(risks.length)approve(item.name+'\n'+item.path+'\n'+risks.join('\n'),'project',change);
+     else run('project',change)
+    },'primary')
+   }
+   button(d,'Forget project',()=>approve('Forget this registration? Project files will stay intact.\n'+item.path,'remove',{path:item.path}),'danger')
+  }
+  if(!list.children.length)node(list,'p','No matching projects. Add a directory or refresh the project list.','muted')
+ }
+ q.oninput=f.onchange=h.onchange=draw;draw()
 }
 function hardware(s){
  const a=section('Hardware and experimental features'),h=s.hardware,g=grid(a);
@@ -226,10 +286,10 @@ function stats(s){
 if(embedded){
  window.addEventListener('message',e=>{
   if(e.source!==parent||e.data?.jsonrpc!=='2.0')return;
-  const x=e.data;
+  if(e.source!==window.parent)return;const x=e.data;
   if(x.method==='ui/notifications/tool-result'){try{state=receive(x.params);render();note('')}catch(e){note(e.message,true)}}
   else if(!x.method)pending.get(x.id)?.(x)
  });
- rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.3.1'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(()=>parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')).catch(e=>note(e.message,true))
+ rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.4.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(()=>parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')).catch(e=>note(e.message,true))
 }else run()
 </script></body></html>

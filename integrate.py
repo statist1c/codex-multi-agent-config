@@ -22,7 +22,8 @@ FILES = (*manage.FILES, manage.OWNER)
 
 
 def cli(home, *args):
-    proc = subprocess.run([codex_binary(), "plugin", *args, "--json"],
+    prefs = json.loads(read(home/control.SETTINGS) or b"{}")
+    proc = subprocess.run([codex_binary(prefs.get("codex")), "plugin", *args, "--json"],
                           cwd=home, env=dict(os.environ, CODEX_HOME=str(home)),
                           stdin=subprocess.DEVNULL, capture_output=True, timeout=60, creationflags=HIDDEN)
     if proc.returncode:
@@ -158,6 +159,12 @@ def plan(home, before, source, action, options):
             values[key] = options[key]
     if values.get("models_dir") and not Path(values["models_dir"]).is_dir():
         raise ValueError("Existing model library unavailable")
+    if action == "install" and record.get("versions",{}).get("product") != VERSION:
+        import projects
+        for row in control.entries(values):
+            key = row["path"]
+            if key not in values.get("identities",{}):
+                values.setdefault("identities",{})[key] = projects.identity(key) if projects.available(key,values) else "missing"
     manage.Worker(home/manage.STATE, values)
     desired[control.SETTINGS] = encode(values)
     for module in manage.MODULES:

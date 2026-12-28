@@ -18,12 +18,12 @@ PLUGIN = "codex-local-accelerator@statist1c-local"
 LOCAL_PLUGIN = "codex-local-accelerator@accelerator-installed"
 SETTINGS = "ollama-bridge/settings.json"
 OWNER = "ollama-bridge/installed.json"
-DEFAULTS = dict(enabled=True, mode="smart", model=DEFAULT_MODEL, context=16384,
+DEFAULTS = dict(enabled=True, discovery=True, mode="auto", model=DEFAULT_MODEL, context=16384,
                 workers=1, reasoning="auto", corrections=1, keep_alive=300,
                 tools=True, sessions=False, auto_start=False, idle=True, release_disable=False,
                 windows_sandbox="mxc", host=DEFAULT_HOST, profiles={})
 OVERRIDES = {"mode", "reasoning", "corrections", "context", "tools"}
-GLOBAL = OVERRIDES | {"enabled", "workers", "keep_alive", "sessions", "auto_start", "idle", "model", "release_disable"}
+GLOBAL = OVERRIDES | {"discovery","enabled", "workers", "keep_alive", "sessions", "auto_start", "idle", "model", "release_disable"}
 
 
 def project_id(root):
@@ -85,7 +85,7 @@ def validate(change, allowed):
         if key == "model":
             model_id(value)
         elif key in ("mode", "reasoning"):
-            if value not in (("smart", "max", "hybrid") if key == "mode" else ("auto", "low", "medium", "high")):
+            if value not in (("smart", "max", "hybrid","cloud","auto") if key == "mode" else ("auto", "low", "medium", "high")):
                 raise ValueError("Invalid selection")
         elif key in ("context", "workers", "corrections", "keep_alive"):
             integer(value, *dict(context=(2048, 131072), workers=(1, 8),
@@ -99,36 +99,79 @@ def edit(state, values, action, changes):
         validate(changes, GLOBAL)
         values.update(changes)
         return
-    if action not in ("add", "remove", "project") or not isinstance(changes, dict):
-        raise ValueError("Unknown action")
+    if not isinstance(changes, dict):
+        raise ValueError("Invalid change")
     rows = entries(values)
-    path = changes["path"]
+    grants = values.setdefault("profiles", {})
+    prefs = values.setdefault("project_settings", {})
+    policies = values.setdefault("profile_policy", {})
+    ids = values.setdefault("identities", {})
+    if action == "toggle":
+        paths, enabled = changes.get("paths"), changes.get("enabled")
+        if (type(enabled) is not bool or not isinstance(paths,list) or not paths
+                or len(paths)>300 or set(changes)!={"paths","enabled"}):
+            raise ValueError("Choose trusted projects")
+        for path in paths:
+            if not any(path==e["path"] for e in rows) or enabled and not projects.available(path,values):
+                raise ValueError("Missing or replaced project. Forget it and review the new location.")
+            prefs.setdefault(path,{})["enabled"]=enabled
+        return
+    path = changes.get("path")
+    if not isinstance(path,str) or not path:
+        raise ValueError("Choose a project directory")
     row = next((e for e in rows if e["path"] == path), None)
     if action == "add":
-        if row or set(changes) != {"path"}:
+        if row or set(changes) - {"path","profiles","fingerprint","identity"}:
             raise ValueError("Choose a new project")
-        rows.append(dict(path=str(projects.workspace(path)), write=False))
+        root = projects.workspace(path)
+        if any(root.is_relative_to(Path(r["path"])) or Path(r["path"]).is_relative_to(root) for r in rows):
+            raise ValueError("Trusted workspaces must not overlap")
+        path = str(root)
+        row = dict(path=path, write=False)
+        rows.append(row)
+        ids[path] = projects.identity(root)
+        if "identity" in changes and changes["identity"] != ids[path]:
+            raise ValueError("Directory changed. Review again.")
+        report = profiles.detect(root)
+        selected = changes.get("profiles",[])
+        if (not isinstance(selected,list) or any(x not in report["recommended"] for x in selected)
+                or selected and changes.get("fingerprint")!=report["fingerprint"]):
+            raise ValueError("Profile evidence changed. Review again.")
+        grants[path] = sorted(set(selected))
+        policies[path] = dict(mode="auto",fingerprint=report["fingerprint"],denied=[])
     elif not row:
         raise ValueError("Unknown project")
     elif action == "remove":
         rows.remove(row)
-        values.setdefault("profiles", {}).pop(path, None)
-        values.setdefault("project_settings", {}).pop(path, None)
-    else:
-        if set(changes) != {"path", "enabled", "write", "profiles", "overrides"}:
+        for group in (grants,prefs,policies,ids):
+            group.pop(path,None)
+    elif action == "project":
+        required = {"path", "enabled", "write", "profiles", "overrides"}
+        if not required<=changes.keys() or changes.keys()-required-{"profile_mode","fingerprint","denied"}:
             raise ValueError("Incomplete project settings")
         validate({k: changes[k] for k in ("enabled", "write")}, {"enabled", "write"})
         validate(changes["overrides"], OVERRIDES)
-        selected = changes["profiles"]
-        if not isinstance(selected, list) or any(x not in profiles.PROFILES for x in selected):
+        selected, denied = changes["profiles"],changes.get("denied",[])
+        mode = changes.get("profile_mode","manual")
+        if mode not in ("auto","manual","disabled") or any(not isinstance(group,list) or any(
+                x not in profiles.PROFILES for x in group) for group in (selected,denied)):
             raise ValueError("Invalid test profiles")
-        values.setdefault("profiles", {})[path] = sorted(set(selected))
+        if not projects.available(path,values):
+            raise ValueError("Missing or replaced project. Forget it before trusting another location.")
+        report = profiles.detect(Path(path))
+        if changes.get("fingerprint",report["fingerprint"])!=report["fingerprint"]:
+            raise ValueError("Profile evidence changed. Detect again.")
+        policies[path]=dict(mode=mode, fingerprint=report["fingerprint"], denied=sorted(set(denied)))
+        grants[path] = sorted(set(selected)-set(denied))
         row["write"] = changes["write"]
-        values.setdefault("project_settings", {})[path] = dict(enabled=changes["enabled"], **changes["overrides"])
+        prefs[path] = dict(enabled=changes["enabled"], **changes["overrides"])
+        ids[path]=projects.identity(path)
+    else:
+        raise ValueError("Unknown action")
     values.update(workspace=rows[0]["path"] if rows else None,
                   allow_write=rows[0]["write"] if rows else False, additional=rows[1:])
     if rows:
-        projects.registry(state, values)
+        projects.registry(state, values, tolerate_missing=True)
 
 
 def save(state, revision, action, changes):

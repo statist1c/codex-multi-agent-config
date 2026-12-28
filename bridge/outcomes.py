@@ -88,6 +88,8 @@ def recommend(worker, category, complexity, context, reasoning, override="auto")
     from local import hardware
     answer = lambda route, why, n=0: dict(recommendation=route, basis=why, samples=n,
                                           context=context, reasoning=reasoning)
+    if worker.values.get("mode")=="cloud" and complexity!="exact":
+        return answer("primary","Cloud Only")
     if complexity == "critical":
         return answer("primary","Sensitive or complex task")
     if complexity == "exact" and worker.tools:

@@ -18,6 +18,7 @@ if __name__ == "__main__":
 
 import control
 import profiles
+import projects
 import outcomes
 import updates
 import devices
@@ -30,6 +31,8 @@ from worker import Worker
 RESOURCE = dict(uri="ui://accelerator/dashboard-v2.html", name="Local Accelerator",
                 mimeType="text/html;profile=mcp-app")
 POLICY = {"smart": "Use deterministic tools for exact work and local inference for substantial routine work.",
+          "auto": "Use exact tools first, then consult measured routing advice for suitable work.",
+          "cloud": "Cloud Only. Deterministic local checks allowed, local inference disabled.",
           "hybrid": "Prefer the primary model. Use local fallback when requested or constrained.",
           "max": "Prefer local processing for all suitable routine work. Verify the result."}
 STARTED = int(time.time())
@@ -71,6 +74,7 @@ def diagnose(worker):
                   sandbox=worker.windows_sandbox if WINDOWS else "Linux", desktop=None)
     try:
         binary = codex_binary(worker.override)
+        result["executable"] = binary
         result["cli"] = subprocess.check_output([binary, "--version"], timeout=8, creationflags=HIDDEN,
                                                 stderr=subprocess.DEVNULL, text=True).strip()[:100]
         if WINDOWS:
@@ -94,6 +98,8 @@ class Panel:
         self.state, self.plugin = control.safe_dir(state), plugin
         self.last_error = None
         self.checked = False
+        self.refresh_after = 0
+        self.ui_key = secrets.token_urlsafe(32)
 
     def worker(self):
         values, revision = control.load(self.state)
@@ -108,6 +114,8 @@ class Panel:
                     online=bool(service.online(w.api)), model=w.model,
                     auto_start=w.values.get("auto_start", False), paused=(self.state/"paused").exists())
         if cwd:
+            if w.values.get("discovery", True):
+                projects.observe(self.state,cwd)
             if not Path(cwd).is_absolute():
                 raise ValueError("Provide the absolute project directory")
             try:
@@ -125,6 +133,8 @@ class Panel:
             self.checked = True
             updates.schedule(self.state)
         values = {**control.DEFAULTS, **w.values}
+        if "mode" not in w.values:
+            values["mode"]="smart"
         state, api = self.state, w.api
         version = service.online(api)
         data = dict(updates=updates.status(state), versions=control.VERSIONS, revision=rev, endpoint=api.url, version=version, paused=(state/"paused").exists(),
@@ -140,13 +150,84 @@ class Panel:
                         **api.residency(w.model))
         elif service.listening(api.port):
             data["error"] = "Endpoint busy or incompatible"
-        for root, writable in w.projects.items():
-            prefs = dict(control.controls(values, root))
-            key = control.project_id(root)
-            data["projects"].append(dict(id=key, path=str(root), name=root.name, write=writable,
-                enabled=prefs.pop("enabled", True), overrides=prefs, profiles=w.profiles.get(str(root), []),
-                tasks=usage(state, period, key)["delegations"]))
+        data["profile_help"] = {key: label+" · Executes project code · "+(
+            "Requires write permission" if key in profiles.WRITERS else "Read-only sandbox")
+            for key,label in profiles.LABELS.items()}
+        data["discovered"] = []
+        data["discovery_status"] = "Automatic discovery off"
+        found = {}
+        if values.get("discovery",True):
+            if time.monotonic() >= self.refresh_after:
+                self.discovery = projects.inventory(state,w.override)
+                self.refresh_after = time.monotonic()+60
+            found,status = self.discovery
+            data["discovery_status"]=status
+            found = dict(found)
+            if projects.candidate(cwd,state):
+                found[Path(cwd)] = dict(path=cwd,source="Current",recent=int(time.time()))
+        for row in control.entries(values):
+            root=Path(row["path"])
+            trusted=root in w.projects
+            prefs=dict(control.controls(values,root))
+            enabled=prefs.pop("enabled",True)
+            key=control.project_id(root)
+            record=found.pop(root,{})
+            report={}
+            if trusted and enabled and values["enabled"]:
+                try:
+                    report=profiles.detect(root)
+                except (OSError,ValueError):
+                    pass
+            selection=profiles.selection(values,root,report)
+            if not report:
+                selection["effective"]=[]
+            data["projects"].append(dict(id=key,path=str(root),name=root.name,write=row.get("write",False),
+                available=trusted,source=record.get("source","Registered"),recent=record.get("recent"),
+                enabled=enabled and trusted, overrides=prefs, profiles=selection["approved"],
+                tasks=usage(state,period,key)["delegations"],**report,**selection))
+        for root,entry in found.items():
+            data["discovered"].append(dict(entry,name=root.name,available=projects.available(root,{})))
         return data
+
+    def permission(self, w, action, changes):
+        if action in ("add","project","remove","detect"):
+            path=changes.get("path","")
+            if not isinstance(path,str) or any(ord(c)<32 for c in path):
+                raise ValueError("Invalid directory")
+            before=next((x for x in control.entries(w.values) if x["path"]==path),{})
+            reasons=[]
+            if action=="detect" and not before:
+                reasons.append("Inspect project manifests and test metadata once. No code will run.")
+            if action=="add":
+                reasons.append("Trust for local read access. Worker reports may enter the cloud conversation.")
+            if action=="remove":
+                reasons.append("Forget this registration and its permissions. Files remain in place.")
+            if changes.get("write") and not before.get("write"):
+                reasons.append("Read only → allow local edits to explicitly named files.")
+            approved=set(w.profiles.get(path,[]))
+            selected=changes.get("profiles",[])
+            policy=w.values.get("profile_policy",{}).get(path,{})
+            if (policy.get("mode")=="disabled" or policy.get("mode")=="auto" and changes.get("profile_mode")=="manual"
+                    or policy.get("fingerprint")!=changes.get("fingerprint")):
+                approved.clear()
+            new=set(selected)-approved
+            if new and changes.get("profile_mode")!="disabled":
+                reasons.append("Permit sandboxed execution of project code · "+", ".join(sorted(new)))
+            return (Path(path).name+"\n"+path+"\n\n"+"\n".join(reasons)) if reasons else ""
+        if action=="settings":
+            risks={"host":"Change the local endpoint","models_dir":"Change the model library",
+                   "windows_sandbox":"Change the Windows sandbox","auto_start":"Enable automatic server startup",
+                   "sessions":"Allow local evidence caching"}
+            questions=[f"{label} → {changes[k]}" for k,label in risks.items() if k in changes and
+                       changes[k] and changes[k]!=w.values.get(k,control.DEFAULTS.get(k))]
+            return "\n".join(questions)
+        if action in ("toggle","refresh","discover","diagnostics","logs","hardware","usage","models","update-check"):
+            return ""
+        return {"stop":"Stop the managed Ollama server?","restart":"Restart the managed server?",
+                "free":"Unload the model? Other clients sharing this model may be affected.",
+                "benchmark":"Load the local model and run a benchmark? This consumes GPU memory.",
+                "reset":"Reset routing history? Statistics remain intact."}.get(action,
+                 "Confirm "+action.replace("-"," ")+" for the local accelerator?")
 
     def perform(self, request, cwd=None, embedded=False):
         action = request.get("action", "refresh")
@@ -154,7 +235,11 @@ class Panel:
         w, revision = self.worker()
         result = None
         try:
-            if action == "hardware":
+            if action=="discover":
+                self.refresh_after=0
+            elif action=="usage":
+                result=projects.metadata(self.state,"account/rateLimits/read",w.override)
+            elif action == "hardware":
                 result = devices.report()
             elif action == "logs":
                 import re
@@ -173,15 +258,26 @@ class Panel:
                 if request.get("revision") != revision:
                     raise ValueError("Stale settings. Refresh before continuing.")
                 w.current()
-                if embedded:
-                    # Tool visibility is a client hint, never a permission boundary.
+                # A panel token travels in UI-only metadata. It never authorizes increased access.
+                if embedded and not secrets.compare_digest(str(request.get("ui","")).encode(),self.ui_key.encode()):
+                    raise ValueError("Use the interactive panel to make changes")
+                prompt=self.permission(w,action,changes)
+                if embedded and prompt:
                     if not WINDOWS:
                         raise ValueError("Use open_local_panel for changes on Linux")
-                    prompt = f"Approve {action} on {w.api.url}?\n{json.dumps(changes, ensure_ascii=True, indent=1)}"
+                    prompt += "\n\nContinue with this change?"
                     if len(prompt) > 1600 or ctypes.windll.user32.MessageBoxW(
                             None, prompt, "Codex Local Accelerator", 0x10134) != 6:
                         raise ValueError("Approval declined")
-                if action.startswith("update-"):
+                if action=="detect":
+                    root=Path(changes["path"])
+                    if not projects.candidate(str(root),self.state):
+                        raise ValueError("Choose an individual project outside sensitive locations")
+                    existing=next((e for e in control.entries(w.values) if Path(e["path"])==root),None)
+                    if existing and (root not in w.projects or not control.controls(w.values,root).get("enabled",True)):
+                        raise ValueError("Project disabled or unavailable")
+                    result=dict(path=str(root),identity=projects.identity(root),**profiles.detect(root))
+                elif action.startswith("update-"):
                     result = updates.command(self.state, action, changes)
                 elif action == "reset":
                     outcomes.reset(self.state)
@@ -192,7 +288,7 @@ class Panel:
                     data = {k:v for k,v in summary.items() if type(v) in (float,int)}
                     replace(self.state/"usage-summary.json", encode(data))
                     result = "Saved anonymous counters in ollama-bridge/usage-summary.json"
-                elif action in ("settings", "project", "add", "remove"):
+                elif action in ("settings", "project", "add", "remove", "toggle"):
                     control.save(self.state, revision, action, changes)
                     result = "Saved. New requests use these settings."
                     if action == "settings" and changes.get("enabled") is False and changes.get("release_disable"):

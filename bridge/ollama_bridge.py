@@ -169,7 +169,10 @@ class Server:
                 return tool_result({"opened": True, "expires_minutes": 30})
             if name in ("open_accelerator_dashboard", "accelerator_panel_action"):
                 request = json.loads(args.get("request", "{}"))
+                if name=="open_accelerator_dashboard" and request:
+                    raise ValueError("Dashboard opens read-only")
                 view = ctl.perform(request, cwd, embedded=True)
+                view["ui"]=ctl.ui_key
                 result = tool_result({"online": bool(view["version"]), "panel": "Local Accelerator"})
                 result["_meta"] = {"dashboard": view}
                 return result

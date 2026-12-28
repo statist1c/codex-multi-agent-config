@@ -130,7 +130,7 @@ class Worker:
         self.evidence = {}
         self.lock = threading.Lock()
         self.settings = settings.copy() if (state / "settings.json").exists() else None
-        self.projects = registry(state, settings) if settings.get("workspace") else {}
+        self.projects = registry(state, settings, tolerate_missing=True) if settings.get("workspace") else {}
         self.values = settings
         self.registration = None
         self.project = None
@@ -166,6 +166,9 @@ class Worker:
         scoped.registration = self.registration
         scoped.settings = self.settings
         scoped.project = control.project_id(root)
+        if args.get("operation") in ("profile","tests") or args.get("verify")=="tests":
+            import profiles
+            scoped.profiles = {str(root): profiles.selection(self.values,root)["effective"]}
         scoped.evidence, scoped.lock = self.evidence, self.lock
         if args.get("context", 0) > scoped.context:
             raise ValueError("Requested context exceeds project budget")
@@ -318,6 +321,8 @@ class Worker:
     def _run(self, args, cancel, start, metrics):
         if os.getenv("OLLAMA_BRIDGE_WORKER"):
             raise ValueError("Nested delegation disabled")
+        if self.values.get("mode")=="cloud":
+            raise ValueError("Cloud Only disables local inference")
         task = args.get("task")
         if not isinstance(task, str) or not task.strip() or len(task) > 65536:
             raise ValueError("Expected a bounded, non-empty task")

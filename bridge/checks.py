@@ -149,7 +149,7 @@ def extract(path, op, field):
 TEST = """
 import os,sys,unittest
 sys.path.insert(0, os.getcwd())
-suite = unittest.defaultTestLoader.discover(".")
+suite = unittest.defaultTestLoader.discover("tests" if os.path.isdir("tests") and not os.path.isfile("tests/__init__.py") else ".")
 if not suite.countTestCases():
     print("No tests discovered")
     sys.exit(2)

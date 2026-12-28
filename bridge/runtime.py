@@ -41,7 +41,8 @@ def executable(name):
                 [str(shell), "-NoProfile", "-NonInteractive", "-Command",
                  "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
                  "(Get-AppxPackage OpenAI.Codex | Select-Object -First 1).InstallLocation"],
-                stderr=subprocess.DEVNULL, timeout=8, creationflags=HIDDEN,
+                env={k:v for k,v in os.environ.items() if k.upper()!="PSMODULEPATH"},
+                stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, creationflags=HIDDEN,
             ).decode("utf-8-sig").strip()
             path = Path(base) / "app/resources/codex.exe"
             if path.is_absolute() and path.is_file():

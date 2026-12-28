@@ -1,3 +1,8 @@
+# Codex Local Accelerator 2.3.1 · Windows preview
+
+- Fixed a Windows PowerShell module conflict when a panel launched from PowerShell 7 verifies an update. Use the system Authenticode module and stop with a specific error if Windows cannot load it.
+- On 2.3.0, use the matching GitHub release Setup if the old updater fails verification. Keep your existing installation directory. Preview releases require the Include previews option in Maintenance.
+
 # Codex Local Accelerator 2.3.0 · Unified preview
 
 - One bridge runtime with a versioned plugin adapter, per-user Windows installer, Installed apps support, repair, rollback and separate uninstall download.

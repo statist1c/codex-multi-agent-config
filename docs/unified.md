@@ -2,11 +2,11 @@
 
 ## Windows installation
 
-[Get the 2.3 preview](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.3.0). Run the x64 Setup EXE as the account that runs Codex. The EXE contains the application. It needs no checkout, WSL, administrator account, Git or cloud API key. Check your copy locally.
+[Get the 2.3 preview](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.3.1). Run the x64 Setup EXE as the account that runs Codex. The EXE contains the application. It needs no checkout, WSL, administrator account, Git or cloud API key. Check your copy locally.
 
 ```powershell
-Get-FileHash .\CodexLocalAccelerator-Setup-2.3.0-x64.exe -Algorithm SHA256
-Get-AuthenticodeSignature .\CodexLocalAccelerator-Setup-2.3.0-x64.exe
+Get-FileHash .\CodexLocalAccelerator-Setup-2.3.1-x64.exe -Algorithm SHA256
+Get-AuthenticodeSignature .\CodexLocalAccelerator-Setup-2.3.1-x64.exe
 python --version
 codex plugin --help
 ollama --version
@@ -21,7 +21,7 @@ Review prerequisites, choose the installation directory and select only the opti
 For a **fresh custom installation**, this unattended example requests no shortcuts, logon entry or downloads. Use an empty, local installation directory separate from the Codex home. Use the same CODEX_HOME as Codex. Paths may contain spaces and Unicode. Choose a free loopback port if the Ollama tray already owns the default port.
 
 ```powershell
-$setup = Resolve-Path .\CodexLocalAccelerator-Setup-2.3.0-x64.exe
+$setup = Resolve-Path .\CodexLocalAccelerator-Setup-2.3.1-x64.exe
 $p = Start-Process $setup -Wait -PassThru -ArgumentList '/silent /context=32768 /endpoint=http://127.0.0.1:11435 /models="D:\Models\Ollama" /dir="D:\Local AI\Accelerator"'
 $p.ExitCode
 ```

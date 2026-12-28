@@ -11,7 +11,7 @@ ChatGPT login and existing MCP servers. No WSL or paid API key is required.
 
 ## Windows 11 · install the unified preview
 
-[Download Setup 2.3.0 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.3.0/CodexLocalAccelerator-Setup-2.3.0-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.3.0) · [Migration, Linux and recovery](docs/unified.md) · [Test report](docs/validation-23.md)
+[Download Setup 2.3.1 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.3.1/CodexLocalAccelerator-Setup-2.3.1-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.3.1) · [Migration, Linux and recovery](docs/unified.md) · [Test report](docs/validation-23.md)
 
 1. Use a current Codex Desktop or CLI with `codex plugin`, [Python 3.11+](https://www.python.org/downloads/windows/) on PATH and [Ollama](https://ollama.com/download/windows). Keep your existing Codex login. Git is optional for Setup.
 2. Check the EXE against `SHA256SUMS.txt` with `Get-FileHash`. This community preview is **unsigned**. Review the release source before running it. Leave Windows protections on.

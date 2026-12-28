@@ -99,7 +99,7 @@ class Panel:
     def status(self, cwd=None):
         w, _ = self.worker()
         active = self.plugin is None or control.registered(self.state, self.plugin)
-        data = dict(enabled=active and w.values.get("enabled", True), registered=active,
+        data = dict(versions=control.VERSIONS, compatible=True, enabled=active and w.values.get("enabled", True), registered=active,
                     online=bool(service.online(w.api)), model=w.model,
                     auto_start=w.values.get("auto_start", False), paused=(self.state/"paused").exists())
         if cwd:
@@ -119,7 +119,7 @@ class Panel:
         values = {**control.DEFAULTS, **w.values}
         state, api = self.state, w.api
         version = service.online(api)
-        data = dict(revision=rev, endpoint=api.url, version=version, paused=(state/"paused").exists(),
+        data = dict(versions=control.VERSIONS, revision=rev, endpoint=api.url, version=version, paused=(state/"paused").exists(),
                     owner=service.ownership(state, api), models=[], loaded=[], cwd=cwd,
                     hardware=hardware(), error=self.last_error, slots=activity(state), tasks=activity(state, "task"),
                     login=(state/"login.json").exists(), shortcuts=(state/"shortcuts.json").exists(),

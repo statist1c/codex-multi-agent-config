@@ -209,13 +209,17 @@ class Packaging(Base):
         self.assertEqual(market["plugins"][0]["source"]["path"], "./plugins/"+spec["name"])
         self.assertEqual(len(list(p.glob("skills/*/SKILL.md"))), 7)
         self.assertTrue((p/spec["extensions"]["com.openai"]["onboardingSkill"]).is_file())
-        self.assertEqual({f.name for f in (p/"runtime").iterdir() if f.is_file()}, set(manage.MODULES))
+        self.assertEqual({f.name for f in (manage.ROOT/"bridge").iterdir() if f.is_file()}, set(manage.MODULES))
         mcp = json.loads((p/"mcp.json").read_bytes())["mcpServers"]["ollama_bridge"]
-        self.assertEqual(mcp["args"], ["-I","-B","-S","${PLUGIN_ROOT}/runtime/ollama_bridge.py","--plugin"])
-        cache = self.state.parent / "plugins/cache/statist1c-local" / p.name / "2.2.0/runtime"
-        self.assertEqual(control.plugin_state(cache), self.state)
+        self.assertEqual(mcp["args"], ["-I","-B","-S","${PLUGIN_ROOT}/bootstrap.py"])
+        import runpy
+        adapter = runpy.run_path(str(p/"bootstrap.py"))
+        cache = self.state.parent / "plugins/cache/statist1c-local" / p.name / "2.3.0"
+        self.assertEqual(adapter["locate"](cache), self.state)
         with self.assertRaises(ValueError):
-            control.plugin_state(p/"runtime")
+            adapter["locate"](p)
+        with self.assertRaises(FileNotFoundError):
+            adapter["check"](self.state)
 
     def test_bidirectional_migration(self):
         home = self.state.parent

@@ -13,6 +13,7 @@ from local import DEFAULT_HOST, DEFAULT_MODEL, integer, model_id
 from runtime import lease
 from storage import ARCHIVE, digest, encode, read, transaction
 
+VERSIONS = json.loads(Path(__file__).with_name("version.json").read_bytes())
 PLUGIN = "codex-local-accelerator@statist1c-local"
 SETTINGS = "ollama-bridge/settings.json"
 OWNER = "ollama-bridge/installed.json"
@@ -26,15 +27,6 @@ GLOBAL = OVERRIDES | {"enabled", "workers", "keep_alive", "sessions", "auto_star
 
 def project_id(root):
     return hashlib.sha256(os.fsencode(os.path.normcase(str(root)))).hexdigest()[:24]
-
-
-def plugin_state(runtime):
-    # The cache location identifies custom homes even when MCP strips CODEX_HOME.
-    package = runtime.parent
-    if (package.parent.name != PLUGIN.split("@")[0] or package.parents[1].name != "statist1c-local"
-            or package.parents[2].name != "cache" or package.parents[3].name != "plugins"):
-        raise ValueError("Install through the statist1c-local marketplace")
-    return package.parents[4] / "ollama-bridge"
 
 
 def safe_dir(path):

@@ -22,7 +22,7 @@ pre:not(:empty),#feedback:not(:empty){border-radius:9px;background:#dcf4ea;paddi
 #feedback.error{background:#ffe5de;color:#8f2820}.warn{color:#8f2820}hr{border:0;border-top:1px solid #e4ece9;margin:17px 0}
 details{margin:12px 0}summary{cursor:pointer;font-weight:600}footer{margin-top:22px;color:#607775;font-size:12px}
 </style></head>
-<body><main><header><div class="symbol">»</div><div><h1>Codex Local Accelerator</h1><small>Smart Hybrid 2.2 · Local controls</small></div><div id="badge" class="end"></div></header>
+<body><main><header><div class="symbol">»</div><div><h1>Codex Local Accelerator</h1><small>Smart Hybrid 2.3 · Local controls</small></div><div id="badge" class="end"></div></header>
 <nav></nav><div id="feedback" aria-live="polite">Connecting to the local bridge…</div><div id="view"></div>
 <footer>Local inference via Ollama · Tool results shared with your primary model may enter the cloud conversation.</footer>
 </main><script>
@@ -180,6 +180,6 @@ if(embedded){
   if(x.method==='ui/notifications/tool-result'){try{state=receive(x.params);render();note('')}catch(e){note(e.message,true)}}
   else if(!x.method)pending.get(x.id)?.(x)
  });
- rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.2.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(()=>parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')).catch(e=>note(e.message,true))
+ rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.3.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(()=>parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')).catch(e=>note(e.message,true))
 }else run()
 </script></body></html>

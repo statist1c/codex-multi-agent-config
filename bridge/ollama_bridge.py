@@ -18,7 +18,7 @@ import checks
 from local import statistics
 from worker import Worker, CATEGORIES
 
-INFO = {"name": "ollama-bridge", "version": "2.2.0"}
+INFO = {"name": "ollama-bridge", "version": control.VERSIONS["bridge"]}
 MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
@@ -301,6 +301,6 @@ if __name__ == "__main__":
         sys.exit("Nested delegation disabled")
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     plugin = sys.argv[1:] == ["--plugin"]
-    state = control.safe_dir(control.plugin_state(HERE) if plugin else HERE)
+    state = control.safe_dir(HERE)
     controller = panel.Panel(state, plugin)
     Server(controller.worker()[0], controller).serve()

@@ -9,7 +9,7 @@ import ctypes
 import os
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "plugins/codex-local-accelerator/runtime"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "bridge"))
 
 import panel
 

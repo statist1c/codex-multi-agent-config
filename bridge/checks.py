@@ -1,5 +1,6 @@
 """Fixed, non-model operations. No arbitrary commands, globs or regular expressions."""
 
+import re
 import profiles
 import csv
 import io

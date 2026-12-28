@@ -260,9 +260,10 @@ def command(state, action):
     if action in ("remove-login", "remove-shortcuts"):
         return shortcuts.update(state, action == "remove-login", False)
     active = control.registered(state, True)
-    if not active and not control.registered(state, False):
-        raise ValueError("Install or upgrade to 2.2 before opening this panel")
-    panel = Panel(state, active)
+    recovery = json.loads(control.read(state/"installed.json") or b"{}").get("product")
+    if not active and not recovery and not control.registered(state, False):
+        raise ValueError("Install or upgrade to 2.3 before opening this panel")
+    panel = Panel(state, None if recovery and not active else active)
     if action == "panel":
         browser(panel, block=True)
         return

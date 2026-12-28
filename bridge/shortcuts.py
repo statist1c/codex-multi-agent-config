@@ -15,16 +15,16 @@ DESKTOP = {"Start Local AI": "start", "Stop Local AI": "stop", "Restart Local AI
 
 def links(login):
     path = ctypes.create_unicode_buffer(260)
-    if ctypes.windll.shell32.SHGetFolderPathW(None, 7 if login else 16, None, 0, path):
+    if ctypes.windll.shell32.SHGetFolderPathW(None, 2 if login == "menu" else 7 if login else 16, None, 0, path):
         raise ValueError("Windows user folder unavailable")
-    items = {"Codex Local Accelerator": "auto"} if login else DESKTOP
+    items = {"Codex Local Accelerator": "panel"} if login == "menu" else {"Codex Local Accelerator": "auto"} if login else DESKTOP
     return {Path(path.value) / (name+".lnk"): action for name, action in items.items()}
 
 
 def update(state, login, enable):
     if not WINDOWS or type(enable) is not bool:
         raise ValueError("Windows only")
-    marker = state / ("login.json" if login else "shortcuts.json")
+    marker = state / ("menu.json" if login == "menu" else "login.json" if login else "shortcuts.json")
     with lease(state / "links.lock"):
         hashes = json.loads(read(marker) or b"{}")
         for path, action in links(login).items():
@@ -39,7 +39,7 @@ def update(state, login, enable):
                 target = Path(sys.executable).with_name("pythonw.exe")
                 if not target.is_file():
                     raise ValueError("Install Python with pythonw.exe")
-                args = subprocess.list2cmdline(["-I", "-B", "-S", str(Path(__file__).with_name("panel.py")),
+                args = subprocess.list2cmdline(["-I", "-B", "-S", str(state / "panel.py"),
                                                action, str(state)])
                 script = ("$ErrorActionPreference='Stop';"
                           "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK_FILE);"

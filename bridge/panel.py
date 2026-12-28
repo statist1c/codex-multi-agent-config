@@ -30,8 +30,8 @@ from worker import Worker
 
 RESOURCE = dict(uri="ui://accelerator/dashboard-v2.html", name="Local Accelerator",
                 mimeType="text/html;profile=mcp-app")
-POLICY = {"local-first":"Use inspect_workspace for exact work. Delegate routine tasks first with source_files when bounded. Verify results.","smart": "Use deterministic tools for exact work and local inference for substantial routine work.",
-          "auto": "Inspect exact data locally. Delegate bounded routine work with source_files. Keep difficult decisions with primary.",
+POLICY = {"local-first":"Use local_read first for exact work and routine drafts or summaries. Verify.","smart": "Use deterministic tools for exact work and local inference for substantial routine work.",
+          "auto": "Use local_read for exact data and bounded routine work. Verify.",
           "cloud": "Cloud Only. Deterministic local checks allowed, local inference disabled.",
           "hybrid": "Prefer the primary model. Use local fallback when requested or constrained.",
           "max": "Prefer local processing for all suitable routine work. Verify the result."}

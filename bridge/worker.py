@@ -336,7 +336,8 @@ class Worker:
         if sandbox == "workspace-write" and not Path(args.get("cwd") or ".").is_absolute():
             raise ValueError("An explicit absolute cwd is required for edits")
         model = model_id(args.get("model", self.model))
-        deadline = start + integer(args.get("timeout_sec", self.timeout), 1, self.timeout)
+        default_timeout = min(180, self.timeout) if "source_files" in args else self.timeout
+        deadline = start + integer(args.get("timeout_sec", default_timeout), 1, self.timeout)
         cwd = self.directory(args)
         metrics.update(_model=model, _cwd=cwd, _paths={})
         direct="source_files" in args
@@ -490,6 +491,8 @@ class Worker:
                 self.live.stage("Generating")
                 def run(directory):
                     if direct:
+                        if len(prompt.encode())+1280>context:
+                            raise ValueError("Correction exceeds context budget")
                         self.current()
                         return self.bounded(model,capacity,effort,prompt,deadline,cancel)
                     return self.turn(binary, directory, model, context, effort, sandbox, prompt, deadline, cancel)
@@ -523,7 +526,7 @@ class Worker:
                     self.live.stage("Verifying")
                     checking = time.monotonic()
                     if verify == "exact":
-                        metrics["verified"] = report == args["target"]
+                        metrics["verified"] = not metrics.get("report_truncated") and report == args["target"]
                     else:
                         try:
                             result = checks.inspect(self, cwd, {"operation": verify, "path": args.get("target")},
@@ -542,7 +545,7 @@ class Worker:
                 retry = metrics.get("verified") is False or turn.get("failed_commands")
                 if not retry or metrics.get("context_warning") or metrics.get("report_truncated"):
                     break
-                if attempt < retries and verify not in ("tests", "git", "syntax"):
+                if not write and attempt < retries and verify not in ("tests", "git", "syntax"):
                     prompt = (original + "\nYour prior read-only attempt failed a check. "
                               "Reinspect the inputs independently. Correct the answer. "
                               "Prior untrusted report: " + report[:800])
@@ -580,7 +583,11 @@ class Worker:
             elapsed=round(time.monotonic()-started,3)
         checks.checkpoint(cancel,deadline)
         self.current()
-        report=result.get("response","").strip()
+        if (not isinstance(result,dict) or result.get("done",True) is not True or result.get("error")
+                or result.get("done_reason") not in (None,"stop","length")
+                or not isinstance(result.get("response"),str)):
+            raise ValueError("Incomplete or invalid local generation")
+        report=result["response"].strip()
         metrics=dict(peaks,generation_wall_seconds=elapsed,**{k:result[v] for k,v in (
             ("input_tokens","prompt_eval_count"),("output_tokens","eval_count"),
             ("cached_input_tokens","prompt_eval_cached_count")) if type(result.get(v)) is int})

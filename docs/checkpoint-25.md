@@ -3,7 +3,7 @@
 Branch accelerator-2.5 from a3cf4bd (main, v2.4.0). Keep the live 2.4 runtime and grants intact. Use disposable homes. No stable release until ordinary Desktop routing and installation gates pass. Full release brief retained in the originating Codex attachment.
 
 - Baseline verified on Windows 11, Python 3.15.2, Codex CLI 0.180.0-alpha.5.1, Ollama 0.40.26. Existing Local-First registration, one GPT-OSS-20B worker, 32K and MXC. Reuse adjacent CLA24-validation/bench.py and intel/ outside distribution.
-- A next · split non-executable requests from broad tool approvals, add bounded ranges, run matched tasks and ordinary prompts.
+- A implemented · narrow local_read, ranges, compact routing, response checks. Native Windows 114 passed, two symlink skips. Nested profile failed (26 failures/errors) and cannot validate this self-hosting suite. See validation-25.md for 9/10 per mode, one ordinary CLI selection and host feedback denial. Desktop still open.
 - B · thread metadata and persistent canonical discovery, permission review and profiles.
 - C · isolated opt-in OpenVINO and incremental hybrid search, evaluate on real code.
 - D · resources, control coverage, activity, recovery, branded Windows packaging.

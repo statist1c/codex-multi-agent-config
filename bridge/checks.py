@@ -311,20 +311,34 @@ def bounded_files(cwd, names):
     for name in names:
         if not isinstance(name,str):
             raise ValueError("Invalid source name")
-        rel=relative(name)
+        section=re.fullmatch(r"(.+)#L([1-9]\d{0,6})-L([1-9]\d{0,6})",name)
+        rel=relative(section[1] if section else name)
         if any(p.startswith(".") or p.lower() in {"credentials","secrets","build","target","dist"}
                for p in rel.parts) or rel.suffix.lower() not in {
                 ".py",".md",".txt",".js",".ts",".java",".kt",".cs",".ps1",".log",".csv",
                 ".c",".h",".cpp",".rs",".go",".xml",".css",".html",".sh",".tsx",".jsx"}:
             raise ValueError("Use ordinary text, source or log files")
-        key=rel.as_posix()
+        key=rel.as_posix() + (name[len(section[1]):] if section else "")
         if key in result:
             continue
-        path=source(cwd,key,remaining)
+        limit=1048576 if section else remaining
+        path=source(cwd,rel,limit)
+        before=path.stat()
         with path.open("rb") as stream:
-            data=stream.read(remaining+1)
-        if len(data)>remaining or b"\0" in data or source(cwd,key,remaining)!=path:
-            raise ValueError("Invalid or oversized evidence")
-        result[key]=data.decode("utf-8-sig")
-        remaining-=len(data)
+            data=stream.read(limit+1)
+        after=source(cwd,rel,limit).stat()
+        if (len(data)>limit or b"\0" in data or not os.path.samestat(before,after)
+                or before.st_mtime_ns!=after.st_mtime_ns):
+            raise ValueError("Changed, invalid or oversized evidence")
+        text=data.decode("utf-8-sig")
+        if section:
+            first,last=map(int,section.groups()[1:])
+            lines=text.splitlines(keepends=True)
+            if not first<=last<=len(lines):
+                raise ValueError("Source range outside file")
+            text="".join(lines[first-1:last])
+        remaining-=len(text.encode())
+        if remaining<0:
+            raise ValueError("Split evidence into smaller ranges")
+        result[key]=text
     return result

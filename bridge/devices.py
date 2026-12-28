@@ -77,8 +77,12 @@ def inventory():
 [Console]::OutputEncoding=[Text.Encoding]::UTF8
 $c=Get-CimInstance Win32_Processor | Select-Object -First 1
 @{cpu=$c.Name; cpu_percent=$c.LoadPercentage
-  devices=@(Get-CimInstance Win32_PnPSignedDriver -Filter "DeviceClass='DISPLAY' OR DeviceClass='COMPUTEACCELERATOR'" |
-    Select-Object DeviceName,DriverVersion)
+  devices=@(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Display' OR PNPClass='ComputeAccelerator'" |
+    ForEach-Object {
+      $driver=Get-ItemPropertyValue -LiteralPath ('HKLM:\SYSTEM\CurrentControlSet\Enum\'+$_.DeviceID) -Name Driver -ErrorAction SilentlyContinue
+      $version=if($driver){Get-ItemPropertyValue -LiteralPath ('HKLM:\SYSTEM\CurrentControlSet\Control\Class\'+$driver) -Name DriverVersion -ErrorAction SilentlyContinue}
+      [pscustomobject]@{DeviceName=$_.Name;DriverVersion=$version}
+    })
   memory=@(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory |
     Select-Object Name,SharedUsage,DedicatedUsage)
   engine=@(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine |

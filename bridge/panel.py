@@ -57,9 +57,9 @@ def usage(state, period="all", project=None):
         str(n): int((today-datetime.timedelta(days=n-1)).timestamp()) for n in (1, 7, 30)}}[period]
     data = statistics(state, since=since, project=project, session=outcomes.SESSION if period == "session" else None)
     summary = data.get("summary", {})
-    outcomes = summary.get("outcomes", {})
+    counts = summary.get("outcomes", {})
     summary.update(delegations=data.get("delegations", 0),
-                   successful=sum(outcomes.get(k, 0) for k in ("verified", "success")),
+                   successful=sum(counts.get(k, 0) for k in ("verified", "success")),
                    worker_seconds=round(sum(data.get(k, {}).get("seconds") or 0 for k in
                        ("success", "verified", "needs_review", "timeout", "partial", "failed", "cancelled", "escalate")), 3))
     summary["categories"] = data.get("by_category", {})

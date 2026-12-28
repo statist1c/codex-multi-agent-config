@@ -1,5 +1,5 @@
 name: Bridge tests
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
@@ -12,8 +12,43 @@ jobs:
         os: [windows-latest, ubuntu-latest]
         python: ['3.11', '3.14']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ matrix.python }}
+      - run: python sync.py
       - run: python -m unittest discover -s tests -v
+
+  package:
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.14'
+      - run: python build.py dist
+      - name: Verify every distribution
+        shell: pwsh
+        run: |
+          $sums = Get-Content dist/SHA256SUMS.txt
+          if ($sums.Count -ne 5) { throw 'Incomplete release' }
+          foreach ($line in $sums) {
+            $hash, $file = $line -split '  '
+            if ((Get-FileHash -LiteralPath "dist/$file").Hash -ne $hash) { throw "Invalid $file" }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: accelerator
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661 # v3
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        with:
+          subject-path: dist/*
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write

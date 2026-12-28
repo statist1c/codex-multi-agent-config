@@ -185,7 +185,8 @@ def run_tree(command, cwd, env, prompt, output, deadline, cancel, *, capture_err
         while True:
             if cancel.is_set():
                 raise InterruptedError("Task cancelled")
-            if capture_errors and os.fstat(output.fileno()).st_size > 4 * 1024 * 1024:
+            if (hasattr(output, "fileno") and
+                    os.fstat(output.fileno()).st_size > (4 if capture_errors else 32) * 1024 * 1024):
                 raise ValueError("Sandbox output exceeded the capture limit")
             remaining = deadline - time.monotonic()
             if remaining <= 0:

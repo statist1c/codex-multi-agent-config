@@ -12,7 +12,7 @@ param(
     [ValidateSet('elevated','unelevated')][string]$WindowsSandbox,
     [Parameter(ParameterSetName='write')][switch]$AllowWrite,
     [Parameter(ParameterSetName='read')][switch]$ReadOnly,
-    [switch]$InstallMissing, [switch]$DryRun
+    [switch]$Production, [switch]$InstallMissing, [switch]$DryRun
 )
 . (Join-Path $PSScriptRoot 'Bridge.ps1')
 Invoke-BridgeManager 'install' $PSBoundParameters

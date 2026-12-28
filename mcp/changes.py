@@ -41,7 +41,14 @@ def git_state(worker, cwd, stop, deadline):
         if os.path.lexists(base / ".git"):
             plain(base / ".git")
             raw = sandbox_check(worker, cwd, "status", stop, deadline)
-            return parse_status(raw, cwd.relative_to(base))
+            prefix = cwd.relative_to(base)
+            state = parse_status(raw, prefix)
+            flags = sandbox_check(worker, cwd, "index", stop, deadline)
+            for record in flags.split(b"\0")[:-1]:
+                path = Path(record[2:].decode("utf-8")).relative_to(prefix)
+                if record[:1].islower() or record.startswith(b"S "):
+                    state.setdefault(path, "!!")
+            return state
     return None
 
 
@@ -110,6 +117,17 @@ def scan(root, stop, deadline, dest=None):
     return result
 
 
+def remove_copy(path):
+    def retry(fn, name, exc):
+        item = plain(Path(name))
+        if (os.name != "nt" or not item.is_relative_to(path) or not item.is_file()
+                or item.stat().st_nlink != 1 or not isinstance(exc[1], PermissionError)):
+            raise exc[1]
+        item.chmod(stat.S_IWRITE)
+        fn(name)
+    shutil.rmtree(path, onerror=retry)
+
+
 @contextmanager
 def staging():
     # Windows 0700 temp ACLs prevent the restricted token from reading input.
@@ -119,7 +137,7 @@ def staging():
         yield path
     finally:
         if path.exists() and plain(path).is_dir():
-            shutil.rmtree(path)
+            remove_copy(path)
 
 
 def delta(before, after):

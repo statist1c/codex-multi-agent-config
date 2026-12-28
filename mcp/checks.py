@@ -181,6 +181,8 @@ def sandbox_check(worker, cwd, op, stop, deadline, profile=None):
                     "--no-ext-diff", "--no-textconv", "--ignore-submodules=all"]
             commands = [base + flag + [mode, "--", "."] for flag in ([], ["--cached"])
                         for mode in ("--check", "--stat")]
+            if op == "index":
+                commands = [base[:4] + ["ls-files", "--full-name", "-v", "-z", "--", "."]]
             if op == "status":
                 commands = [base[:4] + ["status", "--porcelain=v1", "--no-renames", "-z",
                                        "--untracked-files=all", "--ignored=matching", "--", "."]]
@@ -188,14 +190,17 @@ def sandbox_check(worker, cwd, op, stop, deadline, profile=None):
         for args in commands:
             checkpoint(stop, deadline)
             with tempfile.TemporaryFile(dir=scratch) as out:
-                code = run_tree([*cmd, "--", *args], cwd, env, " ", out, deadline, stop, capture_errors=op != "status")
+                code = run_tree([*cmd, "--", *args], cwd, env, " ", out, deadline, stop, capture_errors=op not in ("status", "index"))
                 codes.append(code)
                 size = out.tell()
-                if op == "status":
+                if op in ("status", "index"):
                     if code or size > 1024 * 1024:
                         raise ValueError("Cannot verify bounded Git status")
                     out.seek(0)
-                    return out.read()
+                    raw = out.read()
+                    if raw and not raw.endswith(b"\0"):
+                        raise ValueError("Incomplete Git output")
+                    return raw
                 out.seek(max(0, size - 3000))
                 lines = out.read(3000).decode("utf-8", "replace").splitlines()
                 text = "\n".join(line for line in lines if not line.startswith("WARNING: proceeding,"))

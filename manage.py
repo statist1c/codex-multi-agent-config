@@ -131,6 +131,11 @@ def plan(home, options):
               "timeout": 900, "mode": "smart", "host": DEFAULT_HOST,
               "windows_sandbox": "elevated", "allow_write": False, "tools": False,
               "sessions": False, "corrections": 0, "keep_alive": 300, "reasoning": "auto", **old}
+    if options.production:
+        if not old and not options.workspace:
+            raise ValueError("Provide the first trusted project explicitly")
+        values.update(mode="smart", model=DEFAULT_MODEL, reasoning="auto", context=32768, workers=1,
+                      tools=True, corrections=1, keep_alive=300, sessions=False, windows_sandbox="elevated")
     projects.update(values, options)
     profiles.configure(values, options)
     for key in (*values, "codex"):
@@ -311,6 +316,7 @@ def main():
     probes.add_argument("--suite", action="store_true")
     probes.add_argument("--retrieval", nargs="+", choices=("low", "medium", "high"))
     parser.add_argument("--contexts", nargs="+", type=int)
+    parser.add_argument("--production", action="store_true")
     parser.add_argument("--profiles", nargs="+")
     parser.add_argument("--clear", action="store_true")
     parser.add_argument("--dry-run", action="store_true")

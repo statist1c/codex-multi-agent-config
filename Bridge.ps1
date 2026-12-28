@@ -59,6 +59,7 @@ function Invoke-BridgeManager([string]$Action, [hashtable]$Options) {
     }
     if ($Options['Clear']) { $arguments += '--clear' }
     if ($Options['DryRun']) { $arguments += '--dry-run' }
+    if ($Options['Production']) { $arguments += '--production' }
     if ($Options['AllowWrite']) { $arguments += '--allow-write' }
     if ($Options['ReadOnly']) { $arguments += '--no-allow-write' }
     if ($Options['ListWorkspaces']) { $arguments += '--list-workspaces' }

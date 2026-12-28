@@ -182,11 +182,12 @@ class ReleaseSafety(Base):
         path.write_bytes(manage.encode(settings))
         owner["owned"]["ollama-bridge/settings.json"] = manage.digest(path.read_bytes())
         (home / manage.OWNER).write_bytes(manage.encode(owner))
-        install("--profiles","unittest","--tools","--context","32768")
+        install("--profiles","unittest","--production")
         plan = list((home / manage.ARCHIVE).glob("*Z"))
         install()
         self.assertEqual(plan, list((home / manage.ARCHIVE).glob("*Z")))
         new = json.loads(path.read_bytes())
+        self.assertEqual((new["context"],new["corrections"],new["tools"],new["sessions"]), (32768,1,True,False))
         self.assertEqual(new["profiles"], {str(self.cwd): ["unittest"]})
         self.assertTrue(new["allow_write"])
         self.assertFalse(new["additional"][0]["write"])
@@ -210,3 +211,43 @@ class ReleaseSafety(Base):
                 with self.assertRaises(ValueError):
                     with worker_slot(self.state, 2, True, held):
                         self.fail()
+
+
+@unittest.skipUnless(os.name == "nt" and os.getenv("TEST_CODEX_CLI") and os.getenv("TEST_WINDOWS_SANDBOX"),
+                     "Optional Windows CLI and sandbox")
+class RealGit(Base):
+    def test_unborn_dirty_subdir_and_linked_worktree(self):
+        import subprocess
+        import uuid
+        base = Path.cwd() / ("тест release " + uuid.uuid4().hex)
+        base.mkdir()
+        self.addCleanup(changes.remove_copy, base)
+        repo = base / "repo"
+        repo.mkdir()
+
+        def git(*args):
+            env = {k: v for k,v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+            result = subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "-c", "commit.gpgsign=false", *args], cwd=repo, env=env, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        git("init")
+        nested = repo / "sub folder"
+        nested.mkdir()
+        original = nested / "пример.py"
+        original.write_text("a = 1")
+        git("add", ".")
+        worker = Worker(self.state, dict(workspace=str(repo), codex=os.environ["TEST_CODEX_CLI"],
+                                         windows_sandbox="unelevated"))
+        def state(cwd):
+            return changes.git_state(worker, cwd, threading.Event(), time.monotonic()+25)
+        self.assertEqual(state(nested), {Path(original.name): "A "})
+        git("commit", "-m", "baseline")
+        git("worktree", "add", "--detach", str(base / "linked"))
+        self.assertEqual(state(base / "linked"), {})
+        git("update-index", "--assume-unchanged", "--", str(original))
+        self.assertEqual(state(nested)[Path(original.name)], "!!")
+        git("update-index", "--no-assume-unchanged", "--", str(original))
+        original.write_text("a = 2")
+        (nested / "new.txt").touch()
+        self.assertEqual(state(nested), {Path("new.txt"): "??", Path(original.name): " M"})

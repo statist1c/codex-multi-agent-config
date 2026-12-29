@@ -60,7 +60,7 @@ def update(state, login, enable, base=None, check=False):
                     raise ValueError("Install Python with pythonw.exe")
                 args = subprocess.list2cmdline(["-I", "-B", "-S", str(state / "panel.py"),
                                                action, str(state)])
-                icon = base / "Maintenance.exe" if base else target
+                icon = base / "Maintenance.exe" if base else state / "accelerator.ico"
                 if action in ("repair","uninstall"):
                     target = icon
                     args = subprocess.list2cmdline(["/"+action,"/home="+str(state.parent)])
@@ -81,7 +81,13 @@ TRAY = r"""
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 $icon=New-Object System.Windows.Forms.NotifyIcon
-$icon.Icon=[Drawing.SystemIcons]::Application
+$images=@{}
+$size=[Windows.Forms.SystemInformation]::SmallIconSize
+foreach($name in 'accelerator','idle','active','paused','offline','error','update'){
+    $file=Join-Path $env:CLA_STATE ($name+'.ico')
+    $images[$name]=[Drawing.Icon]::new($file,$size)
+}
+$icon.Icon=$images['accelerator']
 $menu=New-Object System.Windows.Forms.ContextMenuStrip
 $icon.ContextMenuStrip=$menu
 function Invoke-Accelerator([string]$op) {
@@ -109,9 +115,18 @@ function Update-Indicator {
     try{
         $line= & $env:CLA_PYTHON -I -B -S $env:CLA_PANEL indicator $env:CLA_STATE
         if(!$line){throw 'Unavailable'}
+        $key=switch -Regex ($line){
+            '^Disabled|^Offline' {'offline'; break}
+            '^Paused' {'paused'; break}
+            '^Active' {'active'; break}
+            'Update available' {'update'; break}
+            '^Online|^Model loaded' {'idle'; break}
+            default {'error'}
+        }
+        if($icon.Icon -ne $images[$key]){$icon.Icon=$images[$key]}
         $icon.Text='Accelerator | '+$line
         $status.Text=$line
-    }catch{$icon.Text='Accelerator | Error';$status.Text='Error'}
+    }catch{$icon.Icon=$images['error'];$icon.Text='Accelerator | Error';$status.Text='Error'}
 }
 $status=$menu.Items.Add('Starting')
 $status.Enabled=$false
@@ -132,7 +147,7 @@ Add-Action 'Diagnostics' diagnostics
 Add-Action 'Exit tray' exit
 $icon.add_DoubleClick({Invoke-Accelerator panel})
 $timer=New-Object Windows.Forms.Timer
-$timer.Interval=12000
+$timer.Interval=5000
 $timer.add_Tick({Update-Indicator})
 try{
     $icon.Visible=$true
@@ -144,6 +159,7 @@ try{
     $icon.Visible=$false
     $menu.Dispose()
     $icon.Dispose()
+    foreach($image in $images.Values){$image.Dispose()}
 }
 """
 

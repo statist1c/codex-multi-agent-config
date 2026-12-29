@@ -91,14 +91,38 @@ def update(values, options):
             values["allow_write"] = options.allow_write
 
 
-# Project inventory uses the CLI's negotiated app-server schema. Never read threads.
-def metadata(state, method, override=None):
+# Only project and thread list metadata. Never request turns or thread/read.
+def pages(call, method, limit, archived=False):
+    cursor, seen, found = None, set(), []
+    for seq in range(2, 102):
+        params = dict(limit=50, cursor=cursor)
+        if method=="thread/list":
+            params.update(useStateDbOnly=True, archived=archived, sortKey="updated_at", modelProviders=[])
+        page = call(seq, method, params)
+        for item in page["data"]:
+            recent = item.get("recencyAt") or item.get("updatedAt")
+            paths = [item.get("cwd")] if method=="thread/list" else (r["path"] for r in item["roots"])
+            for path in paths:
+                if isinstance(path,str) and path:
+                    if len(found)>=limit:
+                        return found, True
+                    found.append((path,recent))
+        cursor = page.get("nextCursor")
+        if not cursor:
+            return found, False
+        if not isinstance(cursor,str) or cursor in seen or len(found)>=limit:
+            break
+        seen.add(cursor)
+    return found, True
+
+
+def metadata(state, method, override=None, *, limit=2000, timeout=12, archived=False, warnings=None):
     import json
     import subprocess
     import threading
     from runtime import HIDDEN, codex_binary
 
-    if method not in ("project/list", "account/rateLimits/read"):
+    if method not in ("project/list", "thread/list", "account/rateLimits/read"):
         raise ValueError("Unsupported metadata request")
     env = dict(os.environ, CODEX_HOME=str(state.parent))
     with subprocess.Popen([codex_binary(override), "app-server", "--stdio"], cwd=state,
@@ -123,7 +147,7 @@ def metadata(state, method, override=None):
                     break
             raise ValueError("Host metadata unavailable")
 
-        timer = threading.Timer(9, proc.kill)
+        timer = threading.Timer(timeout, proc.kill)
         timer.start()
         try:
             call(1, "initialize", dict(clientInfo=dict(name="accelerator_inventory", version="1.0"),
@@ -133,15 +157,10 @@ def metadata(state, method, override=None):
                 data = call(2, method, {}).get("rateLimits") or {}
                 return [{k:w.get(k) for k in ("windowDurationMins","usedPercent","resetsAt")}
                         for w in (data.get("primary"), data.get("secondary")) if isinstance(w,dict)]
-            cursor, found = None, []
-            for seq in range(2, 6):
-                page = call(seq, method, dict(limit=50,cursor=cursor))
-                for item in page["data"]:
-                    found.extend((root["path"], item.get("recencyAt")) for root in item["roots"][:16])
-                cursor = page.get("nextCursor")
-                if not cursor:
-                    break
-            return found[:200]
+            found, partial = pages(call, method, limit, archived)
+            if partial and warnings is not None:
+                warnings.append(method+" incomplete (limit or repeated cursor)")
+            return found
         finally:
             timer.cancel()
             proc.stdin.close()
@@ -179,34 +198,94 @@ def observe(state, cwd):
                 return
             data.pop(key,None)
             data[key] = dict(path=str(Path(cwd)), recent=now)
-            replace(path, encode(dict(list(data.items())[-100:])))
+            replace(path, encode(dict(list(data.items())[-2000:])))
     except (OSError,ValueError,TypeError,AttributeError):
         pass
 
 
-def inventory(state, override):
-    import json
-    import tomllib
-    from storage import read
-    found = {}
-    def add(raw, source, recent=None):
-        if candidate(raw,state) and len(found)<300:
-            root = Path(raw)
-            found.setdefault(root, dict(path=str(root), source=source, recent=recent))
+def canonical(raw, state):
+    if not candidate(raw,state):
+        return None
+    root=Path(raw)
     try:
-        for path, recent in metadata(state,"project/list",override):
-            add(path, "Codex", recent)
-        status = "Codex project list and observed directories"
-    except (OSError,ValueError,KeyError,TypeError,AttributeError):
-        status = "Host list unavailable · using configuration and observed directories"
+        # Discovery can merge aliases. Every grant still requires a plain path.
+        resolved=root.resolve(strict=True)
+        if not candidate(str(resolved),state):
+            return None
+        return resolved
+    except (OSError,ValueError,RuntimeError):
+        return root
+
+
+def inventory(state, override, settings=None):
+    import json
+    import time
+    import tomllib
+    from storage import read,replace,encode
+    settings=settings or {}
+    limit=settings.get("discovery_limit",2000)
+    timeout=settings.get("discovery_timeout",12)
+    found, warnings = {}, []
+    cache=state/"inventory.json"
+    previous={}
+    def add(raw, source, recent=None):
+        root=canonical(raw,state)
+        if root is None:
+            return
+        if len(found)>=limit and root not in found:
+            if "inventory limit reached" not in warnings:
+                warnings.append("inventory limit reached")
+            return
+        record=found.setdefault(root,dict(path=str(root),source=source,recent=None,sources=[]))
+        if source not in record["sources"]:
+            record["sources"].append(source)
+        if type(recent) in (int,float) and 0<recent<10**11:
+            record["recent"]=max(record["recent"] or 0,recent)
+    try:
+        previous=json.loads(read(cache) or b"{}")
+        if not isinstance(previous,dict):
+            raise ValueError()
+    except (ValueError,OSError):
+        previous={}
+        warnings.append("cache unreadable")
+    sources=[("project/list","Project"),("thread/list","Thread")]
+    if settings.get("discover_archived"):
+        sources.append(("thread/list","Archived"))
+    for method,label in sources:
+        try:
+            for path,recent in metadata(state,method,override,limit=limit,timeout=timeout,
+                                        archived=label=="Archived",warnings=warnings):
+                add(path,label,recent)
+        except (OSError,ValueError,KeyError,TypeError,AttributeError,RecursionError):
+            warnings.append(label+" list unavailable (check CLI version or timeout)")
     try:
         for row in json.loads(read(state/"observed.json") or b"{}").values():
             add(row["path"],"Observed",row["recent"])
+    except (ValueError,TypeError,KeyError,OSError,AttributeError):
+        warnings.append("observed history unavailable")
+    try:
         for path in tomllib.loads((read(state.parent/"config.toml") or b"").decode("utf-8-sig")).get("projects",{}):
             add(path,"Configured")
     except (ValueError,TypeError,KeyError,OSError,AttributeError):
-        pass
-    return found,status
+        warnings.append("configuration unavailable")
+    last=previous.get("last")
+    if type(last)!=int or not 0<last<4102444800:
+        last=None
+    if warnings:
+        for row in (previous.get("rows") or [])[:limit] if isinstance(previous.get("rows"),list) else []:
+            if isinstance(row,dict) and row.get("source")!="Archived":
+                add(row.get("path"),"Cached",row.get("recent"))
+    else:
+        last=int(time.time())
+        try:
+            replace(cache,encode(dict(last=last,rows=list(found.values()))))
+        except OSError:
+            warnings.append("cannot persist inventory")
+    for row in found.values():
+        row["source"]=" + ".join(row["sources"])
+    stamp=time.strftime("%Y-%m-%d %H:%M",time.localtime(last)) if last else "never"
+    status="Partial · "+", ".join(warnings) if warnings else "Host lists refreshed"
+    return found,status+" · Last successful refresh "+stamp+" · Sidebar pins not identified"
 
 
 def identity(path):

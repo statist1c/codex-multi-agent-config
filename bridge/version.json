@@ -1,10 +1,10 @@
 {
-  "product": "2.4.0",
-  "bridge": "2.4.0",
-  "plugin": "2.4.0",
-  "installer": "2.4.0",
+  "product": "2.5.0",
+  "bridge": "2.5.0",
+  "plugin": "2.5.0",
+  "installer": "2.5.0",
   "protocol": 1,
   "settings": 2,
   "statistics": 2,
-  "index": null
+  "index": 1
 }

@@ -1,6 +1,6 @@
 # Code signing policy
 
-**Status for 2.4.0** · Unsigned community build. No approved publisher or production credentials. Signing is disabled and the installer requires manual review. A matching checksum checks file integrity. GitHub provenance identifies a build. Neither establishes an Authenticode publisher or guarantees SmartScreen reputation.
+**Status for the 2.5.0 candidate and 2.4.0** · Unsigned community build. No approved publisher or production credentials. Signing is disabled and the installer requires manual review. A matching checksum checks file integrity. GitHub provenance identifies a build. Neither establishes an Authenticode publisher or guarantees SmartScreen reputation.
 
 ## Application prepared for the owner
 
@@ -9,6 +9,8 @@
 - Proposed owner and release contact is [statist1c](https://github.com/statist1c). The owner must designate actual trusted authors, reviewers and signing approvers and publish those roles before onboarding. No approval or endorsement has been granted.
 - Source is built on GitHub-hosted Windows runners only after Windows and Linux tests. Review changes to CI, build inputs, packaging and embedded scripts. Require a reviewed main commit, protected release environment, verified origin and human approval of each signing request.
 - [Privacy policy](#privacy-policy) applies to both installation paths.
+
+The [Microsoft signing options](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options) include Store-managed signing for MSIX. That route does not sign standalone EXE downloads. No zero-cost publisher approval has been established for these installers.
 
 ## Owner actions for a zero-cost application
 
@@ -21,6 +23,6 @@
 
 ## Privacy policy
 
-Project registrations, observed directories, activity, statistics, optional evidence and backups stay on this computer. The bridge uses a loopback Ollama endpoint. Codex may send tool arguments, results and selected context to the user's configured cloud service. Only authorize appropriate projects. Sensitive files and credentials must stay out of tasks. Test profiles run project code. Discovery uses Codex project metadata and configuration, without opening conversations.
+Project registrations, observed directories, activity, statistics, optional evidence and backups stay on this computer. The bridge uses a loopback Ollama endpoint. Codex may send tool arguments, results and selected context to the user's configured cloud service. Only authorize appropriate projects. Sensitive files and credentials must stay out of tasks. Test profiles run project code. 2.5 discovery also uses thread list metadata. It extracts folders and recency only. List responses may include previews, which are ignored. It does not open conversations. Optional indexes store file names, hashes and local vectors. Interrupted multi-file publications may retain original and proposed file contents in a local journal.
 
 The panel normally checks this repository's public GitHub releases every 24 hours when opened. GitHub receives ordinary network request metadata, including IP address. Disable checks under Maintenance. Automatic downloads default off. No project inventory is included in release checks. The installer uses the existing Codex CLI to register the local plugin. Codex and Ollama have their own network behavior. See [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement), [OpenAI](https://openai.com/policies/privacy-policy/) and [Ollama](https://ollama.com/privacy). Uninstall keeps settings by default. Purging accelerator data leaves recovery backups and user-owned projects intact.

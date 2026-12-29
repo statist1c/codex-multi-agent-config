@@ -1,3 +1,12 @@
+# Codex Local Accelerator 2.5.0 · Unreleased
+
+- Added local_read for no-shell inference and exact inspection, bounded line ranges and explicit handling of incomplete results.
+- Combined formal project roots and indexed conversation directories. Added source filtering, availability counts, last refresh, archived opt-in and legacy grant review.
+- Added experimental offline OpenVINO components, per-project context retrieval and cancellable device comparison. Defaults keep indexing and auxiliary inference off.
+- Added verified resident model reuse, new profile shortcuts, publication recovery and multi-resolution Windows tray status icons.
+- Fixed rollback across runtime file changes. Use 2.5 Maintenance /previous for a previous unified installation.
+- See [validation](docs/validation-25.md) before considering deployment. No trusted signature or unattended installation.
+
 # Codex Local Accelerator 2.4.0 · Preview
 
 - Added Auto and optional Local-First, bounded read-only text generation, shorter routing guidance and exact log ID evidence.

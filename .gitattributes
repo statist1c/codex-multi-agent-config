@@ -4,4 +4,5 @@
 *.ps1 text eol=crlf
 *.md text eol=lf
 bridge/* text eol=lf
+bridge/*.ico binary
 plugins/**/*.json text eol=lf

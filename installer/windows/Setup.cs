@@ -99,6 +99,7 @@ class Wizard : Form {
             case "endpoint":endpoint=pair[1];break;
             case "context":context=pair[1];break;
             case "rollback":mode="rollback";break;
+            case "previous":mode="previous";break;
             case "repair":mode="repair";break;
             case "uninstall":mode="uninstall";break;
             case "restore":restore=true;flags.Add("restore");break;
@@ -190,16 +191,16 @@ class Wizard : Form {
         bool remove=mode=="uninstall";
         progress.Value=page*25;choices.Visible=page==2;location.Visible=page==2 && mode=="install";
         details.Visible=page!=2;back.Visible=page<4;back.Text=page==1||page==2?"Back":"Cancel";
-        next.Text=page==0?(mode=="install"?"Accept license":"Continue"):page==1?"Options":page==2?(mode=="rollback"?"Roll back":remove?"Uninstall":mode=="repair"?"Repair":"Install"):"Finish";
+        next.Text=page==0?(mode=="install"?"Accept license":"Continue"):page==1?"Options":page==2?((mode=="rollback"||mode=="previous")?"Roll back":remove?"Uninstall":mode=="repair"?"Repair":"Install"):"Finish";
         if(page==0){
-            heading.Text=mode=="rollback"?"Restore the former direct bridge":remove?"Remove Codex Local Accelerator":mode=="repair"?"Repair this installation":restore?"Restore the previous release":"Welcome to Setup";
-            sub.Text=mode=="rollback"?"Stop the managed server first. Setup checks the saved migration and refuses to overwrite subsequent configuration edits.":remove?"Owned components will be removed. Your projects, Codex credentials and Ollama models stay in place.":"Bridge and plugin will be maintained together. Finish current local tasks before continuing. Review the license below.";
+            heading.Text=mode=="previous"?"Restore the previous release":mode=="rollback"?"Restore the former direct bridge":remove?"Remove Codex Local Accelerator":mode=="repair"?"Repair this installation":restore?"Restore the previous release":"Welcome to Setup";
+            sub.Text=mode=="previous"?"Exit the tray and finish local work. Setup verifies the retained installer, preserves settings and restores its matching plugin and bridge.":mode=="rollback"?"Stop the managed server first. Setup checks the saved migration and refuses to overwrite subsequent configuration edits.":remove?"Owned components will be removed. Your projects, Codex credentials and Ollama models stay in place.":"Bridge and plugin will be maintained together. Finish current local tasks before continuing. Review the license below.";
             details.Text=File.ReadAllText(Path.Combine(stage,"LICENSE")).Replace("\r\n","\n").Replace("\n","\r\n");
         } else if(page==1){
             heading.Text="System check";sub.Text="Review local prerequisites. Setup does not install drivers or download model weights.";
         } else if(page==2){
-            heading.Text=mode=="rollback"?"Restore the former direct bridge":remove?"Choose what to keep":mode=="repair"?"Restore installed files":"Installation options";
-            sub.Text=mode=="rollback"?"Stop the managed server first. Setup checks the saved migration and refuses to overwrite subsequent configuration edits.":remove?"Stop the managed server first. Statistics are kept by default. Configuration backups remain for recovery.":mode=="repair"?"Restore owned files and revalidate the installed plugin. Project grants and statistics are preserved.":"Optional installation folder below. Leave blank for the current per-user location. Existing permissions are preserved.";
+            heading.Text=mode=="previous"?"Restore the previous release":mode=="rollback"?"Restore the former direct bridge":remove?"Choose what to keep":mode=="repair"?"Restore installed files":"Installation options";
+            sub.Text=mode=="previous"?"Exit the tray and finish local work. Setup verifies the retained installer, preserves settings and restores its matching plugin and bridge.":mode=="rollback"?"Stop the managed server first. Setup checks the saved migration and refuses to overwrite subsequent configuration edits.":remove?"Stop the managed server first. Statistics are kept by default. Configuration backups remain for recovery.":mode=="repair"?"Restore owned files and revalidate the installed plugin. Project grants and statistics are preserved.":"Optional installation folder below. Leave blank for the current per-user location. Existing permissions are preserved.";
         } else if(page==4){
             heading.Text="Operation complete";sub.Text="Restart Codex after finishing current work to refresh available tools.";
         }

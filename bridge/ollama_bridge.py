@@ -24,6 +24,23 @@ MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
 DELEGATE = "delegate_ollama_agent"
+READ = "local_read"
+WORK = (DELEGATE, "inspect_workspace", READ)
+SAFE_OPS = ("search", "logs", "summary", "compare", "syntax", "json", "csv", "xml", "context")
+
+
+def read_request(args):
+    # This boundary must stay independent of host approval hints and model input.
+    if "operation" in args:
+        if args["operation"] not in SAFE_OPS or args.keys() - {"cwd","operation","path","other","query","field"}:
+            raise ValueError("Expected one read operation")
+        return "inspect_workspace", args
+    if not args.get("task") or args.keys() - {"cwd","task","source_files","category"}:
+        raise ValueError("Expected a bounded task and optional source_files")
+    return DELEGATE, dict(args, source_files=args.get("source_files", []), sandbox="read-only",
+                          _retrieve="source_files" not in args)
+
+
 # Discovery and the tool list depend on this installation's current permissions.
 CACHE_HINTS = {"ttlMs": 0, "cacheScope": "private"}
 
@@ -52,12 +69,7 @@ def catalog(worker):
                 for k in ("cwd", "path", "other", "query", "field")}}, ["operation", "cwd"]))
     return [
         *optional,
-        tool(DELEGATE, "Run one local Ollama task. Pass a self-contained task and a "
-             "directory inside an approved workspace. Omit model, context and reasoning for defaults. "
-             "Auto or Local-First: source_files supplies up to 6 short relative text files, [] for self-contained. "
-             "This is read-only without shell access. Omit for exploration or edits. "
-             "Use verify=syntax with a relative Python target or exact with the expected text. "
-             "Check the returned report.",
+        tool(DELEGATE, "Sandboxed local work. For writes specify expected_files. Auto/Local-First source_files selects no-shell inference. Verify results.",
              {"task": {"type": "string", "minLength": 1, "maxLength": 65536},
               "cwd": {"type": "string"}, "model": {"type": "string", "default": worker.model},
               "sandbox": {"type": "string", "enum": modes, "default": "read-only"},
@@ -132,6 +144,15 @@ class Server:
                            "reason":{"type":"string","enum":outcomes.REASONS}},
                           ["cwd","delegation_id","outcome"])
             self.tools = {spec["name"]: spec for spec in (*catalog(schema), dashboard, action, status, launch, route, feedback)}
+            props = self.tools[DELEGATE]["inputSchema"]["properties"]
+            safe = tool(READ, "Read only. Supply operation for literal search (query) or logs (path, query, field). "
+                        "Or supply task for local summaries, translations or code drafts with up to 6 source_files "
+                        "(relative, optional #L10-L40). Omit files for opt-in retrieval or use operation=context with query. No shell. Absolute cwd.",
+                        {**{k:props[k] for k in ("cwd","task","category","source_files")},
+                         **{k:{"type":"string","maxLength":1024} for k in ("path","query","field","other")},
+                         "operation":{"type":"string","enum":list(SAFE_OPS)}}, ["cwd"])
+            safe["annotations"] = {"readOnlyHint":True,"openWorldHint":False}
+            self.tools[READ] = safe
         self.lock = threading.RLock()
         self.pending = {}
         self.silent = set()
@@ -154,7 +175,7 @@ class Server:
     def cancel(self, key, silent=False):
         with self.lock:
             entry = self.pending.get(key)
-            if not entry or (not silent and entry[2] not in (DELEGATE, "inspect_workspace")):
+            if not entry or (not silent and entry[2] not in WORK):
                 return False
             if silent:
                 self.silent.add(key)
@@ -163,6 +184,8 @@ class Server:
 
     def call(self, name, args, stop):
         worker = self.worker
+        if name == READ:
+            name, args = read_request(args)
         if self.controller:
             ctl = self.controller
             cwd = args.get("cwd")
@@ -210,7 +233,8 @@ class Server:
                 # The full measurements remain in local statistics. Keep exceptions and file evidence intact.
                 data["metrics"]={k:v for k,v in data["metrics"].items() if k in (
                     "route","device","seconds","verified","verification","context","reasoning","retries",
-                    "input_tokens","output_tokens","cached_input_tokens","cache_hit","tests","statistics_error")}
+                    "input_tokens","output_tokens","cached_input_tokens","cache_hit","tests","statistics_error",
+                    "aux_device","retrieval_s","retrieval_warning","partial_index")}
             # A worker can recover after a shell error. Preserve the final report and
             # flag it for review without suggesting an automatic retry of edits.
             return tool_result(data, data["status"] not in ("success", "needs_review", "verified", "partial"))
@@ -225,7 +249,7 @@ class Server:
             return tool_result({"recorded": True})
         with self.lock:
             running = [{"request_id": k, "seconds": round(time.monotonic() - started, 2)}
-                       for k, (_, started, method) in self.pending.items() if method in (DELEGATE, "inspect_workspace")]
+                       for k, (_, started, method) in self.pending.items() if method in WORK]
         totals = statistics(self.worker.state)
         if args.get("view") == "summary":
             totals = {k: totals[k] for k in ("delegations", "summary") if k in totals}
@@ -233,7 +257,7 @@ class Server:
 
     def dispatch(self, key, name, args, modern, stop):
         try:
-            if name in ("inspect_workspace", DELEGATE):
+            if name in WORK:
                 from runtime import worker_slot
                 with worker_slot(self.worker.state, 8, False, prefix="task"):
                     result = self.call(name, args, stop)

@@ -1,5 +1,7 @@
 # Codex Local Accelerator 2.4 operating guide
 
+For the unreleased 2.5 candidate, use the [new setup and changes guide](candidate-guide.md). The installer links and rollback commands on this page refer to 2.4.
+
 ## Windows installation
 
 [Get the 2.4 preview](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.4.0). Run the x64 Setup EXE as the account that runs Codex. The EXE contains the application. It needs no checkout, WSL, administrator account, Git or cloud API key. Check your copy locally.

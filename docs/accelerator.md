@@ -1,3 +1,5 @@
+For the 2.5 development branch, see [architecture and operating changes](candidate-guide.md) and [validation](validation-25.md).
+
 # Smart Hybrid 2.2 preview archive
 
 For 2.3 follow the [unified guide](unified.md). The registration commands below apply to the historical preview only.

@@ -31,7 +31,7 @@ def cli(home, *args):
     return json.loads(proc.stdout)
 
 
-def smoke(home, adapter):
+def smoke(home, adapter, version=VERSION):
     # Exercise the actual stdio protocol from the installed plugin cache.
     requests = [dict(jsonrpc="2.0", id=1, method="initialize", params={"protocolVersion":"2025-11-25"}),
                 dict(jsonrpc="2.0", id=2, method="tools/list", params={})]
@@ -39,22 +39,22 @@ def smoke(home, adapter):
         input="".join(json.dumps(item)+"\n" for item in requests), timeout=15, capture_output=True,
         encoding="utf-8", cwd=home, creationflags=HIDDEN, env=dict(os.environ, CODEX_HOME=str(home)))
     frames = [json.loads(line)["result"] for line in result.stdout.splitlines()]
-    if (result.returncode or len(frames) != 2 or frames[0]["serverInfo"]["version"] != VERSION
+    if (result.returncode or len(frames) != 2 or frames[0]["serverInfo"]["version"] != version
             or not {"get_accelerator_status", "delegate_ollama_agent", "open_accelerator_dashboard"}
             <= {entry["name"] for entry in frames[1]["tools"]}):
         raise ValueError("Bridge handshake failed. Repair the matching package.")
 
 
-def activate(home, source):
+def activate(home, source, version=VERSION):
     if MARKET not in manage.config(read(home/"config.toml")).get("marketplaces", {}):
         response = cli(home, "marketplace", "add", str(source))
         if response["marketplaceName"] != MARKET:
             raise ValueError("Unexpected marketplace")
     data = cli(home, "add", PLUGIN)
-    target = home / "plugins/cache" / MARKET / "codex-local-accelerator" / VERSION
-    if data["version"] != VERSION or Path(data["installedPath"]).resolve() != target:
+    target = home / "plugins/cache" / MARKET / "codex-local-accelerator" / version
+    if data["version"] != version or Path(data["installedPath"]).resolve() != target:
         raise ValueError("Plugin cache layout or version mismatch")
-    smoke(home, target / "bootstrap.py")
+    smoke(home, target / "bootstrap.py",version)
 
 
 def uninstall_plugin(home):
@@ -167,26 +167,32 @@ def plan(home, before, source, action, options):
                 values.setdefault("identities",{})[key] = projects.identity(key) if projects.available(key,values) else "missing"
     manage.Worker(home/manage.STATE, values)
     desired[control.SETTINGS] = encode(control.compatible(values))
+    payload=options.get("payload")
+    versions=json.loads(payload["bridge/version.json"]) if payload else control.VERSIONS
     for module in manage.MODULES:
         key = f"{manage.STATE}/{module}"
         if key not in old and before[key] is not None:
             raise ValueError(f"Refusing unowned file {module}")
-        desired[key] = (ROOT / "bridge" / module).read_bytes()
+        desired[key] = payload.get("bridge/"+module) if payload else (ROOT / "bridge" / module).read_bytes()
     # Retain exactly one routing policy when importing an existing managed policy.
     blocks = dict(record.get("blocks", {}))
     blocks.pop("config.toml", None)
     if "AGENTS.md" in blocks:
         if "AGENTS.md" not in desired:
             desired["AGENTS.md"] = manage.base_file("AGENTS.md",before["AGENTS.md"],record)
-        policy = (ROOT/manage.POLICIES["smart"]).read_text(encoding="utf-8")
+        name=manage.POLICIES["smart"]
+        policy = payload[str(name)].decode("utf-8") if payload else (ROOT/name).read_text(encoding="utf-8")
         managed = manage.block("AGENTS.md", policy)
         desired["AGENTS.md"] += managed
         blocks["AGENTS.md"] = managed.decode()
-    record.update(versions=control.VERSIONS, blocks=blocks, product=dict(market=str(source), version=VERSION, files=options.get("files", {}),
+    record.update(versions=versions, blocks=blocks, product=dict(market=str(source), version=versions["product"], files=options.get("files", {}),
                                                           previous=options.get("previous"), legacy=options.get("legacy") or record.get("product",{}).get("legacy")))
     record.setdefault("absent", [])
     record.setdefault("owned", {}).update({name:digest(data) for name,data in desired.items()
                                            if name.startswith("ollama-bridge/")})
+    for name,value in desired.items():
+        if value is None:
+            record["owned"].pop(name,None)
     desired[manage.OWNER] = encode(record)
     return desired
 
@@ -219,7 +225,10 @@ def apply(home, source, action, options=None, lock=True):
             if action == "uninstall":
                 uninstall_plugin(home)
             else:
-                activate(home, source)
+                if options.get("payload"):
+                    activate(home,source,json.loads(options["payload"]["bridge/version.json"])["product"])
+                else:
+                    activate(home, source)
             active = read(home/"config.toml")
             if migration:
                 replace(home/manage.ARCHIVE/stamp/"activated.sha256", digest(active).encode("ascii"))

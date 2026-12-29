@@ -30,8 +30,8 @@ from worker import Worker
 
 RESOURCE = dict(uri="ui://accelerator/dashboard-v2.html", name="Local Accelerator",
                 mimeType="text/html;profile=mcp-app")
-POLICY = {"local-first":"Use inspect_workspace for exact work. Delegate routine tasks first with source_files when bounded. Verify results.","smart": "Use deterministic tools for exact work and local inference for substantial routine work.",
-          "auto": "Inspect exact data locally. Delegate bounded routine work with source_files. Keep difficult decisions with primary.",
+POLICY = {"local-first":"Use local_read first for exact work and routine drafts or summaries. Verify.","smart": "Use deterministic tools for exact work and local inference for substantial routine work.",
+          "auto": "Use local_read for exact data and bounded routine work. Verify.",
           "cloud": "Cloud Only. Deterministic local checks allowed, local inference disabled.",
           "hybrid": "Prefer the primary model. Use local fallback when requested or constrained.",
           "max": "Prefer local processing for all suitable routine work. Verify the result."}
@@ -168,18 +168,41 @@ class Panel:
         data["profile_help"] = {key: label+" · Executes project code · "+(
             "Requires write permission" if key in profiles.WRITERS else "Read-only sandbox")
             for key,label in profiles.LABELS.items()}
+        import changes
+        data["recovery"]=[]
+        for file in list(state.glob("publication-*.json"))[:10]:
+            try:
+                key=file.stem.split("-")[1]
+                _,record,checksum=changes.recovery_record(state,key)
+                root=next((p for p in w.projects if control.project_id(p)==record.get("project")),None)
+                if root and record.get("images"):
+                    data["recovery"].append(dict(id=key,digest=checksum,path=str(root),files=record["expected"]))
+            except (ValueError,OSError,KeyError,TypeError,AttributeError,RecursionError):
+                continue
+        data["managed_aux"]=(state/"openvino-owner.json").is_file()
+        data["context_benchmark"]=None
+        try:
+            comparison=json.loads(control.read(state/"context-benchmark.json") or b"null")
+            if isinstance(comparison,dict) and isinstance(comparison.get("samples"),list):
+                data["context_benchmark"]=comparison
+        except (ValueError,OSError,RecursionError):
+            data["error"]="Context benchmark unreadable. Run the comparison again."
         data["discovered"] = []
         data["discovery_status"] = "Automatic discovery off"
         found = {}
         if values.get("discovery",True):
-            if time.monotonic() >= self.refresh_after:
-                self.discovery = projects.inventory(state,w.override)
+            if time.monotonic() >= self.refresh_after or getattr(self,"discovery_rev",None)!=rev:
+                self.discovery = projects.inventory(state,w.override,values)
+                self.discovery_rev=rev
                 self.refresh_after = time.monotonic()+60
             found,status = self.discovery
             data["discovery_status"]=status
-            found = dict(found)
-            if projects.candidate(cwd,state):
-                found[Path(cwd)] = dict(path=cwd,source="Current",recent=int(time.time()))
+            found = {root:dict(row) for root,row in found.items()}
+            current=projects.canonical(cwd,state)
+            if current:
+                record=found.setdefault(current,dict(path=str(current),sources=[]))
+                record.update(current=True,recent=int(time.time()))
+                record["source"]=" + ".join(["Current"]+record["sources"])
         for row in control.entries(values):
             root=Path(row["path"])
             trusted=root in w.projects
@@ -197,7 +220,7 @@ class Panel:
             if not report:
                 selection["effective"]=[]
             data["projects"].append(dict(id=key,path=str(root),name=root.name,write=row.get("write",False),
-                available=trusted,source=record.get("source","Registered"),recent=record.get("recent"),
+                indexed=bool(values.get("indexes",{}).get(str(root))),available=trusted,current=record.get("current",False),legacy=profiles.legacy(prefs,selection,report),source=record.get("source","Registered"),recent=record.get("recent"),
                 enabled=enabled and trusted, overrides=prefs, profiles=selection["approved"],
                 tasks=usage(state,period,key)["delegations"],**(report or dict(recommended=[],technologies=[],reasons={},fingerprint=None)),**selection))
         for root,entry in found.items():
@@ -205,6 +228,12 @@ class Panel:
         return data
 
     def permission(self, w, action, changes):
+        if action=="install-aux":
+            return "Copy and trust executable libraries from "+str(changes.get("path",""))+"?"
+        if action=="remove-aux":
+            return "Delete the accelerator-owned copy of OpenVINO and MiniLM?"
+        if action in ("index","clear-index","rebuild-index","benchmark-index"):
+            return action+" · local project index · "+str(changes.get("path",""))
         if action in ("add","project","remove","detect"):
             path=changes.get("path","")
             if not isinstance(path,str) or any(ord(c)<32 for c in path):
@@ -231,12 +260,15 @@ class Panel:
             return (Path(path).name+"\n"+path+"\n\n"+"\n".join(reasons)) if reasons else ""
         if action=="settings":
             gaming=changes.get("performance")=="gaming"
-            risks={"codex":"Trust this executable to run with local user privileges",
+            risks={"auto_model":"Automatic alternate selection","alternate_model":"Permit alternate model","aux_path":"Trust executable OpenVINO libraries in this folder", "intel_gpu":"Change Intel graphics permission",
+                   "intel_npu":"Change Intel NPU permission", "aux_device":"Change auxiliary target","codex":"Trust this executable to run with local user privileges",
                    "gpu":"Change GPU permission","cpu":"Change CPU permission","host":"Change the local endpoint","models_dir":"Change the model library",
                    "windows_sandbox":"Change the Windows sandbox","auto_start":"Enable automatic server startup",
-                   "sessions":"Allow local evidence caching"}
+                   "discover_archived":"Change archived folder discovery","sessions":"Allow local evidence caching"}
             questions=[f"{label} → {changes[k]}" for k,label in risks.items() if k in changes and
                        changes[k]!=w.values.get(k,control.DEFAULTS.get(k))]
+            if changes.get("aux_path") and changes["aux_path"]==w.values.get("aux_path"):
+                questions.append("Reauthorize executable bundle "+changes["aux_path"])
             if gaming:
                 questions.append("Pause local generation and unload the selected model for Gaming?")
             return "\n".join(questions)
@@ -298,8 +330,30 @@ class Panel:
                     if len(prompt) > 1600 or ctypes.windll.user32.MessageBoxW(
                             None, prompt, "Codex Local Accelerator", 0x10134) != 6:
                         raise ValueError("Approval declined")
-                if action=="routing":
+                if action in ("install-aux","remove-aux"):
+                    import retrieval
+                    if action=="install-aux":
+                        result=retrieval.install_bundle(self.state,revision,changes.get("path",""))
+                    else:
+                        result=retrieval.remove_bundle(self.state,revision)
+                elif action=="recover":
+                    if embedded:
+                        raise ValueError("Use the authenticated browser dashboard for recovery")
+                    from changes import recover
+                    result=recover(w,changes)
+                elif action=="routing":
                     result=control.policy(self.state,revision,changes.get("enabled"))
+                elif action in ("rebuild-index","clear-index","benchmark-index"):
+                    import retrieval
+                    root=Path(changes["path"])
+                    if root not in w.projects:
+                        raise ValueError("Use a trusted root")
+                    if action=="clear-index":
+                        with lease(self.state/"index.lock"):
+                            retrieval.location(self.state,root).unlink(missing_ok=True)
+                        result="Index cleared. Disable indexing to prevent recreation."
+                    else:
+                        result=retrieval.start_job(w,root,changes,action=="benchmark-index")
                 elif action=="run-suite":
                     if activity(self.state) or activity(self.state,"task"):
                         raise ValueError("Finish active tasks first")
@@ -340,13 +394,13 @@ class Panel:
                     data = {k:v for k,v in summary.items() if type(v) in (float,int)}
                     replace(self.state/"usage-summary.json", encode(data))
                     result = "Saved anonymous counters in ollama-bridge/usage-summary.json"
-                elif action in ("settings", "project", "add", "remove", "toggle"):
+                elif action in ("settings", "project", "add", "remove", "toggle", "index"):
                     if action=="settings":
                         control.validate(changes,control.GLOBAL)
                         if any(k in changes and changes[k]!=(w.values.get(k) or control.DEFAULTS[k])
                                for k in ("host","models_dir")) and service.ownership(self.state,w.api):
                             raise ValueError("Stop managed Ollama before changing its address or library")
-                        if any(k in changes and changes[k]!=w.values.get(k,True) for k in ("gpu","cpu")) and (
+                        if any(k in changes and changes[k]!=w.values.get(k,True) for k in ("gpu","cpu","intel_gpu","intel_npu","aux_path","aux_device")) and (
                                 activity(self.state) or activity(self.state,"task")):
                             raise ValueError("Finish active work before changing permitted devices")
                     if action=="settings" and changes.get("performance")=="gaming":
@@ -370,7 +424,7 @@ class Panel:
                         result=shortcuts.tray(self.state,True)
                     else:
                         (self.state/"exit-tray").touch()
-                        result="Exit requested. Allow up to 12 seconds."
+                        result="Exit requested. Allow up to 6 seconds."
                 elif action=="tray_login":
                     result=shortcuts.update(self.state,"tray",changes["enabled"])
                 elif action in ("login", "shortcuts"):

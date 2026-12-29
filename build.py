@@ -22,15 +22,7 @@ PREFIX = "CodexLocalAccelerator-"
 
 
 def icon():
-    # 32-bit Windows DIB. The same double-chevron as the plugin artwork.
-    data = bytearray()
-    for y in reversed(range(64)):
-        for x in range(64):
-            mark = any(abs(x-start+(abs(y-32))) < 4 and abs(y-32) <= 16 for start in (27,45))
-            alpha = 255 if max(13-x,x-50,0)**2 + max(13-y,y-50,0)**2 < 169 else 0
-            data.extend((255,255,255,alpha) if mark else (104,121,8,alpha))
-    body = struct.pack("<IIIHHIIIIII",40,64,128,1,32,0,len(data),0,0,0,0)+data+bytes(512)
-    return struct.pack("<HHHBBBBHHII",0,1,1,64,64,0,0,1,32,len(body),22)+body
+    return (ROOT/"bridge/accelerator.ico").read_bytes()
 
 
 def inputs():

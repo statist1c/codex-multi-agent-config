@@ -376,12 +376,52 @@ def start_benchmark(w,options):
     return "Benchmark requested. Follow or cancel in Activity and refresh results when complete."
 
 
+def resident_choice(w,category):
+    """Reuse only an authorized, already warm alternative. Never evict to switch."""
+    import sqlite3,contextlib
+    preferred=w.model
+    alt=w.values.get("alternate_model")
+    if (not alt or alt==preferred or not w.values.get("auto_model") or
+            w.values.get("mode")!="auto" or w.reasoning!="auto"):
+        return preferred
+    try:
+        if w.api.residency(preferred).get("resident"):
+            return preferred
+        live=w.api.residency(alt)
+        if (not live.get("resident") or live.get("cpu_offload") is not False
+                or (live.get("loaded_context") or 0)<w.context):
+            return preferred
+        for row in history(w.state):
+            if row["config"]["model"]!=alt or row.get("suite")!="complete":
+                continue
+            if row["context"]<w.context or recommendation(w,row["id"])["model"]!=alt:
+                break
+            if row["config"].get("server_context",w.context)!=live["loaded_context"]:
+                break
+            # A reviewed rejection for this digest/category vetoes reuse until
+            # a later acceptance. Missing history leaves the benchmark in charge.
+            database=w.state/"statistics.sqlite3"
+            if database.exists():
+                with contextlib.closing(sqlite3.connect(database.as_uri()+"?mode=ro",uri=True)) as db:
+                    decision=db.execute("""SELECT json_extract(f.data,'$.outcome') FROM events e
+                        JOIN events f ON f.kind='feedback' AND json_extract(f.data,'$.delegation_id')=
+                        json_extract(e.data,'$.delegation_id') WHERE json_extract(e.data,'$.model_digest')=?
+                        AND json_extract(e.data,'$.category')=? ORDER BY f.rowid DESC LIMIT 1""",
+                        (row["config"]["model_digest"],category)).fetchone()
+                    if decision and decision[0]!="accepted":
+                        break
+            return alt
+    except (ValueError,TypeError,KeyError,AttributeError,OSError,sqlite3.Error):
+        pass
+    return preferred
+
+
 def recommendation(w,key):
     item=next((x for x in history(w.state) if x["id"]==key),None)
     if not item or item["suite"]!="complete" or len(item["samples"])<5:
         raise ValueError("Run a complete benchmark first")
     settings=item["config"]
-    if (time.time()-item["at"]>30*86400 or not settings.get("model_digest") or
+    if (not 0<=time.time()-item["at"]<=30*86400 or not settings.get("model_digest") or
             identity(w,settings["model"])!=settings):
         raise ValueError("Stale results. Repeat after model, runtime or device changes.")
     if not all(s.get("correct") and s["device"]=="GPU" and s.get("tokens_per_second")

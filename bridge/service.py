@@ -411,7 +411,7 @@ def resident_choice(w,category):
                     if decision and decision[0]!="accepted":
                         break
             return alt
-    except (ValueError,TypeError,KeyError,OSError,sqlite3.Error):
+    except (ValueError,TypeError,KeyError,AttributeError,OSError,sqlite3.Error):
         pass
     return preferred
 

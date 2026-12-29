@@ -28,7 +28,7 @@ NAME = "Codex Local Accelerator"
 VERSION = engine.VERSION
 EXE = "Maintenance.exe"
 OLDER = "Previous.exe"
-DATA = ("benchmarks.json", "activity.sqlite3", "observed.json", "inventory.json", "settings.json", "statistics.sqlite3", "evidence.sqlite3", "ollama.log",
+DATA = ("context-benchmark.json","benchmarks.json", "activity.sqlite3", "observed.json", "inventory.json", "settings.json", "statistics.sqlite3", "evidence.sqlite3", "ollama.log",
         "ollama.previous.log", "usage-summary.json", "server.json", "last-start", "paused",
         "maintenance.json", "update-state.json", "update-options.json", "installed.json")
 
@@ -170,6 +170,13 @@ def restore_files(base, snapshot, published):
 def cleanup_data(home):
     state = home/manage.STATE
     saved = read(state/"update-state.json")
+    if (state/"openvino-owner.json").exists():
+        import retrieval
+        try:
+            stamp=json.loads(read(state/"openvino-owner.json"))["digest"]
+            retrieval.discard_verified_bundle(state,stamp)
+        except (ValueError,TypeError,OSError,KeyError):
+            print("Optional bundle could not be verified and may need manual review.")
     for name in DATA:
         path = state/name
         if path.is_file() and not path.is_symlink() and path.resolve() == path and path.stat().st_nlink == 1:

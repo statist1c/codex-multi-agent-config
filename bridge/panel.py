@@ -179,6 +179,14 @@ class Panel:
                     data["recovery"].append(dict(id=key,digest=checksum,path=str(root),files=record["expected"]))
             except (ValueError,OSError,KeyError,TypeError,AttributeError,RecursionError):
                 continue
+        data["managed_aux"]=(state/"openvino-owner.json").is_file()
+        data["context_benchmark"]=None
+        try:
+            comparison=json.loads(control.read(state/"context-benchmark.json") or b"null")
+            if isinstance(comparison,dict) and isinstance(comparison.get("samples"),list):
+                data["context_benchmark"]=comparison
+        except (ValueError,OSError,RecursionError):
+            data["error"]="Context benchmark unreadable. Run the comparison again."
         data["discovered"] = []
         data["discovery_status"] = "Automatic discovery off"
         found = {}
@@ -220,7 +228,11 @@ class Panel:
         return data
 
     def permission(self, w, action, changes):
-        if action in ("index","clear-index","rebuild-index"):
+        if action=="install-aux":
+            return "Copy and trust executable libraries from "+str(changes.get("path",""))+"?"
+        if action=="remove-aux":
+            return "Delete the accelerator-owned copy of OpenVINO and MiniLM?"
+        if action in ("index","clear-index","rebuild-index","benchmark-index"):
             return action+" · local project index · "+str(changes.get("path",""))
         if action in ("add","project","remove","detect"):
             path=changes.get("path","")
@@ -318,15 +330,21 @@ class Panel:
                     if len(prompt) > 1600 or ctypes.windll.user32.MessageBoxW(
                             None, prompt, "Codex Local Accelerator", 0x10134) != 6:
                         raise ValueError("Approval declined")
-                if action=="recover":
+                if action in ("install-aux","remove-aux"):
+                    import retrieval
+                    if action=="install-aux":
+                        result=retrieval.install_bundle(self.state,revision,changes.get("path",""))
+                    else:
+                        result=retrieval.remove_bundle(self.state,revision)
+                elif action=="recover":
                     if embedded:
                         raise ValueError("Use the authenticated browser dashboard for recovery")
                     from changes import recover
                     result=recover(w,changes)
                 elif action=="routing":
                     result=control.policy(self.state,revision,changes.get("enabled"))
-                elif action in ("rebuild-index","clear-index"):
-                    import retrieval,uuid
+                elif action in ("rebuild-index","clear-index","benchmark-index"):
+                    import retrieval
                     root=Path(changes["path"])
                     if root not in w.projects:
                         raise ValueError("Use a trusted root")
@@ -335,16 +353,7 @@ class Panel:
                             retrieval.location(self.state,root).unlink(missing_ok=True)
                         result="Index cleared. Disable indexing to prevent recreation."
                     else:
-                        scoped=w.for_request(dict(cwd=str(root)))
-                        live=outcomes.Activity(self.state,threading.Event(),dict(
-                            delegation_id=uuid.uuid4().hex,project=scoped.project,category="index"))
-                        try:
-                            live.stage("Rebuilding index")
-                            result=retrieval.query(scoped,root,"",live,time.monotonic()+120,rebuild=True)
-                            outcomes.notice(self.state,"Indexed",project=scoped.project,device=result["device"],
-                                            seconds=result["seconds"],indexed_chunks=result["chunks"])
-                        finally:
-                            live.close()
+                        result=retrieval.start_job(w,root,changes,action=="benchmark-index")
                 elif action=="run-suite":
                     if activity(self.state) or activity(self.state,"task"):
                         raise ValueError("Finish active tasks first")

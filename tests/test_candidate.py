@@ -208,3 +208,38 @@ class Integration(unittest.TestCase):
             self.assertEqual(service.resident_choice(w,"docs"),"alt")
             w.values["auto_model"]=False
             self.assertEqual(service.resident_choice(w,"docs"),"preferred")
+
+
+    def test_incompatible_rollback_refused(self):
+        import unified
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve()
+            (base/"Previous.exe").write_bytes(b"bad")
+            owner=dict(previous="2.4.0",files={"Previous.exe":"different"})
+            self.assertRaises(ValueError,unified.previous_payload,base,owner)
+
+    def test_offline_bundle_ownership(self):
+        import retrieval,control
+        from storage import digest
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve()
+            bundle=base/"external"
+            (bundle/"lib").mkdir(parents=True)
+            (bundle/"model.onnx").write_bytes(b"model")
+            (bundle/"vocab.txt").write_bytes(b"vocab")
+            (bundle/"lib"/"module.py").write_text("raise AssertionError()")
+            state=base/"home"/"bridge"
+            state.mkdir(parents=True)
+            with patch.object(retrieval,"MODEL",digest(b"model")),patch.object(retrieval,"VOCAB",digest(b"vocab")):
+                retrieval.install_bundle(state,"new",str(bundle))
+                values,rev=control.load(state)
+                self.assertEqual(values["aux_device"],"off")
+                other=state/"openvino"/"lib"/"unowned"
+                other.touch()
+                self.assertRaises(ValueError,retrieval.remove_bundle,state,rev)
+                self.assertTrue(other.exists())
+                other.unlink()
+                retrieval.remove_bundle(state,rev)
+                self.assertFalse((state/"openvino").exists())
+                self.assertTrue((bundle/"model.onnx").exists())

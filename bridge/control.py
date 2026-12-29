@@ -208,6 +208,7 @@ def edit(state, values, action, changes):
         if any(root.is_relative_to(Path(r["path"])) or Path(r["path"]).is_relative_to(root) for r in rows):
             raise ValueError("Trusted workspaces must not overlap")
         path = str(root)
+        values.get("indexes",{}).pop(path,None)
         row = dict(path=path, write=False)
         rows.append(row)
         ids[path] = projects.identity(root)
@@ -227,6 +228,8 @@ def edit(state, values, action, changes):
                 or changes["enabled"] and (not available_for_index(values,path))):
             raise ValueError("Choose an enabled, trusted project")
         values.setdefault("indexes",{})[path]=changes["enabled"]
+        if changes["enabled"]:
+            ids[path]=projects.identity(path)
     elif action == "remove":
         values.get("indexes",{}).pop(path,None)
         rows.remove(row)
@@ -313,7 +316,8 @@ Check get_accelerator_status once per project using absolute cwd. Follow policy.
 Skip disabled projects and unavailable inference. Never grant access or retry denials.
 Before shell reads, use local_read for exact searches and log totals. In Auto
 or Local-First first send routine summaries, translations, test or code drafts
-to local_read with cwd, task and source_files ([] for self-contained).
+to local_read with cwd and task. Name source_files, omit for enabled context
+retrieval or use [] for a self-contained request.
 Use inspect_workspace for approved checks and delegate_ollama_agent for
 sandbox exploration or authorized edits. Serialize writes with expected_files.
 Never retry edits. Avoid duplicate reads. Keep secrets and local-only data local.

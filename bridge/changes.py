@@ -340,7 +340,8 @@ def recover(worker,options):
         journal,data,checksum=recovery_record(worker.state,options.get("id"))
         root=next((p for p in worker.projects if control.project_id(p)==data.get("project")),None)
         images=data.get("images",{})
-        if (not root or not worker.projects[root] or not images or len(images)>64
+        if (not root or not worker.projects[root] or not projects.available(root,worker.values)
+                or not isinstance(images,dict) or not images or len(images)>64
                 or options.get("digest")!=checksum or options.get("direction") not in ("resume","rollback")
                 or data.get("revision")!=worker.values.get("revision") or data["identity"]!=projects.identity(root)
                 or sorted(images)!=data["expected"]):
@@ -377,6 +378,7 @@ def recover(worker,options):
                 if not unchanged(root,rel,before,stop,deadline):
                     raise ValueError("Independent change found. No recovery started.")
                 pending.add(rel)
+            worker.current()
             publish(root,stage,pending,before,after,stop,deadline,{})
             journal.unlink()
         return "Publication recovery completed"

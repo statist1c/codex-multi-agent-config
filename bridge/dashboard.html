@@ -252,13 +252,26 @@ function benchmarks(s){
  const a=section('Benchmark local inference'),v=s.settings,g=grid(a);
  const m=select(g,'Installed model',s.models,v.model),ctx=select(g,'Context',[8192,16384,32768,65536],Math.min(65536,v.context));
  node(a,'p','Uses the running Ollama server and synthetic fixtures. Permitted weight placement · '+[v.gpu?'GPU':'',v.cpu?'CPU':''].filter(Boolean).join(' + ')+'. May replace a loaded model and occupy RAM and VRAM. Finish local tasks first. No downloads. Cancel from Activity.');
- node(a,'p','Quick scores Python. Complete covers five tasks. Retrieval checks exact synthetic context. Intel embedding and concurrent stress tests are outside the installed runtime.','muted');
+ node(a,'p','Quick scores Python. Complete covers five tasks. Retrieval checks exact synthetic context. Compare optional encoders below. Concurrent stress tests are separate.','muted');
  if(s.version&&s.models.length){
   const r=row(a);
   for(const [suite,title] of [['quick','Quick benchmark'],['complete','Complete benchmark'],['retrieval','Context retrieval']])
    button(r,title,()=>approve('Run '+title+' on '+m.value+' at '+ctx.value+'? This reserves local worker slots and may evict the loaded model.','run-suite',{suite,model:m.value,context:+ctx.value}))
  }
  button(a,'Refresh results',()=>run());
+ const ix=section('Compare repository retrieval'),roots=s.projects.filter(x=>x.indexed&&x.enabled);
+ node(ix,'p','One question per run. Compare full rebuilds on all permitted targets. Existing indexes stay intact. Review the actual target and expected-file hit before changing Hardware.');
+ if(roots.length){
+  const g=grid(ix),folder=select(g,'Indexed project',roots.map(x=>[x.path,x.name]),roots[0].path);
+  const query=node(node(g,'label','Question'),'input'),expected=node(node(g,'label','Expected relative file'),'input');
+  button(ix,'Compare devices',()=>approve('Scan '+folder.value+' and test permitted devices?','benchmark-index',{path:folder.value,query:query.value,expected:expected.value}))
+ }else node(ix,'small','Enable a local context index under Projects first.');
+ if(s.context_benchmark){
+  const result=s.context_benchmark;
+  node(ix,'small','Last isolated comparison · '+new Date(result.at*1000).toLocaleString());
+  for(const z of result.samples)node(ix,'p',z.requested+' → '+z.device+' · '+z.seconds+' s · '+z.chunks+' sections · '+(z.correct?'Hit':'Miss')+(z.warning?' · '+z.warning:''));
+  exportText(ix,'Export retrieval measurements',result)
+ }
  if(s.recommendation){
   const b=section('Measured candidate · five successful GPU checks');
   const inputs=Object.entries(s.recommendation).map(([k,v])=>[k,v,check(b,k+' → '+v,true)]);
@@ -314,7 +327,7 @@ function projects(s){
  if(s.cwd)button(r,'Add Current Project',()=>review(s.cwd));
  button(r,'Refresh Projects',()=>run('discover'));
  const all=[...s.projects,...s.discovered],trusted=s.projects.filter(x=>x.available),on=trusted.filter(x=>x.enabled).length;
- node(a,'p',s.discovered.length+' discovered outside registry · '+trusted.length+' trusted · '+on+' enabled · '+(trusted.length-on)+' disabled · '+all.filter(x=>!x.available).length+' unavailable');
+ node(a,'p',all.length+' folders · '+s.discovered.length+' discovered outside registry · '+trusted.length+' trusted · '+on+' enabled · '+(trusted.length-on)+' disabled · '+all.filter(x=>!x.available).length+' unavailable');
  const reviewBox=node(a,'div');
  button(r,'Review Legacy Configuration',()=>{
    reviewBox.replaceChildren();
@@ -433,6 +446,8 @@ function hardware(s){
  const count=number(permissions,'Files per project · 10–2000',v.index_files),size=number(permissions,'Index MiB · 1–32',v.index_mib);
  const paused=check(permissions,'Pause all indexing and retrieval',v.index_paused);
  button(b,'Apply context settings',()=>savePreferences(s,{aux_path:folder.value,aux_device:device.value,intel_gpu:ig.checked,intel_npu:npu.checked,index_files:+count.value,index_mib:+size.value,index_paused:paused.checked},true));
+ if(s.managed_aux)button(b,'Remove managed copy',()=>approve('Delete the managed OpenVINO and MiniLM copy?','remove-aux'),'danger');
+ else button(b,'Install offline copy',()=>approve('Copy and trust executable libraries from '+folder.value+'?','install-aux',{path:folder.value}));
  button(b,'Verify or repair registration',()=>approve('Trust executable libraries in '+folder.value+'?','settings',{aux_path:folder.value}));
  button(b,'Remove registration',()=>approve('Disable auxiliary inference and forget this folder? External libraries and weights stay in place.','settings',{aux_path:'',aux_device:'off',intel_gpu:false,intel_npu:false}));
 }

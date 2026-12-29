@@ -144,7 +144,6 @@ class Server:
                            "reason":{"type":"string","enum":outcomes.REASONS}},
                           ["cwd","delegation_id","outcome"])
             self.tools = {spec["name"]: spec for spec in (*catalog(schema), dashboard, action, status, launch, route, feedback)}
-        if controller:
             props = self.tools[DELEGATE]["inputSchema"]["properties"]
             safe = tool(READ, "Read only. Supply operation for literal search (query) or logs (path, query, field). "
                         "Or supply task for local summaries, translations or code drafts with up to 6 source_files "

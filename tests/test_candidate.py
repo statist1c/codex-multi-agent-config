@@ -243,3 +243,22 @@ class Integration(unittest.TestCase):
                 retrieval.remove_bundle(state,rev)
                 self.assertFalse((state/"openvino").exists())
                 self.assertTrue((bundle/"model.onnx").exists())
+
+
+    def test_inflight_directory_replacement(self):
+        import projects,control
+        from worker import Worker
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve()
+            project=base/"repo"
+            project.mkdir()
+            state=base/"home"/"bridge"
+            state.mkdir(parents=True)
+            w=Worker(state,dict(control.DEFAULTS,workspace=str(project),
+                                identities={str(project):projects.identity(project)}))
+            args=dict(cwd=str(project))
+            scoped=w.for_request(args)
+            project.rename(base/"previous")
+            project.mkdir()
+            self.assertRaises(ValueError,scoped.current)
+            self.assertRaises(ValueError,w.directory,args)

@@ -276,6 +276,11 @@ def propose(worker, cwd, scope, run, stop, deadline, evidence, syntax=None, veri
             record_data=prepare_recovery(worker,cwd,stage,changed,before,after,stop,deadline)
             def record(applied):
                 replace(journal,encode(dict(record_data,applied=applied)))
+            worker.current()
+            # Recheck the whole set after staging recovery data, before the first change.
+            if not all(unchanged(cwd,p,before,stop,deadline) and
+                       unchanged(stage,p,after,stop,deadline) for p in changed):
+                raise ValueError("Files changed during publication preflight")
             record([])
             publish(cwd, stage, changed, before, after, stop, deadline, evidence,record)
             journal.unlink()

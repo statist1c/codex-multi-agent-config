@@ -18,7 +18,7 @@ import time
 
 from local import (DEFAULT_CONTEXT, DEFAULT_HOST, DEFAULT_MODEL, Ollama, hardware,
                    integer, model_id, pressure, sample_hardware, statistics)
-from projects import registry, workspace
+from projects import available, registry, workspace
 from runtime import WINDOWS, codex_binary, run_tree, worker_slot
 
 
@@ -134,6 +134,7 @@ class Worker:
         self.projects = registry(state, settings, tolerate_missing=True) if settings.get("workspace") else {}
         self.values = settings
         self.registration = None
+        self.request_root = None
         self.project = None
         self.profiles = settings.get("profiles", {})
         self.root = next(iter(self.projects), None)
@@ -167,6 +168,7 @@ class Worker:
         scoped.registration = self.registration
         scoped.settings = self.settings
         scoped.project = control.project_id(root)
+        scoped.request_root = root
         if args.get("operation") in ("profile","tests") or args.get("verify")=="tests":
             import profiles
             scoped.profiles = {str(root): profiles.selection(self.values,root)["effective"]}
@@ -184,6 +186,8 @@ class Worker:
             cwd = self.root / cwd
         for root, writable in self.projects.items():
             if cwd.is_relative_to(root):
+                if str(root) in self.values.get("identities",{}) and not available(root,self.values):
+                    raise ValueError("Project replaced. Review the new directory.")
                 if (not self.values.get("enabled", True)
                         or not control.controls(self.values, root).get("enabled", True)):
                     raise ValueError("Local acceleration disabled")
@@ -195,6 +199,8 @@ class Worker:
         raise ValueError("Outside trusted workspaces")
 
     def current(self):
+        if self.request_root is not None and not available(self.request_root,self.values):
+            raise ValueError("Project changed during the request")
         if self.registration is not None and not control.registered(self.state, self.registration):
             raise ValueError("Registration changed. Refresh Codex.")
         if self.settings is not None:

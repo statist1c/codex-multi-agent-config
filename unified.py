@@ -142,6 +142,11 @@ def cleanup_data(home):
         path = state/name
         if path.is_file() and not path.is_symlink() and path.resolve() == path and path.stat().st_nlink == 1:
             path.unlink()
+    import re
+    for path in state.glob("index-*.json"):
+        if (re.fullmatch(r"index-[0-9a-f]{24}\.json",path.name) and path.is_file()
+                and not path.is_symlink() and path.resolve()==path and path.stat().st_nlink==1):
+            path.unlink()
     updates = state/"updates"
     if updates.resolve() == updates and saved:
         for name in ("setup.exe","linux.tar.gz"):

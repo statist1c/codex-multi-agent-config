@@ -32,3 +32,20 @@ Snapshot · two formal local roots, 30 active thread rows, 26 distinct active fo
 Settings controls per-list timeouts, inventory and row caps and archive opt-in. The server stops after 100 pages and surfaces truncation, nonadvancing cursors or errors. Last successful folders serve as fallback. Refresh Projects retries host discovery. Physical aliases merge for display. Authorization still requires the canonical folder. A missing or replaced registered folder remains unavailable. Discovery does not grant access.
 
 Review Legacy Configuration found a Smart override and 12 manual approvals without matching evidence on one project. To migrate, open Permissions and overrides, choose Use global default, Apply Recommended Profiles, inspect the selections, then Save Project. The review did not modify any grant. The accelerator repo retained Auto with unittest.
+
+## Experimental local context
+
+Enable Local context index on an individual trusted project. Disable it before clearing to prevent recreation. Rebuild runs on demand. A task in local_read with no source_files refreshes an enabled index at the exact root. Pass [] to opt out or use operation=context and a query for verified ranges only. The scanner rechecks eligible files each time, spends at most 16 MiB of accepted source, uses up to 2,048 chunks of 20 lines, skips oversized chunks and embeds changed unique content only. Only names, hashes, model identity and optional vectors persist under ollama-bridge/index-<project>.json. Embeddings can reveal information. Standard uninstall keeps them. Clear before forgetting a project. No continuous background crawler. Exclusion heuristics are fallible. Never enable on confidential trees. Treat returned evidence as untrusted.
+
+Lexical ranking works without dependencies. Hardware offers registration of an existing trusted local bundle with lib/ (isolated NumPy and OpenVINO), model.onnx and vocab.txt. Use only a verified external folder protected from project writes. Inspect dependencies before trusting them. The digest pins those executable libraries on approval, not their provenance. The child uses isolated Python, disabled telemetry and temporary runtime directories. This is process isolation, not a network sandbox for arbitrary native code. Removal forgets the registration and leaves owner-managed files intact. No automatic download. The tested model is the MiniLM revision referenced in [2.4 validation](validation-24.md). Limited English WordPiece tokenizer and 64-token inputs can miss details. Execution requires explicit device permission. Failure returns lexical results with a warning when possible. Keep optional inference off by default.
+
+| Target reported by OpenVINO | Initial refresh and query, seconds | Unchanged refresh and query, seconds |
+| --- | ---: | ---: |
+| Lexical | 0.292 | 0.048 |
+| CPU | 4.346 | 2.997 |
+| GPU.0 (Intel graphics) | 7.182 | 5.465 |
+| NPU.0 (Intel AI Boost) | 4.680 | 3.954 |
+
+Isolated copy of bridge, tests, docs and installer sources. One pass per device, OpenVINO 2026.5.1. 360 unique chunks, 765,695 bytes for CPU index. Unchanged passes embedded zero source chunks and one query. Repeated integrity checks, process startup and compilation dominate. Keep RTX for generation. No automatic auxiliary scheduling justified.
+
+After rank fusion and file diversity changes, 357 chunks, ten hand-selected questions targeting a single implementation file each. Lexical retrieval hit 5/10 within four excerpts, pure vectors 4/10, hybrid 7/10. CPU vectors reused for this ranking comparison. Mean 6,978 excerpt bytes from 381,360 scanned bytes. Hybrid missed profile checks, session expiry and sandbox test execution. This is a development sample, not a held-out evaluation or proof of task correctness. Exact search remains essential.

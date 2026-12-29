@@ -70,3 +70,78 @@ class Inventory(unittest.TestCase):
             self.assertEqual(result["recommended"],["npm"])
             self.assertEqual(result["reasons"]["npm"],"package.json test script")
             self.assertGreaterEqual(result["sampled"],2)
+
+
+class Context(unittest.TestCase):
+    def setUp(self):
+        import threading
+        import time
+        import control
+        from worker import Worker
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base=Path(temp.name).resolve()
+        self.root=base/"project"
+        self.root.mkdir()
+        state=base/"home"/"bridge"
+        state.mkdir(parents=True)
+        self.file=self.root/"feature.py"
+        self.file.write_text("def calculate_sum(x): return x+1")
+        self.v=dict(control.DEFAULTS,workspace=str(self.root),indexes={str(self.root):True})
+        self.worker=Worker(state,self.v)
+        self.stop=threading.Event()
+        self.deadline=time.monotonic()+10
+
+    def query(self):
+        import retrieval
+        return retrieval.query(self.worker,self.root,"calculate_sum",self.stop,self.deadline)
+
+    def test_isolation(self):
+        import retrieval
+        (self.root/"secret.py").write_text("calculate_sum")
+        (self.root/"other.py").write_text("password='calculate_sum'")
+        (self.root/"build").mkdir()
+        (self.root/"build"/"artifact.py").write_text("calculate_sum")
+        self.assertEqual(self.query()["chunks"],1)
+        path=retrieval.location(self.worker.state,self.root)
+        self.assertNotIn(b"calculate_sum",path.read_bytes())
+        self.assertNotEqual(path,retrieval.location(self.worker.state,self.root.parent))
+        for key,value in (("enabled",False),("indexes",{}),("index_paused",True),("performance","gaming")):
+            before=self.v.get(key)
+            self.v[key]=value
+            self.assertRaises(ValueError,self.query)
+            self.v[key]=before
+        self.stop.set()
+        self.assertRaises(InterruptedError,self.query)
+
+    def test_incremental(self):
+        from unittest.mock import patch
+        self.v["aux_device"]="CPU"
+        def encode(w,texts,*args):
+            return [[1.0]+[0.0]*383 for _ in texts],dict(device="CPU")
+        with patch("retrieval.encode",encode):
+            self.assertEqual(self.query()["embedded"],1)
+            self.assertEqual(self.query()["embedded"],0)
+            self.file.write_text("calculate_sum=7")
+            self.assertEqual(self.query()["embedded"],1)
+            (self.root/"copy.py").write_text("calculate_sum=7")
+            self.assertEqual(self.query()["unique"],1)
+            self.v["aux_digest"]="changed"
+            self.assertEqual(self.query()["embedded"],1)
+            self.file.unlink()
+            self.assertEqual(self.query()["hits"][0]["source"],"copy.py#L1-L1")
+            (self.root/"copy.py").unlink()
+            self.assertEqual(self.query()["chunks"],0)
+
+    def test_fail_closed_device(self):
+        self.v.update(aux_device="NPU",intel_npu=False)
+        r=self.query()
+        self.assertEqual(r["device"],"lexical")
+        self.assertIn("warning",r)
+        self.assertEqual(len(r["hits"]),1)
+
+    def test_tamper(self):
+        from unittest.mock import patch
+        with patch.object(self.worker,"current",side_effect=[None,ValueError("revoked")]):
+            self.assertRaises(ValueError,self.query)
+        self.assertFalse(list(self.worker.state.glob("index-*.json")))

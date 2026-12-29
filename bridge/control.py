@@ -18,12 +18,12 @@ PLUGIN = "codex-local-accelerator@statist1c-local"
 LOCAL_PLUGIN = "codex-local-accelerator@accelerator-installed"
 SETTINGS = "ollama-bridge/settings.json"
 OWNER = "ollama-bridge/installed.json"
-DEFAULTS = dict(models_dir="",codex="",gpu=True,cpu=True,automatic_hardware=True,performance="custom",paused_inference=False,theme="system",refresh=5,timeout=900,enabled=True, discovery=True, discovery_limit=2000, discovery_timeout=12, discover_archived=False, mode="auto", model=DEFAULT_MODEL, context=16384,
+DEFAULTS = dict(aux_path="",aux_device="off",intel_gpu=False,intel_npu=False,index_files=256,index_mib=8,index_paused=False,models_dir="",codex="",gpu=True,cpu=True,automatic_hardware=True,performance="custom",paused_inference=False,theme="system",refresh=5,timeout=900,enabled=True, discovery=True, discovery_limit=2000, discovery_timeout=12, discover_archived=False, mode="auto", model=DEFAULT_MODEL, context=16384,
                 workers=1, reasoning="auto", corrections=1, keep_alive=300,
                 tools=True, sessions=False, auto_start=False, idle=True, release_disable=False,
                 windows_sandbox="mxc", host=DEFAULT_HOST, profiles={})
 OVERRIDES = {"mode", "reasoning", "corrections", "context", "tools"}
-GLOBAL = OVERRIDES | {"host","models_dir","codex","windows_sandbox","gpu","cpu","automatic_hardware","performance","paused_inference","theme","refresh","timeout","discovery","discovery_limit","discovery_timeout","discover_archived","enabled", "workers", "keep_alive", "sessions", "auto_start", "idle", "model", "release_disable"}
+GLOBAL = OVERRIDES | {"aux_path","aux_device","intel_gpu","intel_npu","index_files","index_mib","index_paused","host","models_dir","codex","windows_sandbox","gpu","cpu","automatic_hardware","performance","paused_inference","theme","refresh","timeout","discovery","discovery_limit","discovery_timeout","discover_archived","enabled", "workers", "keep_alive", "sessions", "auto_start", "idle", "model", "release_disable"}
 
 
 def project_id(root):
@@ -106,7 +106,16 @@ def validate(change, allowed):
     if not isinstance(change, dict) or change.keys() - allowed:
         raise ValueError("Unknown setting")
     for key, value in change.items():
-        if key=="host":
+        if key=="aux_device":
+            if value not in ("off","CPU","GPU","NPU"):
+                raise ValueError("Select an available auxiliary target")
+        elif key=="aux_path":
+            if not isinstance(value,str) or len(value)>1024 or (value and
+                    (not Path(value).is_absolute() or any(ord(c)<32 for c in value))):
+                raise ValueError("Provide the absolute trusted bundle folder")
+        elif key in ("index_files","index_mib"):
+            integer(value, *((10,2000) if key=="index_files" else (1,32)))
+        elif key=="host":
             from local import Ollama
             if not isinstance(value,str):
                 raise ValueError("Invalid address")
@@ -145,9 +154,21 @@ def validate(change, allowed):
             raise ValueError("Expected switch")
 
 
+def available_for_index(values,path):
+    prefs=controls(values,path)
+    return (values.get("enabled",True) and prefs.get("enabled",True)
+            and prefs.get("tools",values.get("tools",False)) and projects.available(path,values))
+
+
 def edit(state, values, action, changes):
     if action == "settings":
         validate(changes, GLOBAL)
+        if "aux_path" in changes:
+            import retrieval
+            folder=changes["aux_path"]
+            if folder and any(Path(folder).is_relative_to(Path(e["path"])) for e in entries(values)):
+                raise ValueError("Keep the trusted runtime outside project roots")
+            values["aux_digest"]=retrieval.fingerprint(folder) if folder else None
         if any(values.get(k,DEFAULTS[k])!=v for k,v in changes.items()):
             values["previous_preferences"]={k:(values.get(k) if values.get(k) is not None else DEFAULTS[k]) for k in changes}
         if changes.get("performance")=="gaming" and values.get("performance")!="gaming":
@@ -176,6 +197,8 @@ def edit(state, values, action, changes):
         raise ValueError("Choose a project directory")
     row = next((e for e in rows if e["path"] == path), None)
     if action == "add":
+        if values.get("aux_path") and Path(values["aux_path"]).is_relative_to(Path(path)):
+            raise ValueError("Keep the trusted runtime outside project roots")
         if row or set(changes) - {"path","profiles","fingerprint","identity"}:
             raise ValueError("Choose a new project")
         root = projects.workspace(path)
@@ -196,7 +219,13 @@ def edit(state, values, action, changes):
         policies[path] = dict(mode="auto",fingerprint=report["fingerprint"],denied=[])
     elif not row:
         raise ValueError("Unknown project")
+    elif action=="index":
+        if (set(changes)!={"path","enabled"} or type(changes["enabled"]) is not bool
+                or changes["enabled"] and (not available_for_index(values,path))):
+            raise ValueError("Choose an enabled, trusted project")
+        values.setdefault("indexes",{})[path]=changes["enabled"]
     elif action == "remove":
+        values.get("indexes",{}).pop(path,None)
         rows.remove(row)
         for group in (grants,prefs,policies,ids):
             group.pop(path,None)

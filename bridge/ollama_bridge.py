@@ -26,7 +26,7 @@ VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
 DELEGATE = "delegate_ollama_agent"
 READ = "local_read"
 WORK = (DELEGATE, "inspect_workspace", READ)
-SAFE_OPS = ("search", "logs", "summary", "compare", "syntax", "json", "csv", "xml")
+SAFE_OPS = ("search", "logs", "summary", "compare", "syntax", "json", "csv", "xml", "context")
 
 
 def read_request(args):
@@ -37,7 +37,8 @@ def read_request(args):
         return "inspect_workspace", args
     if not args.get("task") or args.keys() - {"cwd","task","source_files","category"}:
         raise ValueError("Expected a bounded task and optional source_files")
-    return DELEGATE, dict(args, source_files=args.get("source_files", []), sandbox="read-only")
+    return DELEGATE, dict(args, source_files=args.get("source_files", []), sandbox="read-only",
+                          _retrieve="source_files" not in args)
 
 
 # Discovery and the tool list depend on this installation's current permissions.
@@ -147,7 +148,7 @@ class Server:
             props = self.tools[DELEGATE]["inputSchema"]["properties"]
             safe = tool(READ, "Read only. Supply operation for literal search (query) or logs (path, query, field). "
                         "Or supply task for local summaries, translations or code drafts with up to 6 source_files "
-                        "(relative, optional #L10-L40). No shell. Use absolute cwd.",
+                        "(relative, optional #L10-L40). Omit files for opt-in retrieval or use operation=context with query. No shell. Absolute cwd.",
                         {**{k:props[k] for k in ("cwd","task","category","source_files")},
                          **{k:{"type":"string","maxLength":1024} for k in ("path","query","field","other")},
                          "operation":{"type":"string","enum":list(SAFE_OPS)}}, ["cwd"])
@@ -233,7 +234,8 @@ class Server:
                 # The full measurements remain in local statistics. Keep exceptions and file evidence intact.
                 data["metrics"]={k:v for k,v in data["metrics"].items() if k in (
                     "route","device","seconds","verified","verification","context","reasoning","retries",
-                    "input_tokens","output_tokens","cached_input_tokens","cache_hit","tests","statistics_error")}
+                    "input_tokens","output_tokens","cached_input_tokens","cache_hit","tests","statistics_error",
+                    "aux_device","retrieval_s","retrieval_warning","partial_index")}
             # A worker can recover after a shell error. Preserve the final report and
             # flag it for review without suggesting an automatic retry of edits.
             return tool_result(data, data["status"] not in ("success", "needs_review", "verified", "partial"))

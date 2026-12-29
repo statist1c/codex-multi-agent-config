@@ -131,13 +131,13 @@ function drawActivity(t){
   sep(live);node(live,'b',projectName(item)+' · '+item.stage+' · '+Math.max(0,Math.floor(Date.now()/1000-item.started))+' s');
   node(live,'p',item.delegation_id,'path');
   const g=grid(live);
-  for(const k of ['category','model','device','reasoning','context','loaded_context','preload_ms','input_tokens','output_tokens'])cell(g,k.replaceAll('_',' '),item[k]);
+  for(const k of ['category','route','model','device','aux_device','indexed_chunks','retrieval_s','tokens_per_second','reasoning','context','loaded_context','preload_ms','input_tokens','output_tokens'])cell(g,k.replaceAll('_',' '),item[k]);
   if(item.cancelling)node(live,'p','Cancellation requested');else button(live,'Cancel task',()=>approve('Interrupt this local task? Review any already published files.','cancel',{id:item.delegation_id}),'danger')
  }
  if(!t.active.length)node(live,'p','No active local tasks');
  for(const item of t.recent){
   if(activityType&&item.kind!==activityType||activityProject&&item.project!==activityProject)continue;
-  const text=[new Date(item.at*1000).toLocaleTimeString(),projectName(item),item.kind,item.operation,item.recommendation,item.category,item.device,item.seconds!=null?item.seconds+' s':'',item.verified===true?'Check passed':item.verified===false?'Check failed':'',item.partial_publication?'Partially published':''].filter(Boolean).join(' · ');
+  const text=[new Date(item.at*1000).toLocaleTimeString(),projectName(item),item.kind,item.operation,item.recommendation,item.category,item.route,item.device,item.aux_device,item.indexed_chunks?item.indexed_chunks+" chunks":"",item.seconds!=null?item.seconds+' s':'',item.verified===true?'Check passed':item.verified===false?'Check failed':'',item.partial_publication?'Partially published':''].filter(Boolean).join(' · ');
   node(recent,'p',text)
  }
 }
@@ -201,7 +201,7 @@ function fields(g,v,local){
  tools:select(g,'Deterministic tools',opts([['true','On'],['false','Off']]),v.tools)};
  return ()=>Object.fromEntries(Object.entries(inputs).filter(([,i])=>i.value!=='').map(([k,i])=>[k,k==='tools'?i.value==='true':['context','corrections'].includes(k)?Number(i.value):i.value]))
 }
-const confidential=['models_dir','codex','host','windows_sandbox','enabled','sessions','auto_start','discovery','discover_archived','gpu','cpu','release_disable'];
+const confidential=['aux_device','aux_path','intel_gpu','intel_npu','models_dir','codex','host','windows_sandbox','enabled','sessions','auto_start','discovery','discover_archived','gpu','cpu','release_disable'];
 function exportText(a,title,data){
  const d=node(a,'details');node(d,'summary',title);
  const area=node(d,'textarea');area.value=JSON.stringify(data,null,2);area.readOnly=true;
@@ -363,6 +363,12 @@ function projects(s){
    const visible=item.available&&item.enabled&&s.settings.enabled;
    node(b,'p',(visible?(item.technologies.join(' · ')||'Unknown type'):'Inactive')+' · '+item.tasks+' tasks · '+(modes.find(([k])=>k===(item.overrides.mode||s.settings.mode))?.[1]||'Use global default'));
    if(visible)node(b,'p','Recommended · '+(item.recommended.join(', ')||'None')+'   /   Effective · '+(item.effective.join(', ')||'None'),'muted');
+   if(item.available){
+    const ix=check(b,'Local context index · refresh on demand',item.indexed);
+    ix.onchange=()=>{ix.checked=item.indexed;approve((item.indexed?'Disable':'Enable')+' local indexing for '+item.path+'?','index',{path:item.path,enabled:!item.indexed})};
+    if(item.indexed&&visible)button(b,'Rebuild index',()=>approve('Rebuild local index?','rebuild-index',{path:item.path}));
+    button(b,'Clear index',()=>approve('Delete the saved context index for '+item.path+'?','clear-index',{path:item.path}))
+   }
    if(item.stale)node(b,'p','Executable configuration changed. Review the profiles before running them.','warn');
    const d=node(b,'details');node(d,'summary','Permissions and overrides');
    if(visible){
@@ -418,7 +424,15 @@ function hardware(s){
  node(p,'p','CPU-only requires a managed server restart. GPU-only checks weight placement before generation. Both off blocks inference. Tests and Windows graphics remain available.','muted');
  button(p,'Apply hardware policy',()=>savePreferences(s,{gpu:gpu.checked,cpu:cpu.checked,automatic_hardware:auto.checked},true));
  const b=section('Intel AI Boost and integrated graphics');
- node(b,'p','Experimental inference and indexing are disabled. No model or runtime is installed by this option. Device discovery does not establish inference support.');
+ node(b,'p','Experimental MiniLM context. Choose a trusted offline folder containing lib, model.onnx and vocab.txt. Executable libraries run under your account. No downloads. Enable indexing separately under Projects.');
+ const folder=node(node(b,'label','Trusted OpenVINO bundle'),'input');folder.value=v.aux_path;
+ const permissions=grid(b),ig=check(permissions,'Intel graphics',v.intel_gpu),npu=check(permissions,'Intel NPU',v.intel_npu);
+ const device=select(permissions,'Embedding device',[['off','Lexical only'],['CPU','CPU'],['GPU','Intel GPU'],['NPU','Intel NPU']],v.aux_device);
+ const count=number(permissions,'Files per project · 10–2000',v.index_files),size=number(permissions,'Index MiB · 1–32',v.index_mib);
+ const paused=check(permissions,'Pause all indexing and retrieval',v.index_paused);
+ button(b,'Apply context settings',()=>savePreferences(s,{aux_path:folder.value,aux_device:device.value,intel_gpu:ig.checked,intel_npu:npu.checked,index_files:+count.value,index_mib:+size.value,index_paused:paused.checked},true));
+ button(b,'Verify or repair registration',()=>approve('Trust executable libraries in '+folder.value+'?','settings',{aux_path:folder.value}));
+ button(b,'Remove registration',()=>approve('Disable auxiliary inference and forget this folder? External libraries and weights stay in place.','settings',{aux_path:'',aux_device:'off',intel_gpu:false,intel_npu:false}));
 }
 function maintenance(s){
  const a=section('Updates and maintenance'),g=grid(a),u=s.updates,v=u.options,t=u.result;

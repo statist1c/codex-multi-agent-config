@@ -201,7 +201,7 @@ class Panel:
             if not report:
                 selection["effective"]=[]
             data["projects"].append(dict(id=key,path=str(root),name=root.name,write=row.get("write",False),
-                available=trusted,current=record.get("current",False),legacy=profiles.legacy(prefs,selection,report),source=record.get("source","Registered"),recent=record.get("recent"),
+                indexed=bool(values.get("indexes",{}).get(str(root))),available=trusted,current=record.get("current",False),legacy=profiles.legacy(prefs,selection,report),source=record.get("source","Registered"),recent=record.get("recent"),
                 enabled=enabled and trusted, overrides=prefs, profiles=selection["approved"],
                 tasks=usage(state,period,key)["delegations"],**(report or dict(recommended=[],technologies=[],reasons={},fingerprint=None)),**selection))
         for root,entry in found.items():
@@ -209,6 +209,8 @@ class Panel:
         return data
 
     def permission(self, w, action, changes):
+        if action in ("index","clear-index","rebuild-index"):
+            return action+" · local project index · "+str(changes.get("path",""))
         if action in ("add","project","remove","detect"):
             path=changes.get("path","")
             if not isinstance(path,str) or any(ord(c)<32 for c in path):
@@ -235,12 +237,15 @@ class Panel:
             return (Path(path).name+"\n"+path+"\n\n"+"\n".join(reasons)) if reasons else ""
         if action=="settings":
             gaming=changes.get("performance")=="gaming"
-            risks={"codex":"Trust this executable to run with local user privileges",
+            risks={"aux_path":"Trust executable OpenVINO libraries in this folder", "intel_gpu":"Change Intel graphics permission",
+                   "intel_npu":"Change Intel NPU permission", "aux_device":"Change auxiliary target","codex":"Trust this executable to run with local user privileges",
                    "gpu":"Change GPU permission","cpu":"Change CPU permission","host":"Change the local endpoint","models_dir":"Change the model library",
                    "windows_sandbox":"Change the Windows sandbox","auto_start":"Enable automatic server startup",
                    "discover_archived":"Change archived folder discovery","sessions":"Allow local evidence caching"}
             questions=[f"{label} → {changes[k]}" for k,label in risks.items() if k in changes and
                        changes[k]!=w.values.get(k,control.DEFAULTS.get(k))]
+            if changes.get("aux_path") and changes["aux_path"]==w.values.get("aux_path"):
+                questions.append("Reauthorize executable bundle "+changes["aux_path"])
             if gaming:
                 questions.append("Pause local generation and unload the selected model for Gaming?")
             return "\n".join(questions)
@@ -304,6 +309,26 @@ class Panel:
                         raise ValueError("Approval declined")
                 if action=="routing":
                     result=control.policy(self.state,revision,changes.get("enabled"))
+                elif action in ("rebuild-index","clear-index"):
+                    import retrieval,uuid
+                    root=Path(changes["path"])
+                    if root not in w.projects:
+                        raise ValueError("Use a trusted root")
+                    if action=="clear-index":
+                        with lease(self.state/"index.lock"):
+                            retrieval.location(self.state,root).unlink(missing_ok=True)
+                        result="Index cleared. Disable indexing to prevent recreation."
+                    else:
+                        scoped=w.for_request(dict(cwd=str(root)))
+                        live=outcomes.Activity(self.state,threading.Event(),dict(
+                            delegation_id=uuid.uuid4().hex,project=scoped.project,category="index"))
+                        try:
+                            live.stage("Rebuilding index")
+                            result=retrieval.query(scoped,root,"",live,time.monotonic()+120,rebuild=True)
+                            outcomes.notice(self.state,"Indexed",project=scoped.project,device=result["device"],
+                                            seconds=result["seconds"],indexed_chunks=result["chunks"])
+                        finally:
+                            live.close()
                 elif action=="run-suite":
                     if activity(self.state) or activity(self.state,"task"):
                         raise ValueError("Finish active tasks first")
@@ -344,13 +369,13 @@ class Panel:
                     data = {k:v for k,v in summary.items() if type(v) in (float,int)}
                     replace(self.state/"usage-summary.json", encode(data))
                     result = "Saved anonymous counters in ollama-bridge/usage-summary.json"
-                elif action in ("settings", "project", "add", "remove", "toggle"):
+                elif action in ("settings", "project", "add", "remove", "toggle", "index"):
                     if action=="settings":
                         control.validate(changes,control.GLOBAL)
                         if any(k in changes and changes[k]!=(w.values.get(k) or control.DEFAULTS[k])
                                for k in ("host","models_dir")) and service.ownership(self.state,w.api):
                             raise ValueError("Stop managed Ollama before changing its address or library")
-                        if any(k in changes and changes[k]!=w.values.get(k,True) for k in ("gpu","cpu")) and (
+                        if any(k in changes and changes[k]!=w.values.get(k,True) for k in ("gpu","cpu","intel_gpu","intel_npu","aux_path","aux_device")) and (
                                 activity(self.state) or activity(self.state,"task")):
                             raise ValueError("Finish active work before changing permitted devices")
                     if action=="settings" and changes.get("performance")=="gaming":

@@ -16,7 +16,7 @@ from xml.etree import ElementTree
 from projects import plain
 from runtime import codex_binary, executable, run_tree
 
-OPS = ["command", "search", "compare", "summary", "logs", "json", "csv", "xml", "syntax", "git", "tests", "evidence", "smoke", "profile"]
+OPS = ["context", "command", "search", "compare", "summary", "logs", "json", "csv", "xml", "syntax", "git", "tests", "evidence", "smoke", "profile"]
 LIMIT = 64 * 1024 * 1024
 SKIP = {".git", ".codex", ".ssh", ".aws", ".gnupg", ".venv", "node_modules", "__pycache__"}
 
@@ -225,6 +225,11 @@ def inspect(worker, cwd, args, stop, deadline):
     field = args.get("field", "")
     query = args.get("query", "")
     checkpoint(stop, deadline)
+    if op == "context":
+        import retrieval
+        if not query.strip():
+            raise ValueError("Provide a context query")
+        return retrieval.query(worker,cwd,query,stop,deadline)
     if op == "command":
         return command_evidence(worker, args.get("query",""))
     if op == "smoke":

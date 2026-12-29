@@ -49,3 +49,26 @@ Lexical ranking works without dependencies. Hardware offers registration of an e
 Isolated copy of bridge, tests, docs and installer sources. One pass per device, OpenVINO 2026.5.1. 360 unique chunks, 765,695 bytes for CPU index. Unchanged passes embedded zero source chunks and one query. Repeated integrity checks, process startup and compilation dominate. Keep RTX for generation. No automatic auxiliary scheduling justified.
 
 After rank fusion and file diversity changes, 357 chunks, ten hand-selected questions targeting a single implementation file each. Lexical retrieval hit 5/10 within four excerpts, pure vectors 4/10, hybrid 7/10. CPU vectors reused for this ranking comparison. Mean 6,978 excerpt bytes from 381,360 scanned bytes. Hybrid missed profile checks, session expiry and sandbox test execution. This is a development sample, not a held-out evaluation or proof of task correctness. Exact search remains essential.
+
+## Follow-up validation
+
+Two further ordinary CLI requests used the actual isolated plugin bootstrap with only status and local_read exposed. No permission override was added. Python test generation invoked bounded GPU inference in 9.766 s plus one 14 ms search. The final methods covered zero, negative and large integers in 25.76 s total. Input 55,614 including 43,927 cached, output 337. Log aggregation returned 141 errors, first ID 17, last ID 2397, total 564 ms. The local operation took 2 ms and the turn took 11.72 s. Input 32,765 including 21,535 cached, output 163. Both also used the shell. Across the three trials the narrow tool was selected three times, with two inference tasks. Tool availability was deliberately restricted for the experiment. No full-catalog Desktop reliability claim follows.
+
+With a dedicated disposable server, GPT-OSS-20B returned the correct one-line implementation twice. One launch overlapped the NPU job window. Generation measured 112.77 and 114.90 tokens/s, sampled system RAM 18,388 and 18,578 MiB and VRAM 13,180 MiB in both. The NPU batch finished in 5.297 s including startup. Individual hardware kernels were not traced. This tiny pair does not justify auto-concurrency. A separate MXC workspace-write trial created exactly twice.py, passed syntax verification and returned twice the input. Free GPU memory changed measured use from 13,182 MiB to zero. Reload, Gaming unload, admission refusal, restore and reload passed. The test stopped only its own server.
+
+The managed offline bundle test copied the isolated runtime, encoded a 384-component vector on CPU, removed the copy and preserved the original. A separate four-target comparison on 367 chunks found the expected publication source in all four cases. Full refresh took 0.309 s lexical, 4.238 s CPU, 7.897 s Intel GPU and 4.717 s NPU. No persistent index was overwritten by the comparison.
+
+## Deployment decision
+
+| Check | Result |
+| --- | --- |
+| Native Windows | 126 passed, two symlink skips on this account. Includes real Codex CLI, local mock inference, MXC and publication fixtures. A nested read-only unittest profile failed with 26 errors or failures. This suite includes installer and worker orchestration that a nested sandbox cannot validate. |
+| CI | [Windows and Ubuntu on Python 3.11 and 3.14, packaging](https://github.com/statist1c/codex-multi-agent-config/actions/runs/52414215023) passed at db71cff. Check the latest PR run for subsequent changes. |
+| Windows isolated install | Published 2.4 installer matched the release digest. Upgraded with no Git or codex.exe on the installer process PATH. Repair passed. Direct previous 2.4 /restore failed on new ownership entries. New 2.5 /previous restored the matching bridge and plugin under current file checks, followed by a successful upgrade. |
+| Browser | Real Edge in headless mode, nine tabs, project refresh, two activation toggles, one unittest approval and ordinary appearance change. No extra confirmation on toggles or appearance. |
+| Tray | All seven ICO groups loaded in System.Drawing. Lock acquired, duplicate launch rejected and exit released the lock. Visible badge and menu interactions remain unverified. |
+| Desktop | Metadata comparison passed. The Windows UI driver exposed neither Codex nor the shell notification area. Isolated CLI registration is insufficient evidence of activation, inline actions or normal Desktop routing. Do not replace the running host's bridge to test this. |
+| Remaining hardware | No second real coding model comparison or automatic scheduling proven. No GPU validation on Linux. No thermal stress test or power savings claim. |
+| Windows clean installation | Blocked without a clean Windows image. Full wizard, missing dependencies and actual login launch remain open. |
+| Linux | Ubuntu CI only. No live Linux installation, inference or desktop lifecycle. |
+| Release | Hold stable publication and in-place replacement. Signing skipped. No trusted publisher approval. See [owner checklist](signing.md) and [manual validation](candidate-guide.md). |

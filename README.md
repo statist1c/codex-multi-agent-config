@@ -1,4 +1,6 @@
-# Codex Local Accelerator · Smart Hybrid 2.4
+# Codex Local Accelerator · Smart Hybrid
+
+**2.5.0 is a development candidate.** [Candidate validation and known limitations](docs/validation-25.md) · [2.5 setup and operation](docs/candidate-guide.md). Keep your working installation until Desktop validation is complete. The candidate adds narrow read-only routing, conversation folder discovery, optional local retrieval and Windows status icons.
 
 **[Download Latest Stable Release](https://github.com/statist1c/codex-multi-agent-config/releases/latest)** · [2.4.0 preview](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.4.0) · [Code signing policy](docs/signing.md) · [Privacy](docs/signing.md#privacy-policy)
 

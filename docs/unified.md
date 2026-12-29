@@ -1,6 +1,6 @@
 # Codex Local Accelerator 2.4 operating guide
 
-For the unreleased 2.5 candidate, use the [new setup and changes guide](candidate-guide.md). The installer links and rollback commands on this page refer to 2.4.
+For 2.5.0 stable, use the [current operating guide](stable-25.md). The installer links and rollback commands on this page refer to 2.4.
 
 ## Windows installation
 

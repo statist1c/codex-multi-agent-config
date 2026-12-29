@@ -249,6 +249,12 @@ class Maintenance(Home):
         with patch.object(updates,"VERSION","2.5.0-rc.1"):
             self.assertFalse(updates.choose([rc],True)["available"])
             self.assertTrue(updates.choose([release("2.5.0")])["available"])
+        for previous in ("2.5.0-rc.2","2.5.0-rc.3","2.5.0"):
+            with patch.object(updates,"VERSION",previous):
+                for previews in (False,True):
+                    pick=updates.choose([release("2.5.0-rc.2"),release("2.5.0")],previews)
+                    self.assertEqual(pick["latest"],"2.5.0")
+                    self.assertEqual(pick["available"],previous!="2.5.0")
 
     @patch.object(updates,"WINDOWS",True)
     def test_review_state_and_schedule(self):

@@ -317,15 +317,19 @@ PRESETS = {"local-first":dict(mode="local-first",reasoning="auto",workers=1),
            "custom":{}}
 
 
+class Denied(ValueError):
+    """The configured policy disallows this operation."""
+
+
 def admission(values):
     if not values.get("enabled",True):
-        raise ValueError("Acceleration disabled")
+        raise Denied("Acceleration disabled")
     if values.get("paused_inference") or values.get("performance")=="gaming":
-        raise ValueError("Inference paused")
+        raise Denied("Inference paused")
     if values.get("mode")=="cloud":
-        raise ValueError("Cloud Only disables local inference")
+        raise Denied("Cloud Only disables local inference")
     if not values.get("gpu",True) and not values.get("cpu",True):
-        raise ValueError("No permitted inference device")
+        raise Denied("No permitted inference device")
 
 # Kept in the verified runtime so a marketplace path cannot supply instructions.
 ROUTING = """## Smart hybrid 2.5

@@ -1,13 +1,11 @@
 # Codex Local Accelerator · Smart Hybrid
 
-**[2.5.0-rc.2 · unsigned preview](docs/rc2.md)** [Candidate validation and known limitations](docs/validation-25.md) · [2.5 setup and operation](docs/candidate-guide.md). Keep your working installation until Desktop validation is complete. The candidate adds narrow read-only routing, conversation folder discovery, optional local retrieval and Windows status icons.
+**[2.5.0 stable](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.0)** · [Recommended settings, installation and recovery](docs/stable-25.md) · [Code signing](docs/signing.md) · [Privacy](docs/signing.md#privacy-policy)
 
-**[Download Latest Stable Release](https://github.com/statist1c/codex-multi-agent-config/releases/latest)** · [2.4.0 preview](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.4.0) · [Code signing policy](docs/signing.md) · [Privacy](docs/signing.md#privacy-policy)
-
-The unified installer is a preview. The earlier stable line uses the original bridge installation. See the [validation report](docs/validation-24.md) for Desktop and clean Windows checks still open.
+**Actual Codex subscription savings remain unproven.** Monitor real project work in Statistics. Feature development is frozen after 2.5.0. Further changes will focus on demonstrated inefficiencies, bug fixes and real-world usage statistics.
 
 [![Bridge tests](https://github.com/statist1c/codex-multi-agent-config/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/statist1c/codex-multi-agent-config/actions/workflows/test.yml)
-[Download ZIP](https://github.com/statist1c/codex-multi-agent-config/archive/refs/heads/main.zip) · [Hardware results](docs/validation-24.md) · [Savings estimates](#estimated-codex-usage-savings) · [Source audit](docs/audit.md)
+[Download ZIP](https://github.com/statist1c/codex-multi-agent-config/archive/refs/heads/main.zip) · [Hardware results](docs/validation-24.md) · [Measuring Codex usage](#measuring-codex-usage) · [Source audit](docs/audit.md)
 
 Keep your chosen Codex Desktop or CLI model for decisions and final review.
 Delegate bounded tasks such as searching a repository, summarizing logs or
@@ -15,32 +13,32 @@ writing unit tests to a local Ollama model through MCP. If you already use
 GPT-6.3 Astra (`gpt-6.3-astra`), the installer keeps that selection, your
 ChatGPT login and existing MCP servers. No WSL or paid API key is required.
 
-## Windows 11 · install the unified preview
+## Windows 11 · install the unified release
 
-[Download Setup 2.5.0-rc.2 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.5.0-rc.2/CodexLocalAccelerator-Setup-2.5.0-rc.2-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.0-rc.2) · [Migration, Linux and recovery](docs/unified.md) · [Test report](docs/validation-24.md)
+[Download Setup 2.5.0 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.5.0/CodexLocalAccelerator-Setup-2.5.0-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.0) · [Installation, Linux and recovery](docs/stable-25.md)
 
 1. Use a current Codex Desktop or CLI with `codex plugin`, [Python 3.11+](https://www.python.org/downloads/windows/) on PATH and [Ollama](https://ollama.com/download/windows). Keep your existing Codex login. Git is optional for Setup.
-2. Check the EXE against `SHA256SUMS.txt` with `Get-FileHash`. This community preview is **unsigned**. Review the release source before running it. Leave Windows protections on.
+2. Check the EXE against `SHA256SUMS.txt` with `Get-FileHash`. This community release is **unsigned**. Review the release source before running it. Leave Windows protections on.
 3. Run Setup as your normal user. If upgrading a managed direct bridge, select **Import existing bridge settings**. Finish local work before upgrading. Keep only one accelerator plugin enabled. The adapter depends on the matching installed bridge. Installing only the plugin ZIP cannot run workers.
 4. After finishing your current session, restart Codex. Open a project and ask **Use open_local_panel for this project**. The private browser panel was tested in Edge. Native Desktop widget rendering and automatic routing in ordinary chats remain unverified.
 5. Under **Overview**, select **Start Server** and **Run Diagnostics**. Setup never downloads weights. If missing, explicitly run `ollama pull gpt-oss:20b` against the intended local server after allowing roughly 14 GB for the download.
 6. In **Projects**, find your folder or choose **Add Current Project**. Review the directory and suggested tests. Clear any tests you don’t trust. Approve read access first. Writes require a separate grant.
-7. Choose **Auto** in Settings or try **Local-First** for small file tasks. Enable **Managed routing instructions** if you want guidance in new conversations. Try **Summarize the changes in CHANGELOG.md for users.** Check Activity to see what ran. The primary model decides when to delegate.
+7. Choose **Local-First** in Settings for routine coding. Try **Maximum Savings** for whole tasks. Enable **Managed routing instructions** if you want guidance in new conversations. Try **Summarize the changes in CHANGELOG.md for users.** Check Activity to see what ran. The primary model decides when to delegate.
 
 ![2.4 control panel in Edge before starting the isolated server](docs/overview24.png)
 
 | Mode | When to use it |
 | --- | --- |
-| Auto · recommended | Exact tools for counts and searches. Automatic budgets for routine tasks. Consult recent outcomes when uncertain. |
-| Local-First | Prefer bounded local work. For a direct test, ask **Use delegate_ollama_agent with source_files set to README.md to draft a three-bullet summary.** |
+| Auto | Exact tools for counts and searches. Automatic budgets for routine tasks. Consult recent outcomes when uncertain. |
+| Local-First | Prefer bounded reads and drafts via local_read. See [recommended settings](docs/stable-25.md#recommended-global-settings). |
 | Smart Hybrid | Routine work locally with primary review. Existing upgrades retain their preference. |
-| Maximum Savings | Prefer more local routine work when safe. |
+| Maximum Savings | Delegate whole suitable tasks with bounded local_read or approved sandbox work. |
 | Cloud First | Keep the original hybrid preference for the primary agent. |
 | Cloud Only | Block local generation while keeping authorized exact tools. Disable the project to stop both. |
 
-A test profile can execute code in the project. Limit grants to trusted directories. Read-only generation never needs a test profile. The [operating guide](docs/unified.md) explains tool approvals, Gaming, tray controls and recovery.
+A test profile can execute code in the project. Limit grants to trusted directories. Read-only generation never needs a test profile. Review [approvals and recovery](docs/stable-25.md) before changing grants.
 
-**Maintenance** checks GitHub Releases, downloads verified packages on request and offers Repair and Rollback when available. Stop the managed server before uninstalling from Windows Installed apps. Standard uninstall keeps your settings and statistics. See [the operating guide](docs/unified.md) before switching registrations.
+**Maintenance** checks GitHub Releases, downloads verified packages on request and offers Repair and Rollback when available. Stop the managed server before uninstalling from Windows Installed apps. Standard uninstall keeps your settings and statistics. See [the operating guide](docs/stable-25.md) before switching registrations.
 
 **RTX 5080 Laptop GPU results** · Local-First matched 9/10 short tasks in 16.25 seconds. The sandbox matched 8/10 in 111.21 seconds including a 90-second timeout. Both missed a refactor. These are local fixture measurements. Codex allowance savings remain unknown. [Results and limitations](docs/validation-24.md).
 
@@ -485,43 +483,11 @@ when the corresponding meter is precise and isolated from resets and other
 activity. Otherwise keep null. Compare scores before timing or usage deltas.
 The included local suite is a separate direct Ollama run.
 
-### Estimated Codex usage savings
+### Measuring Codex usage
 
-**The Smart Hybrid example below estimates 20–35% lower cloud usage.**
-The RTX 5080 Laptop GPU benchmark measured local performance. We did not
-measure changes to the five-hour or weekly allowance.
+Compare similar tasks over time with the same primary model and reasoning level. Record total and cached input, output, primary request counts, local results and corrections. Check the subscription meter when available. Allow for concurrent work and cache differences.
 
-To estimate savings, start with 100 units of cloud usage for the same work
-without local workers. Suppose Smart Hybrid moves 25–40 units to Ollama
-and the primary agent spends 5 extra units assigning tasks, checking results
-and handling retries. That leaves 65–80 units of cloud usage. The 5-unit
-overhead is an assumption. If review costs 15 units instead, estimated
-savings fall to 10–25%.
-
-| Mode on a mixed workload | Assumed usage moved to Ollama (out of 100 units) | Estimated net reduction |
-| --- | ---: | ---: |
-| Original Hybrid | 5–15 | 0–10% |
-| **Smart Hybrid** | **25–40** | **20–35%** |
-| Max Savings | 35–50 | 30–45% |
-
-The task mix matters. Summarizing a large log locally can keep thousands of
-lines out of the cloud session. Difficult debugging still requires the primary
-agent to inspect the evidence. These Smart Hybrid examples use the same
-5-unit overhead. They are alternatives to the mixed workload above.
-
-| Workload | Assumed usage moved to Ollama (out of 100 units) | Estimated net reduction |
-| --- | ---: | ---: |
-| Vehicle diagnostics and log analysis | 35–55 | 30–50% |
-| Instrument cluster development | 20–35 | 15–30% |
-| Android and Android TV development | 30–45 | 25–40% |
-| Advanced reverse engineering | 15–25 | 10–20% |
-| Routine testing and documentation | 40–60 | 35–55% |
-
-If the primary agent repeats the work, delegation can increase cloud usage.
-To check your own results, compare allowance consumed on similar batches of
-tasks with and without delegation. Keep the primary model and reasoning
-effort fixed, include retries, and account for other activity on the plan.
-Use `worker_status` to check delegation counts and outcomes.
+In two small paired development samples, local processing reduced uncached input on the larger task and increased it on the smaller one. Combined primary requests rose from 10 to 13. These samples do not establish allowance savings. The primary should review useful local results without repeating the entire task.
 
 ### Choosing a model and context
 

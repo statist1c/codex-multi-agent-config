@@ -190,13 +190,13 @@ class Worker:
                     raise ValueError("Project replaced. Review the new directory.")
                 if (not self.values.get("enabled", True)
                         or not control.controls(self.values, root).get("enabled", True)):
-                    raise ValueError("Local acceleration disabled")
+                    raise control.Denied("Local acceleration disabled")
                 if write and not writable:
-                    raise ValueError("Sandbox unavailable for this project")
+                    raise control.Denied("Sandbox unavailable for this project")
                 if any(checks.blocked(p) for p in cwd.relative_to(root).parts):
-                    raise ValueError("Restricted working directory")
+                    raise control.Denied("Restricted working directory")
                 return workspace(root, cwd)
-        raise ValueError("Outside trusted workspaces")
+        raise control.Denied("Outside trusted workspaces")
 
     def current(self):
         if self.request_root is not None and not available(self.request_root,self.values):
@@ -224,7 +224,7 @@ class Worker:
 
     def _inspect(self, args, stop):
         if not self.tools or os.getenv("OLLAMA_BRIDGE_WORKER"):
-            raise ValueError("Local tools unavailable")
+            raise control.Denied("Local tools unavailable")
         with worker_slot(self.state, 8 if args["operation"] == "profile" else self.limit, args["operation"] == "profile"):
             self.current()
             cwd = self.directory(args)
@@ -268,6 +268,9 @@ class Worker:
             status, report = "cancelled", "Worker cancelled"
         except TimeoutError:
             status, report = "timeout", "Worker timed out"
+        except control.Denied as exc:
+            metrics["denied"]=True
+            report=str(exc)
         except ValueError as exc:
             report = str(exc)
         except (OSError, KeyError, TypeError, sqlite3.Error):
@@ -338,7 +341,7 @@ class Worker:
             raise ValueError("Expected a bounded, non-empty task")
         sandbox = args.get("sandbox", "read-only")
         if sandbox != "read-only" and not (self.write and sandbox == "workspace-write"):
-            raise ValueError("Sandbox unavailable. Writes require installer opt-in.")
+            raise control.Denied("Sandbox unavailable. Writes require installer opt-in.")
         if sandbox == "workspace-write" and not Path(args.get("cwd") or ".").is_absolute():
             raise ValueError("An explicit absolute cwd is required for edits")
         model = model_id(args.get("model", self.model))

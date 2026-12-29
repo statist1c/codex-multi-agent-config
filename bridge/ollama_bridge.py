@@ -252,15 +252,17 @@ class Server:
                     return tool_result(result)
                 if (args.get("operation") == "tests" or args.get("verify") == "tests") and (
                         "unittest" not in worker.profiles.get(str(Path(cwd)), [])):
-                    raise ValueError("Approve unittest for this exact project root first")
+                    raise control.Denied("Approve unittest for this exact project root first")
         if name == "inspect_workspace":
             data = worker.inspect(args, stop)
             return tool_result(data, data.get("passed") is False)
         if name == DELEGATE:
             data = worker.execute(args, stop)
+            if data.get("metrics",{}).get("denied"):
+                data["status"]="rejected"
             if self.controller:
                 # Keep warnings and file evidence here. Detailed counters stay in statistics.
-                data["metrics"]={k:v for k,v in data["metrics"].items() if k in (
+                data["metrics"]={k:v for k,v in data.get("metrics",{}).items() if k in (
                     "route","seconds","verified","verification","retries","input_tokens","output_tokens",
                     "tests","statistics_error","retrieval_warning","partial_index","report_truncated",
                     "context_warning","residency_warning","withheld","check_unavailable","failed_commands",
@@ -288,7 +290,7 @@ class Server:
             totals = {k: totals[k] for k in ("delegations", "summary") if k in totals}
         return tool_result({"running": running, "statistics": totals})
 
-    def dispatch(self, key, name, args, modern, stop):
+    def dispatch(self, key, name, args, modern, stop, meta=None):
         try:
             if name in WORK:
                 from runtime import worker_slot
@@ -296,8 +298,14 @@ class Server:
                     result = self.call(name, args, stop)
             else:
                 result = self.call(name, args, stop)
-        except (InterruptedError, TimeoutError):
-            result = tool_result({"error": "Operation cancelled or timed out"}, True)
+        except InterruptedError:
+            result = tool_result({"error":"Operation cancelled","status":"cancelled"},True)
+        except TimeoutError:
+            result = tool_result({"error":"Operation timed out","status":"timeout"},True)
+        except control.Denied as exc:
+            result=tool_result({"error":str(exc),"status":"rejected"},True)
+        except PermissionError:
+            result=tool_result({"error":"Permission denied","status":"rejected"},True)
         except json.JSONDecodeError:
             result = tool_result({"error":"Unreadable settings or service response. Check diagnostics."}, True)
         except BlockingIOError:
@@ -306,6 +314,11 @@ class Server:
             result = tool_result({"error": str(exc)}, True)
         except Exception:
             result = tool_result({"error": "Local service failure. Run diagnostics."}, True)
+        if self.controller and name in WORK and result.get("isError"):
+            try:
+                reports.capture_error(self.controller.state,meta,name,result)
+            except Exception:
+                pass  # An unavailable optional report must never change a worker outcome.
         # Structured MCP clients already receive this result. Avoid serializing the
         # whole response twice. Preserve text for errors, app hooks and older clients.
         if (name in (READ,DELEGATE,"inspect_workspace","get_accelerator_status","record_local_outcome")
@@ -381,7 +394,7 @@ class Server:
                 return self.send(key, tool_result({"error": "Busy"}, True), modern=modern)
             stop = threading.Event()
             self.pending[key] = (stop, time.monotonic(), name)
-            threading.Thread(target=self.dispatch, args=(key, name, args, modern, stop)).start()
+            threading.Thread(target=self.dispatch, args=(key, name, args, modern, stop, params.get("_meta"))).start()
 
     def serve(self):
         try:

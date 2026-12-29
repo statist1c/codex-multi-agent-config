@@ -265,6 +265,10 @@ class Server:
                 result = self.call(name, args, stop)
         except (InterruptedError, TimeoutError):
             result = tool_result({"error": "Operation cancelled or timed out"}, True)
+        except json.JSONDecodeError:
+            result = tool_result({"error":"Unreadable settings or service response. Check diagnostics."}, True)
+        except BlockingIOError:
+            result = tool_result({"error":"Another operation is running. Wait for it to finish."}, True)
         except ValueError as exc:
             result = tool_result({"error": str(exc)}, True)
         except Exception:

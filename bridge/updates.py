@@ -243,13 +243,15 @@ def schedule(state, manual=False, download=False):
     threading.Thread(target=run,daemon=True).start()
 
 
-def command(state, action, changes):
+def command(state, action, changes, *, expected_options=None):
     if action=="update-options":
         if (not isinstance(changes,dict) or changes.keys()!=DEFAULT.keys() or
                 type(changes["interval"]) is not int or not 1<=changes["interval"]<=720 or
                 any(type(v) is not bool for k,v in changes.items() if k!="interval")):
             raise ValueError("Invalid update preferences")
         with lease(state/"update.lock"):
+            if expected_options is not None and expected_options!=state_info(state)[0]:
+                raise ValueError("Update preferences changed. Reload before saving.")
             replace(state/"update-options.json",encode(changes))
             replace(state/CHANNEL,None)
         return "Updated release preferences"

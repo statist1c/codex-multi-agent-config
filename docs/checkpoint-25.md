@@ -13,4 +13,5 @@ Branch accelerator-2.5 from a3cf4bd (main, v2.4.0). Keep the live 2.4 runtime an
 
 ## RC continuation
 
-- PR #7 merged at 87a3341. RC.1 preserves opt-in previews, uses semantic version ordering for installer upgrades and adds verified staging controls. The 21 unified tests passed. Next check the live panel and full-catalog routing with the new installer.
+- PR #7 merged at 87a3341. RC.1 preserves opt-in previews, uses semantic version ordering for installer upgrades and adds verified staging controls. The 21 unified tests passed. 
+- Dashboard deltas, per-tab persistence and update gating passed in isolated Edge after fixing an import shadowing error. The first normal-catalog CLI test overlapped a settings change and stopped. The isolated repeat selected local_read and completed GPU generation. Host feedback was denied. Native suite passed 130 tests with two skips. Next verify RC package checksums, CI, installer lifecycle and public preview discovery.

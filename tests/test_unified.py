@@ -268,6 +268,8 @@ class Maintenance(Home):
             self.assertFalse(updates.status(self.state)["can_install"])
             self.assertTrue(updates.status(self.state)["can_download"])
         self.assertFalse(updates.due(dict(check=False,interval=1),{}))
+        with self.assertRaisesRegex(ValueError,"preferences changed"):
+            updates.command(self.state,"update-options",updates.DEFAULT,expected_options={})
 
     @patch.object(updates,"WINDOWS",True)
     def test_invalid_asset_never_staged(self):

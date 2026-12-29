@@ -212,11 +212,11 @@ def command(state, action, changes):
         args=["/home="+str(state.parent)]
         if action in ("update-repair","update-rollback"):
             legacy = action=="update-rollback" and not owner.get("previous") and owner.get("legacy")
-            key="Maintenance.exe" if action=="update-repair" or legacy else "Previous.exe"
+            key="Maintenance.exe"
             exe=Path(owner["market"])/key
             if not owner["files"].get(key) or digest(read(exe))!=owner["files"][key]:
                 raise ValueError("Owned installer unavailable. Use the release recovery guide.")
-            args.append("/repair" if action=="update-repair" else "/rollback" if legacy else "/restore")
+            args.append("/repair" if action=="update-repair" else "/rollback" if legacy else "/previous")
         elif action=="update-install":
             settings,info=state_info(state)
             if info.get("status")!="Ready for review":

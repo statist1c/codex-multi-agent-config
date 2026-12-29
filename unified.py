@@ -74,6 +74,38 @@ def package(setup):
     return files
 
 
+def previous_payload(base,product):
+    """Read the retained managed resource in memory. Never execute it to downgrade."""
+    import io,zipfile
+    path=target(base,OLDER)
+    if not product.get("previous") or path.stat().st_size>64<<20:
+        raise ValueError("No compatible previous package")
+    raw=read(path)
+    if digest(raw)!=product["files"].get(OLDER):
+        raise ValueError("Previous installer ownership mismatch")
+    start=raw.find(b"PK\x03\x04")
+    end=start+int.from_bytes(raw[start-4:start],"little")
+    if start<4 or end>len(raw) or raw[end-22:end-18]!=b"PK\x05\x06":
+        raise ValueError("Unsupported previous package format")
+    with zipfile.ZipFile(io.BytesIO(raw[start:end])) as archive:
+        if sum(item.file_size for item in archive.infolist())>32<<20:
+            raise ValueError("Previous payload too large")
+        payload={name:archive.read(name) for name in archive.namelist()}
+    versions=json.loads(payload["bridge/version.json"])
+    if (versions["product"]!=product["previous"] or versions.get("settings")!=2
+            or versions.get("protocol")!=1 or versions.get("statistics")!=2):
+        raise ValueError("Incompatible previous runtime")
+    manifest=json.loads(payload["plugins/codex-local-accelerator/bridge-files.json"])
+    if (not manifest or not set(manifest)<=set(manage.MODULES)
+            or any(digest(payload["bridge/"+key])!=value for key,value in manifest.items())):
+        raise ValueError("Incompatible previous manifest")
+    files={name:data for name,data in payload.items() if name.startswith("plugins/codex-local-accelerator/")}
+    catalog=".agents/plugins/marketplace.json"
+    files[catalog]=encode(dict(json.loads(payload[catalog]),name=engine.MARKET))
+    files[EXE]=raw
+    return files,payload
+
+
 def target(base, name):
     rel = Path(name)
     if (rel.is_absolute() or rel.anchor or ".." in rel.parts or not rel.parts or ":" in name or
@@ -189,11 +221,19 @@ def deploy(home, opts):
             if shutil.disk_usage(base.anchor).free < 128 << 20:
                 raise ValueError("At least 128 MiB of free space required")
         old = product.get("files",{})
-        files = {} if removing else package(opts.setup)
+        payload=None
+        version=VERSION
+        if action=="previous":
+            if product.get("version")!=VERSION or shortcuts.running(state):
+                raise ValueError("Exit the tray and use matching Maintenance to restore the previous release")
+            files,payload=previous_payload(base,product)
+            version=product["previous"]
+        else:
+            files = {} if removing else package(opts.setup)
         if not removing and EXE in old:
             if opts.restore and old.get(OLDER) != digest(files[EXE]):
                 raise ValueError("Previous installer ownership mismatch")
-            if product["version"] != VERSION and digest(read(base/EXE)) == old[EXE]:
+            if product["version"] != version and digest(read(base/EXE)) == old[EXE]:
                 files[OLDER] = read(base/EXE)
             elif OLDER in old and digest(read(base/OLDER)) == old[OLDER]:
                 files[OLDER] = read(base/OLDER)
@@ -207,8 +247,10 @@ def deploy(home, opts):
                 raise ValueError("Owned package changed. Repair before continuing.")
             snapshot[name] = data
         controls = dict(files={k:digest(v) for k,v in files.items()}, previous=(
-            product.get("version") if product.get("version") != VERSION else product.get("previous")
+            product.get("version") if product.get("version") != version else product.get("previous")
             ) if OLDER in files else None)
+        if payload:
+            controls["payload"]=payload
         if opts.auto:
             controls["auto_start"] = True
         if opts.models:
@@ -239,7 +281,7 @@ def deploy(home, opts):
                     if flag and not (state/(marker+".json")).exists():
                         changed_links.append(kind)
                         shortcuts.update(state,kind,True,base)
-                register(home,base)
+                register(home,base,version=version)
             engine.apply(home,base,action,controls,lock=False)
         except Exception:
             if product:
@@ -275,8 +317,8 @@ def deploy(home, opts):
                 cleanup_data(home)
         if not removing:
             with contextlib.suppress(OSError):
-                replace(state/"maintenance.json",encode(dict(action=action,version=VERSION,result="verified",at=int(time.time()))))
-        print(action,"verified",VERSION)
+                replace(state/"maintenance.json",encode(dict(action=action,version=version,result="verified",at=int(time.time()))))
+        print(action,"verified",version)
     if WINDOWS and not removing and getattr(opts,"tray",False):
         shortcuts.tray(state,True)
     if opts.open and WINDOWS and not removing:
@@ -287,7 +329,7 @@ def deploy(home, opts):
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("action", choices=["probe","install","repair","uninstall","rollback"])
+    parser.add_argument("action", choices=["probe","install","repair","uninstall","rollback","previous"])
     parser.add_argument("--home",default=os.getenv("CODEX_HOME") or str(Path.home()/".codex"))
     for name in ("directory","setup","models","endpoint"):
         parser.add_argument("--"+name)

@@ -18,12 +18,12 @@ PLUGIN = "codex-local-accelerator@statist1c-local"
 LOCAL_PLUGIN = "codex-local-accelerator@accelerator-installed"
 SETTINGS = "ollama-bridge/settings.json"
 OWNER = "ollama-bridge/installed.json"
-DEFAULTS = dict(auto_model=False,alternate_model="",aux_path="",aux_device="off",intel_gpu=False,intel_npu=False,index_files=256,index_mib=8,index_paused=False,models_dir="",codex="",gpu=True,cpu=True,automatic_hardware=True,performance="custom",paused_inference=False,theme="system",refresh=5,timeout=900,enabled=True, discovery=True, discovery_limit=2000, discovery_timeout=12, discover_archived=False, mode="auto", model=DEFAULT_MODEL, context=16384,
+DEFAULTS = dict(turn_reports=True,turn_notice=True,native_ui=True,auto_model=False,alternate_model="",aux_path="",aux_device="off",intel_gpu=False,intel_npu=False,index_files=256,index_mib=8,index_paused=False,models_dir="",codex="",gpu=True,cpu=True,automatic_hardware=True,performance="custom",paused_inference=False,theme="system",refresh=5,timeout=900,enabled=True, discovery=True, discovery_limit=2000, discovery_timeout=12, discover_archived=False, mode="auto", model=DEFAULT_MODEL, context=16384,
                 workers=1, reasoning="auto", corrections=1, keep_alive=300,
                 tools=True, sessions=False, auto_start=False, idle=True, release_disable=False,
                 windows_sandbox="mxc", host=DEFAULT_HOST, profiles={})
 OVERRIDES = {"mode", "reasoning", "corrections", "context", "tools"}
-GLOBAL = OVERRIDES | {"auto_model","alternate_model","aux_path","aux_device","intel_gpu","intel_npu","index_files","index_mib","index_paused","host","models_dir","codex","windows_sandbox","gpu","cpu","automatic_hardware","performance","paused_inference","theme","refresh","timeout","discovery","discovery_limit","discovery_timeout","discover_archived","enabled", "workers", "keep_alive", "sessions", "auto_start", "idle", "model", "release_disable"}
+GLOBAL = OVERRIDES | {"turn_reports","turn_notice","native_ui","auto_model","alternate_model","aux_path","aux_device","intel_gpu","intel_npu","index_files","index_mib","index_paused","host","models_dir","codex","windows_sandbox","gpu","cpu","automatic_hardware","performance","paused_inference","theme","refresh","timeout","discovery","discovery_limit","discovery_timeout","discover_archived","enabled", "workers", "keep_alive", "sessions", "auto_start", "idle", "model", "release_disable"}
 
 
 def project_id(root):

@@ -23,7 +23,7 @@ STATE = "ollama-bridge"
 ARCHIVE = "ollama-bridge-backups"
 SHARED = ("config.toml", "AGENTS.md")
 MODULES = ("accelerator.ico","idle.ico","active.ico","paused.ico","offline.ico","error.ico","update.ico",
-           "embed.py", "retrieval.py", "ollama_bridge.py", "local.py", "worker.py", "runtime.py", "workloads.py", "projects.py", "checks.py", "sessions.py", "changes.py", "profiles.py", "storage.py", "control.py", "service.py", "shortcuts.py", "panel.py", "dashboard.html", "version.json", "outcomes.py", "updates.py", "devices.py")
+           "native.py", "embed.py", "retrieval.py", "ollama_bridge.py", "local.py", "worker.py", "runtime.py", "workloads.py", "projects.py", "checks.py", "sessions.py", "changes.py", "profiles.py", "storage.py", "control.py", "service.py", "shortcuts.py", "panel.py", "dashboard.html", "version.json", "outcomes.py", "updates.py", "devices.py")
 POLICIES = {"smart": "AGENTS.smart.md", "max": "AGENTS.md", "hybrid": "AGENTS.hybrid.md"}
 ROLES = ("default", "explorer", "worker")
 FILES = (*SHARED, *(f"agents/{name}.toml" for name in ROLES),

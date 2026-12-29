@@ -11,6 +11,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import native
 import outcomes
 import control
 import panel
@@ -101,6 +102,12 @@ def tool_result(data, failed=False):
 
 
 def valid(spec, value):
+    if spec["type"]=="boolean":
+        return type(value) is bool
+    if spec["type"]=="object":
+        fields=spec["properties"]
+        return (isinstance(value,dict) and bool(value) and value.keys()<=fields.keys()
+                and all(valid(fields[k],v) for k,v in value.items()))
     if spec["type"] == "array":
         return (isinstance(value, list) and spec["minItems"] <= len(value) <= spec["maxItems"]
                 and all(valid(spec["items"], item) for item in value))
@@ -153,6 +160,10 @@ class Server:
                          "operation":{"type":"string","enum":list(SAFE_OPS)}}, ["cwd"])
             safe["annotations"] = {"readOnlyHint":True,"openWorldHint":False}
             self.tools[READ] = safe
+        self.capabilities={"tools":{},"resources":{}}
+        if controller and worker.values.get("native_ui",True):
+            native.register(self.tools,tool)
+            self.capabilities["extensions"]=native.CAP
         self.lock = threading.RLock()
         self.pending = {}
         self.silent = set()
@@ -188,7 +199,11 @@ class Server:
             name, args = read_request(args)
         if self.controller:
             ctl = self.controller
+            if (ctl.state/"version.json").exists() and json.loads(control.read(ctl.state/"version.json"))!=control.VERSIONS:
+                raise ValueError("Active adapter is outdated. Fully quit and reopen Codex after upgrading.")
             cwd = args.get("cwd")
+            if name in (native.READ,native.UPDATE):
+                return {"content":[],"structuredContent":native.settings(ctl,name,args)}
             if name == "get_accelerator_status":
                 return tool_result(ctl.status(cwd))
             if name == "open_local_panel":
@@ -303,11 +318,11 @@ class Server:
             requested = params.get("protocolVersion")
             self.legacy = requested if requested in LEGACY else LEGACY[0]
             return self.send(key, {"protocolVersion": self.legacy, "serverInfo": INFO,
-                                   "capabilities": {"tools": {}, "resources": {}}})
+                                   "capabilities": self.capabilities})
         if method == "server/discover":
             return self.send(key, {**CACHE_HINTS, "supportedVersions": [MODERN, *LEGACY],
                                    "_meta": {"io.modelcontextprotocol/serverInfo": INFO},
-                                   "capabilities": {"tools": {}, "resources": {}}}, modern=True)
+                                   "capabilities": self.capabilities}, modern=True)
         if method == "ping":
             return self.send(key, {}, modern=modern)
         if not modern and not self.legacy:

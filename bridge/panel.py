@@ -142,7 +142,20 @@ class Panel:
         registration=("Plugin" if control.registered(state,True) else
                       "Standalone" if control.registered(state,False) else "Inactive or conflicting")
         versions=installed.get("versions",{})
-        return dict(installation=registration,installed=versions,
+        product=installed.get("product",{})
+        def manifest(folder):
+            try:
+                file=folder/"plugin.json"
+                if file.resolve()==file:
+                    return json.loads(control.read(file) or b"{}").get("version")
+            except (OSError,ValueError,TypeError,AttributeError):
+                return None
+        version=versions.get("plugin")
+        source=cache=None
+        if product.get("market") and isinstance(version,str) and version==control.VERSIONS["plugin"]:
+            source=manifest(Path(product["market"])/"plugins"/"codex-local-accelerator")
+            cache=manifest(state.parent/"plugins/cache/accelerator-installed/codex-local-accelerator"/version)
+        return dict(installation=registration,installed=versions,source_version=source,cache_version=cache,
                     restart=bool(versions and versions.get("bridge")!=control.VERSIONS["bridge"]),
                     routing="AGENTS.md" in installed.get("blocks",{}),
                     tray=shortcuts.running(state),tray_login=(state/"tray.json").exists(),
@@ -271,6 +284,14 @@ class Panel:
         for root,entry in found.items():
             data["discovered"].append(dict(entry,name=root.name,available=projects.available(root,{})))
         return data
+
+    def confirm_preferences(self, changes):
+        if not WINDOWS:
+            raise ValueError("Use the authenticated browser dashboard on this platform.")
+        details="\n".join(f"{key} → {value}" for key,value in changes.items())
+        if ctypes.windll.user32.MessageBoxW(None,"Apply plugin preferences?\n"+details,
+                                             "Codex Local Accelerator",0x10134)!=6:
+            raise ValueError("Approval declined")
 
     def permission(self, w, action, changes):
         if action=="install-aux":

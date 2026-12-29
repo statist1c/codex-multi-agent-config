@@ -106,7 +106,7 @@ async function run(action='refresh',changes={}){
  unlocked.forEach(e=>e.disabled=true);note('Working…');
  try{
   const data=await send(request);
-  if(!state&&tabs.includes(data.landing))tab=data.landing;
+  if(!state&&tabs.includes(data.landing))tab=destination||data.landing;
   if(action==='recommendation'){data.recommendation=data.result;data.result='Review measured candidate below'}
   if(action==='usage'){data.limits=data.result;data.result='Observed account usage. Changes include unrelated work.'}
   if(action==='hardware'){
@@ -187,9 +187,12 @@ function componentInfo(s){
  el.replaceChildren();
  const g=grid(el),installed=s.installed||{};
  for(const k of ['product','bridge','plugin','installer'])cell(g,'Installed '+k,installed[k]||'Not recorded');
+ cell(g,'Marketplace source',s.source_version);cell(g,'Matching adapter cache',s.cache_version);
  cell(g,'This dashboard bridge',s.versions.bridge);
  cell(g,'Plugin registration',s.installation);
  cell(g,'Host adapter',embedded&&s.installation==='Plugin'?s.versions.plugin:'Running Desktop version unknown');
+ if(s.installed?.plugin&&s.installation==='Plugin'&&[s.source_version,s.cache_version].some(v=>v!==s.installed.plugin))node(el,'p','Plugin source or cache mismatch. Close Codex and run Repair.','warn');
+ node(el,'small','If Codex still shows an older version or lacks local_read, fully quit the app and reopen it. Start a new chat to refresh the tool catalogue.');
  cell(g,'Managed routing',s.routing?'Enabled':'Off');
  node(el,'p',s.restart?'Installed bridge changed. Close this panel and reopen Codex.':'Reopen Codex after installing or changing registration. Routing changes apply to new chats. Host approval choices are private to Codex.',s.restart?'warn':'muted')
 }
@@ -394,7 +397,7 @@ function settings(s){
  node(a,'p','Auto can reuse an already loaded alternate after a passing complete benchmark. The preferred model remains the default. Explicit model and reasoning choices take priority.','muted');
  const workers=number(g,'Worker limit · 1–8',v.workers),ttl=number(g,'Keep alive · 1–3600 seconds',v.keep_alive);
  sep(a);const r=grid(a),toggles={};
- for(const [k,l] of Object.entries({auto_model:'Auto · reuse verified resident alternate',paused_inference:'Pause local inference',enabled:'Enable accelerator',discovery:'Discover Codex projects',discover_archived:'Include archived thread folders',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle',release_disable:'Free model on global disable'}))toggles[k]=check(r,l,v[k]);
+ for(const [k,l] of Object.entries({native_ui:'Native plugin settings and app entries · reopen Codex',turn_reports:'Record local task reports · review hooks in Codex',turn_notice:'Show end-of-task summary',auto_model:'Auto · reuse verified resident alternate',paused_inference:'Pause local inference',enabled:'Enable accelerator',discovery:'Discover Codex projects',discover_archived:'Include archived thread folders',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle',release_disable:'Free model on global disable'}))toggles[k]=check(r,l,v[k]);
  node(a,'p','Keep one worker on a 16 GB GPU. Restart managed Ollama for serving capacity and default idle changes. Cache use requires an explicit named session.','muted');sep(a);
  button(a,'Save Settings',()=>{
   let changes={...read(),theme:theme.value,alternate_model:alternate.value,discovery_limit:+cap.value,discovery_timeout:+wait.value,refresh:+interval.value,timeout:+timeout.value,model:model.value,workers:Number(workers.value),keep_alive:Number(ttl.value)};
@@ -615,13 +618,20 @@ function stats(s){
  button(a,'Export summary',()=>approve('Save numeric counters in the local state directory?','export'));
  node(a,'p','Worker time includes orchestration. Historical events without project IDs appear only under All projects. Cloud savings and subscription consumption are unknown.','muted')
 }
+let destination=null;
+function navigate(path){
+ if(typeof path!=='string')return;
+ const t=tabs.find(name=>'/'+name.toLowerCase()===path.split('?')[0].toLowerCase());
+ if(t){destination=t;if(state&&tab!==t&&!dirty){generation++;tab=t;render()}}
+}
 if(embedded){
  window.addEventListener('message',e=>{
   if(e.source!==parent||e.data?.jsonrpc!=='2.0')return;
   if(e.source!==window.parent)return;const x=e.data;
-  if(x.method==='ui/notifications/tool-result'){try{const data=receive(x.params);if(!data.settings||dirty)return;if(!state&&tabs.includes(data.landing))tab=data.landing;generation++;state=data;render();note('')}catch(e){note(e.message,true)}}
+  if(x.method==='openai/notifications/navigate'){navigate(x.params?.url);return}
+  if(x.method==='ui/notifications/tool-result'){try{const data=receive(x.params);if(!data.settings||dirty)return;if(!state&&tabs.includes(data.landing))tab=destination||data.landing;generation++;state=data;render();note('')}catch(e){note(e.message,true)}}
   else if(!x.method)pending.get(x.id)?.(x)
  });
- rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.5.0-rc.1'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(()=>parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')).catch(e=>note(e.message,true))
+ rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.5.0-rc.2'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(init=>{navigate(init?.hostContext?.['openai/deepLink']?.url);parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')}).catch(e=>note(e.message,true))
 }else run()
 </script></body></html>

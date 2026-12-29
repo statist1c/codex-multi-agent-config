@@ -39,8 +39,11 @@ def smoke(home, adapter, version=VERSION):
         input="".join(json.dumps(item)+"\n" for item in requests), timeout=15, capture_output=True,
         encoding="utf-8", cwd=home, creationflags=HIDDEN, env=dict(os.environ, CODEX_HOME=str(home)))
     frames = [json.loads(line)["result"] for line in result.stdout.splitlines()]
+    required={"get_accelerator_status","delegate_ollama_agent","open_accelerator_dashboard"}
+    if tuple(map(int,version.split("-")[0].split("."))) >= (2,5,0):
+        required.add("local_read")
     if (result.returncode or len(frames) != 2 or frames[0]["serverInfo"]["version"] != version
-            or not {"get_accelerator_status", "delegate_ollama_agent", "open_accelerator_dashboard"}
+            or not required
             <= {entry["name"] for entry in frames[1]["tools"]}):
         raise ValueError("Bridge handshake failed. Repair the matching package.")
 
@@ -54,6 +57,20 @@ def activate(home, source, version=VERSION):
     target = home / "plugins/cache" / MARKET / "codex-local-accelerator" / version
     if data["version"] != version or Path(data["installedPath"]).resolve() != target:
         raise ValueError("Plugin cache layout or version mismatch")
+    manifest=source/"plugins"/"codex-local-accelerator"
+    if target.resolve()!=target or json.loads(read(manifest/"plugin.json"))["version"]!=version:
+        raise ValueError("Unexpected marketplace version or redirected plugin cache")
+    for path in manifest.rglob("*"):
+        if not path.is_file():
+            continue
+        cached=target/path.relative_to(manifest)
+        if cached.resolve()!=cached or read(cached)!=read(path):
+            raise ValueError("Installed plugin differs from the verified marketplace. Repair with Codex closed.")
+    listed=cli(home,"list","-m",MARKET)["installed"]
+    rows=[row for row in listed if row["pluginId"]==PLUGIN]
+    if (len(rows)!=1 or rows[0].get("version")!=version or not rows[0].get("enabled")
+            or Path(rows[0]["source"]["path"]).resolve()!=manifest.resolve()):
+        raise ValueError("Codex did not select the expected local plugin. Close Codex and repair.")
     smoke(home, target / "bootstrap.py",version)
 
 

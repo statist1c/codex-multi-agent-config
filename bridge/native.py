@@ -47,7 +47,7 @@ def register(catalog,tool):
         catalog[name]=entry
 
 
-def settings(panel, name, args):
+def settings(panel, name, args, authorize=None):
     worker,rev=panel.worker()
     if not worker.values.get("native_ui",True):
         raise ValueError("Enable native controls in the browser dashboard and reopen Codex.")
@@ -59,8 +59,11 @@ def settings(panel, name, args):
     control.validate(changes,set(FIELDS))
     changed={k:v for k,v in changes.items() if v!=read(worker.values)["values"][k]}
     if changed:
-        # App visibility alone does not authenticate a human. Confirm out of band.
-        panel.confirm_preferences(changed)
+        prompt=panel.permission(worker,"settings",changed)
+        if authorize:
+            authorize(prompt,rev)
+        else:
+            panel.confirm_preferences(prompt)
         worker.current()
         control.save(panel.state,rev,"settings",changed)
     return dict(values=read(control.load(panel.state)[0])["values"])

@@ -28,7 +28,7 @@ class Wizard : Form {
     FlowLayoutPanel choices = new FlowLayoutPanel();
     Label heading = new Label(), sub = new Label();
     int page;
-    bool running;
+    bool running, showingError;
     static string Quote(string s) {
         if (s.IndexOf('"')>=0 || s.IndexOf('\n')>=0) throw new Exception("Invalid path");
         return "\""+s.TrimEnd('\\')+"\"";
@@ -174,7 +174,7 @@ class Wizard : Form {
         Add(back,365,501,120,41);Add(next,496,501,148,41);
         next.BackColor=Color.FromArgb(6,115,98);next.ForeColor=Color.White;next.FlatStyle=FlatStyle.Flat;
         Shown+=(o,e)=>next.Focus();
-        next.Click+=(o,e)=>Advance(); back.Click+=(o,e)=>{if(page==1 || page==2){page--;Draw();}else Close();};
+        next.Click+=(o,e)=>Advance(); back.Click+=(o,e)=>{if(page>=1 && page<=3){page--;Draw();}else Close();};
         FormClosing+=(o,e)=>{if(running)e.Cancel=true;};
         if(mode=="install"){
             Option("migrate","Import existing bridge settings and switch to the plugin",false);
@@ -202,25 +202,42 @@ class Wizard : Form {
         } else if(page==2){
             heading.Text=mode=="previous"?"Restore the previous release":mode=="rollback"?"Restore the former direct bridge":remove?"Choose what to keep":mode=="repair"?"Restore installed files":"Installation options";
             sub.Text=mode=="previous"?"Exit the tray and finish local work. Setup verifies the retained installer, preserves settings and restores its matching plugin and bridge.":mode=="rollback"?"Stop the managed server first. Setup checks the saved migration and refuses to overwrite subsequent configuration edits.":remove?"Stop the managed server first. Statistics are kept by default. Configuration backups remain for recovery.":mode=="repair"?"Restore owned files and revalidate the installed plugin. Project grants and statistics are preserved.":"Optional installation folder below. Leave blank for the current per-user location. Existing permissions are preserved.";
+        } else if(page==3){
+            string root=home??Environment.GetEnvironmentVariable("CODEX_HOME");
+            if(String.IsNullOrEmpty(root)) root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex");
+            heading.Text="Permanently delete accelerator data?";
+            sub.Text="Confirm to uninstall and delete the data below. Cancel to review your choices.";
+            details.Text=Path.Combine(root,"ollama-bridge")+"\r\n\r\nSettings, project permissions, statistics, cached evidence and logs will be deleted. Project files, credentials and models stay in place.";
+            next.Text="Confirm";
         } else if(page==4){
             heading.Text="Operation complete";sub.Text="Restart Codex after finishing current work to refresh available tools.";
         }
     }
     async void Advance(){
+        if(running)return;
+        if(showingError){showingError=false;Draw();return;}
         if(page==4){Close();return;}
         if(page==1){page=2;Draw();return;}
         bool probe=page==0;
         if(!probe){
             foreach(CheckBox c in choices.Controls) if(c.Checked)flags.Add((string)c.Tag);else flags.Remove((string)c.Tag);
             if(mode=="install" && location.Text.Trim()!="")folder=location.Text.Trim();
-            if(flags.Contains("purge DELETE-ACCELERATOR-DATA") && MessageBox.Show("Delete local statistics, configuration, logs and evidence permanently?",NameText,MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            if(page==2 && flags.Contains("purge DELETE-ACCELERATOR-DATA")){
+                page=3;Draw();back.Focus();return;
+            }
         }
         running=true;next.Enabled=back.Enabled=false;progress.Style=ProgressBarStyle.Marquee;
         heading.Text=probe?"Checking prerequisites…":"Applying changes…";
         try{
             string msg=await System.Threading.Tasks.Task.Run(()=>probe && mode!="install"?"Maintenance uses your existing Codex home. No model download required.":Execute(probe?"probe":mode));
             page=probe?1:4;details.Text=msg;if(!probe)exitCode=0;Draw();
-        }catch(Exception e){Draw();MainError(e.Message);}
+        }catch(Exception e){
+            showingError=true;page=probe?0:2;
+            choices.Visible=location.Visible=back.Visible=false;
+            heading.Text="Operation failed";sub.Text="Review the error below before trying again.";
+            details.Text=e.Message;details.Visible=true;
+            next.Text=probe?"Go back":"Options";
+        }
         finally{running=false;next.Enabled=back.Enabled=true;progress.Style=ProgressBarStyle.Continuous;}
     }
 }

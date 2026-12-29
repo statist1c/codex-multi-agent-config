@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Ollama worker bridge for Codex. Stdout carries only UTF-8 MCP frames."""
 
+import hashlib
+import secrets
 import json
 import os
 from pathlib import Path
@@ -171,6 +173,7 @@ class Server:
             self.capabilities["extensions"]=native.CAP
         self.lock = threading.RLock()
         self.pending = {}
+        self.reviews = {}
         self.silent = set()
         self.legacy = None
 
@@ -180,7 +183,7 @@ class Server:
             frame["error"] = error
         else:
             if modern:
-                result["resultType"] = "complete"
+                result.setdefault("resultType","complete")
             frame["result"] = result
         with self.lock:
             print(json.dumps(frame, ensure_ascii=False, separators=(",", ":")), flush=True)
@@ -198,7 +201,46 @@ class Server:
             entry[0].set()
             return True
 
-    def call(self, name, args, stop):
+    def host_review(self, name, args, modern, params):
+        # Only the MCP host supplies protocol-level inputs. Tool arguments and
+        # dashboard JSON (including the UI key) never carry a decision.
+        caps=params.get("_meta",{}).get("io.modelcontextprotocol/clientCapabilities",{})
+        elicitation=caps.get("elicitation") if isinstance(caps,dict) else None
+        supported=modern and isinstance(elicitation,dict) and isinstance(elicitation.get("form"),dict)
+        resumed="requestState" in params or "inputResponses" in params
+        if resumed:
+            ticket=params.get("requestState")
+            with self.lock:
+                saved=self.reviews.pop(ticket,None) if isinstance(ticket,str) else None
+            if not supported or not saved or saved[0]<=time.monotonic():
+                raise ValueError("Review expired. Request the change again.")
+            responses=params.get("inputResponses")
+            decision=responses.get("review") if isinstance(responses,dict) else None
+            if (not isinstance(decision,dict) or decision.get("action")!="accept"
+                    or not isinstance(decision.get("content"),dict) or decision["content"].get("confirm") is not True):
+                raise ValueError("Approval declined")
+        elif not supported:
+            return None
+
+        def authorize(prompt,revision):
+            binding=hashlib.sha256(json.dumps([name,args,revision,prompt],sort_keys=True).encode()).digest()
+            if resumed:
+                if saved[1]!=binding:
+                    raise ValueError("Action or settings changed. Review again.")
+                return
+            ticket=secrets.token_urlsafe(32)
+            with self.lock:
+                if len(self.reviews)>=16:
+                    self.reviews.pop(next(iter(self.reviews)))
+                self.reviews[ticket]=(time.monotonic()+180,binding)
+            schema=dict(type="object",properties=dict(confirm=dict(type="boolean",title="Confirm",default=False)),
+                        required=["confirm"])
+            request=dict(method="elicitation/create",params=dict(mode="form",message=prompt,requestedSchema=schema))
+            raise panel.ReviewRequired(dict(resultType="input_required",inputRequests=dict(review=request),
+                                            requestState=ticket))
+        return authorize
+
+    def call(self, name, args, stop, authorize=None):
         worker = self.worker
         if name == READ:
             name, args = read_request(args)
@@ -214,7 +256,7 @@ class Server:
                 raise ValueError("Active adapter is outdated. Fully quit and reopen Codex after upgrading.")
             cwd = args.get("cwd")
             if name in (native.READ,native.UPDATE):
-                return {"content":[],"structuredContent":native.settings(ctl,name,args)}
+                return {"content":[],"structuredContent":native.settings(ctl,name,args,authorize)}
             if name == "get_accelerator_status":
                 return tool_result(ctl.status(cwd))
             if name == "open_local_panel":
@@ -224,7 +266,7 @@ class Server:
                 request = json.loads(args.get("request", "{}"))
                 if name=="open_accelerator_dashboard" and request:
                     raise ValueError("Dashboard opens read-only")
-                view = ctl.perform(request, cwd, embedded=True)
+                view = ctl.perform(request, cwd, embedded=True, authorize=authorize)
                 view["ui"]=ctl.ui_key
                 result = tool_result({"online": bool(view.get("version")), "panel": "Local Accelerator"})
                 result["_meta"] = {"dashboard": view}
@@ -290,14 +332,18 @@ class Server:
             totals = {k: totals[k] for k in ("delegations", "summary") if k in totals}
         return tool_result({"running": running, "statistics": totals})
 
-    def dispatch(self, key, name, args, modern, stop, meta=None):
+    def dispatch(self, key, name, args, modern, stop, meta=None, review=None):
         try:
             if name in WORK:
                 from runtime import worker_slot
                 with worker_slot(self.worker.state, 8, False, prefix="task"):
                     result = self.call(name, args, stop)
+            elif review is not None:
+                result = self.call(name,args,stop,self.host_review(name,args,modern,review))
             else:
                 result = self.call(name, args, stop)
+        except panel.ReviewRequired as exc:
+            result = exc.args[0]
         except InterruptedError:
             result = tool_result({"error":"Operation cancelled","status":"cancelled"},True)
         except TimeoutError:
@@ -394,7 +440,8 @@ class Server:
                 return self.send(key, tool_result({"error": "Busy"}, True), modern=modern)
             stop = threading.Event()
             self.pending[key] = (stop, time.monotonic(), name)
-            threading.Thread(target=self.dispatch, args=(key, name, args, modern, stop, params.get("_meta"))).start()
+            review=params if name in (native.UPDATE,"accelerator_panel_action") else None
+            threading.Thread(target=self.dispatch, args=(key, name, args, modern, stop, params.get("_meta"),review)).start()
 
     def serve(self):
         try:

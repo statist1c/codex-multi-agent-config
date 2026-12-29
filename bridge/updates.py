@@ -243,7 +243,7 @@ def schedule(state, manual=False, download=False):
     threading.Thread(target=run,daemon=True).start()
 
 
-def command(state, action, changes, *, expected_options=None):
+def command(state, action, changes, *, expected_options=None, confirm=None):
     if action=="update-options":
         if (not isinstance(changes,dict) or changes.keys()!=DEFAULT.keys() or
                 type(changes["interval"]) is not int or not 1<=changes["interval"]<=720 or
@@ -288,8 +288,14 @@ def command(state, action, changes, *, expected_options=None):
             message=verify(exe,latest)
             import ctypes
             question=f"{message}\nOpen GitHub release {latest['latest']}?\nSHA-256 {latest['sha']}"
-            if ctypes.windll.user32.MessageBoxW(None,question,"Review installer",0x134)!=6:
+            question+="\nInstallation folder · "+str(state.parent)
+            if confirm:
+                if confirm(question) is not True:
+                    raise ValueError("Cancelled")
+            elif ctypes.windll.user32.MessageBoxW(None,question,"Review installer",0x134)!=6:
                 raise ValueError("Cancelled")
+            if settings!=state_info(state)[0]:
+                raise ValueError("Update preferences changed. Review again.")
             if digest(read(exe))!=latest["sha"]:
                 raise ValueError("Staged package changed")
         else:

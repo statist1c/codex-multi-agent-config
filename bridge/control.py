@@ -18,12 +18,12 @@ PLUGIN = "codex-local-accelerator@statist1c-local"
 LOCAL_PLUGIN = "codex-local-accelerator@accelerator-installed"
 SETTINGS = "ollama-bridge/settings.json"
 OWNER = "ollama-bridge/installed.json"
-DEFAULTS = dict(auto_model=False,alternate_model="",aux_path="",aux_device="off",intel_gpu=False,intel_npu=False,index_files=256,index_mib=8,index_paused=False,models_dir="",codex="",gpu=True,cpu=True,automatic_hardware=True,performance="custom",paused_inference=False,theme="system",refresh=5,timeout=900,enabled=True, discovery=True, discovery_limit=2000, discovery_timeout=12, discover_archived=False, mode="auto", model=DEFAULT_MODEL, context=16384,
+DEFAULTS = dict(turn_reports=True,turn_notice=True,native_ui=True,auto_model=False,alternate_model="",aux_path="",aux_device="off",intel_gpu=False,intel_npu=False,index_files=256,index_mib=8,index_paused=False,models_dir="",codex="",gpu=True,cpu=True,automatic_hardware=True,performance="custom",paused_inference=False,theme="system",refresh=5,timeout=900,enabled=True, discovery=True, discovery_limit=2000, discovery_timeout=12, discover_archived=False, mode="auto", model=DEFAULT_MODEL, context=16384,
                 workers=1, reasoning="auto", corrections=1, keep_alive=300,
                 tools=True, sessions=False, auto_start=False, idle=True, release_disable=False,
                 windows_sandbox="mxc", host=DEFAULT_HOST, profiles={})
 OVERRIDES = {"mode", "reasoning", "corrections", "context", "tools"}
-GLOBAL = OVERRIDES | {"auto_model","alternate_model","aux_path","aux_device","intel_gpu","intel_npu","index_files","index_mib","index_paused","host","models_dir","codex","windows_sandbox","gpu","cpu","automatic_hardware","performance","paused_inference","theme","refresh","timeout","discovery","discovery_limit","discovery_timeout","discover_archived","enabled", "workers", "keep_alive", "sessions", "auto_start", "idle", "model", "release_disable"}
+GLOBAL = OVERRIDES | {"turn_reports","turn_notice","native_ui","auto_model","alternate_model","aux_path","aux_device","intel_gpu","intel_npu","index_files","index_mib","index_paused","host","models_dir","codex","windows_sandbox","gpu","cpu","automatic_hardware","performance","paused_inference","theme","refresh","timeout","discovery","discovery_limit","discovery_timeout","discover_archived","enabled", "workers", "keep_alive", "sessions", "auto_start", "idle", "model", "release_disable"}
 
 
 def project_id(root):
@@ -180,6 +180,14 @@ def edit(state, values, action, changes):
         return
     if not isinstance(changes, dict):
         raise ValueError("Invalid change")
+    if action=="authorize":
+        batch=changes.get("items")
+        if (set(changes)!={"items"} or not isinstance(batch,list) or not 1<=len(batch)<=12
+                or any(not isinstance(item,dict) or set(item)!={"path","identity"} for item in batch)):
+            raise ValueError("Review up to twelve separate read-only folders.")
+        for item in batch:
+            edit(state,values,"add",item)
+        return
     rows = entries(values)
     grants = values.setdefault("profiles", {})
     prefs = values.setdefault("project_settings", {})
@@ -205,8 +213,11 @@ def edit(state, values, action, changes):
         if row or set(changes) - {"path","profiles","fingerprint","identity"}:
             raise ValueError("Choose a new project")
         root = projects.workspace(path)
-        if any(root.is_relative_to(Path(r["path"])) or Path(r["path"]).is_relative_to(root) for r in rows):
-            raise ValueError("Trusted workspaces must not overlap")
+        if not projects.candidate(str(root),state):
+            raise ValueError("Choose an individual project outside sensitive locations")
+        conflict=projects.conflict(root,values)
+        if conflict:
+            raise ValueError("Trusted workspaces must not overlap. "+conflict)
         path = str(root)
         values.get("indexes",{}).pop(path,None)
         row = dict(path=path, write=False)
@@ -223,6 +234,12 @@ def edit(state, values, action, changes):
         policies[path] = dict(mode="auto",fingerprint=report["fingerprint"],denied=[])
     elif not row:
         raise ValueError("Unknown project")
+    elif action=="rename":
+        name=changes.get("name")
+        if set(changes)!={"path","name"} or not isinstance(name,str) or len(name)>96 or not all(c.isprintable() for c in name):
+            raise ValueError("Use up to 96 printable characters for this display name")
+        values.setdefault("display_names",{})[path]=name.strip()
+        return
     elif action=="index":
         if (set(changes)!={"path","enabled"} or type(changes["enabled"]) is not bool
                 or changes["enabled"] and (not available_for_index(values,path))):
@@ -233,7 +250,7 @@ def edit(state, values, action, changes):
     elif action == "remove":
         values.get("indexes",{}).pop(path,None)
         rows.remove(row)
-        for group in (grants,prefs,policies,ids):
+        for group in (grants,prefs,policies,ids,values.get("display_names",{})):
             group.pop(path,None)
     elif action == "project":
         required = {"path", "enabled", "write", "profiles", "overrides"}

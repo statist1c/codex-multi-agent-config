@@ -20,6 +20,7 @@ import control
 from storage import encode, replace
 import profiles
 import projects
+import reports
 import outcomes
 import updates
 import devices
@@ -142,11 +143,30 @@ class Panel:
         registration=("Plugin" if control.registered(state,True) else
                       "Standalone" if control.registered(state,False) else "Inactive or conflicting")
         versions=installed.get("versions",{})
-        return dict(installation=registration,installed=versions,
+        product=installed.get("product",{})
+        def manifest(folder):
+            try:
+                file=folder/"plugin.json"
+                if file.resolve()==file:
+                    return json.loads(control.read(file) or b"{}").get("version")
+            except (OSError,ValueError,TypeError,AttributeError):
+                return None
+        version=versions.get("plugin")
+        source=cache=None
+        if product.get("market") and isinstance(version,str) and version==control.VERSIONS["plugin"]:
+            source=manifest(Path(product["market"])/"plugins"/"codex-local-accelerator")
+            cache=manifest(state.parent/"plugins/cache/accelerator-installed/codex-local-accelerator"/version)
+        return dict(installation=registration,installed=versions,source_version=source,cache_version=cache,
                     restart=bool(versions and versions.get("bridge")!=control.VERSIONS["bridge"]),
                     routing="AGENTS.md" in installed.get("blocks",{}),
                     tray=shortcuts.running(state),tray_login=(state/"tray.json").exists(),
                     login=(state/"login.json").exists(),shortcuts=(state/"shortcuts.json").exists())
+
+    def model_state(self,api,timeline):
+        resident=api.request("ps")["models"]
+        return dict(models=api.models(),loaded=[item.get("name") for item in resident],
+                    expirations={i["name"]:i.get("expires_at") for i in resident if i.get("name")},
+                    active_models=[v.get("model") for v in timeline["active"] if v.get("stage")=="Generating"])
 
     def poll(self, request, cwd, w, revision):
         """Refresh only visible data. Never load a model or execute a project test."""
@@ -163,13 +183,18 @@ class Panel:
         if tab=="Activity":
             data.update(timeline=outcomes.timeline(state))
         elif tab=="Statistics":
-            data.update(stats=usage(state,period,project))
+            data.update(stats=usage(state,period,project),turns=reports.recent(state))
         elif tab=="Projects":
             data.update(project_ticks={control.project_id(root): usage(state,period,control.project_id(root))["delegations"]
                                        for root in w.projects})
         if tab in ("Settings","Overview","Maintenance"):
             data.update(self.components())
-        if tab in ("Overview","Hardware","Maintenance"):
+        if tab=="Models":
+            version=service.online(w.api)
+            data.update(version=version,models=[],loaded=[],active_models=[],expirations={})
+            if version:
+                data.update(self.model_state(w.api,outcomes.timeline(state)))
+        if tab in ("Overview","Hardware","Maintenance","Models"):
             data.update(tasks=activity(state,"task"),slots=activity(state))
         if tab in ("Overview","Hardware"):
             version=service.online(w.api)
@@ -201,10 +226,10 @@ class Panel:
                     windows=WINDOWS,defaults={k:control.DEFAULTS[k] for k in control.GLOBAL},
                     previous=values.get("previous_preferences",{}),settings={k: values[k] for k in control.GLOBAL},
                     sandbox=w.windows_sandbox, profiles=list(profiles.PROFILES),
-                    stats=usage(state, period, project), projects=[])
+                    stats=usage(state, period, project), turns=reports.recent(state)[:10], projects=[])
         if version:
-            data.update(models=api.models(), loaded=[item.get("name") for item in api.request("ps")["models"]],
-                        **api.residency(w.model))
+            data.update(self.model_state(api,outcomes.timeline(state)))
+            data.update(api.residency(w.model))
         elif service.listening(api.port):
             data["error"] = "Endpoint busy or incompatible"
         data.update(benchmarks=service.history(state),interrupted=sum(1 for _ in state.glob("publication-*.json")),timeline=outcomes.timeline(state), presets=control.PRESETS,
@@ -263,22 +288,42 @@ class Panel:
             selection=profiles.selection(values,root,report)
             if not report:
                 selection["effective"]=[]
-            data["projects"].append(dict(id=key,path=str(root),name=root.name,write=row.get("write",False),
+            data["projects"].append(dict(id=key,path=str(root),name=values.get("display_names",{}).get(str(root)) or record.get("title") or root.name,write=row.get("write",False),
                 indexed=bool(values.get("indexes",{}).get(str(root))),available=trusted,current=record.get("current",False),legacy=profiles.legacy(prefs,selection,report),source=record.get("source","Registered"),recent=record.get("recent"),
                 enabled=enabled and trusted, overrides=prefs, profiles=selection["approved"],
                 effective_settings={k:prefs.get(k,values[k]) for k in sorted(control.OVERRIDES)},
                 tasks=usage(state,period,key)["delegations"],**(report or dict(recommended=[],technologies=[],reasons={},fingerprint=None)),**selection))
         for root,entry in found.items():
-            data["discovered"].append(dict(entry,name=root.name,available=projects.available(root,{})))
+            data["discovered"].append(dict(entry,name=entry.get("title") or root.name,conflict=projects.conflict(root,values),available=projects.available(root,{})))
         return data
 
+    def confirm_preferences(self, changes):
+        if not WINDOWS:
+            raise ValueError("Use the authenticated browser dashboard on this platform.")
+        details="\n".join(f"{key} → {value}" for key,value in changes.items())
+        if ctypes.windll.user32.MessageBoxW(None,"Apply plugin preferences?\n"+details,
+                                             "Codex Local Accelerator",0x10134)!=6:
+            raise ValueError("Approval declined")
+
     def permission(self, w, action, changes):
+        if action in ("load","free") and "model" in changes:
+            from local import model_id
+            selected=model_id(changes["model"])
+            return ("Load " if action=="load" else "Unload ")+selected+"? Other Ollama clients may be affected."
         if action=="install-aux":
             return "Copy and trust executable libraries from "+str(changes.get("path",""))+"?"
         if action=="remove-aux":
             return "Delete the accelerator-owned copy of OpenVINO and MiniLM?"
         if action in ("index","clear-index","rebuild-index","benchmark-index"):
             return action+" · local project index · "+str(changes.get("path",""))
+        if action in ("detect-many","authorize"):
+            paths=changes.get("paths") if action=="detect-many" else [i["path"] for i in changes["items"]]
+            if not isinstance(paths,list) or not 1<=len(paths)<=12 or any(not projects.candidate(path,self.state) for path in paths):
+                raise ValueError("Choose 1–12 local project folders.")
+            return ("Inspect manifests once without running code?" if action=="detect-many" else
+                    "Allow read access to these folders and their contents? No edits or test execution. Reports may enter chat.")+"\n"+"\n".join(paths)
+        if action=="rename":
+            return ""
         if action in ("add","project","remove","detect"):
             path=changes.get("path","")
             if not isinstance(path,str) or any(ord(c)<32 for c in path):
@@ -286,7 +331,7 @@ class Panel:
             before=next((x for x in control.entries(w.values) if x["path"]==path),{})
             reasons=[]
             if action=="detect" and not before:
-                reasons.append("Inspect project manifests and test metadata once. No code will run.")
+                reasons.append("Inspect project manifests, nested repository names and test metadata once. No code will run.")
             if action=="add":
                 reasons.append("Trust for local read access. Worker reports may enter the cloud conversation.")
             if action=="remove":
@@ -417,14 +462,29 @@ class Panel:
                     result=service.start_benchmark(w,changes)
                 elif action=="cancel":
                     result=outcomes.cancel_task(self.state,changes.get("id"))
+                elif action=="detect-many":
+                    records=[]
+                    for path in changes["paths"]:
+                        root=projects.workspace(path)
+                        issue=projects.conflict(root,w.values)
+                        if issue:
+                            raise ValueError(issue)
+                        if any(root.is_relative_to(Path(i["path"])) or Path(i["path"]).is_relative_to(root) for i in records):
+                            raise ValueError("Overlapping selections. Choose either the parent or child folder.")
+                        records.append(dict(path=str(root),identity=projects.identity(root)))
+                    result={"batch":records}
                 elif action=="detect":
-                    root=Path(changes["path"])
+                    root=projects.workspace(changes["path"])
                     if not projects.candidate(str(root),self.state):
                         raise ValueError("Choose an individual project outside sensitive locations")
                     existing=next((e for e in control.entries(w.values) if Path(e["path"])==root),None)
                     if existing and (root not in w.projects or not control.controls(w.values,root).get("enabled",True)):
                         raise ValueError("Project disabled or unavailable")
-                    result=dict(path=str(root),identity=projects.identity(root),**profiles.detect(root))
+                    issue=projects.conflict(root,w.values) if not existing else ""
+                    if issue:
+                        raise ValueError(issue)
+                    result=dict(path=str(root),identity=projects.identity(root),repositories=projects.repositories(root,self.state)
+                                if not existing else [],**profiles.detect(root))
                 elif action.startswith("update-"):
                     result = updates.command(self.state, action, changes, expected_options=request.get("options"))
                 elif action=="retention":
@@ -450,7 +510,7 @@ class Panel:
                     data = {k:v for k,v in summary.items() if type(v) in (float,int)}
                     replace(self.state/"usage-summary.json", encode(data))
                     result = "Saved anonymous counters in ollama-bridge/usage-summary.json"
-                elif action in ("settings", "project", "add", "remove", "toggle", "index"):
+                elif action in ("settings", "project", "add", "remove", "toggle", "index", "rename", "authorize"):
                     if action=="settings":
                         control.validate(changes,control.GLOBAL)
                         if any(k in changes and changes[k]!=(w.values.get(k) or control.DEFAULTS[k])
@@ -486,11 +546,17 @@ class Panel:
                 elif action in ("login", "shortcuts"):
                     result = shortcuts.update(self.state, action == "login", changes["enabled"])
                 elif action in ("start", "stop", "restart", "free", "load", "benchmark"):
+                    if action in ("load","free") and "model" in changes:
+                        if changes["model"] not in w.api.models():
+                            raise ValueError("Choose an installed local model.")
+                        w.model=changes["model"]
                     result = service.action(w, action)
                     outcomes.notice(self.state,action,model=w.model)
                 else:
                     raise ValueError("Unknown panel action")
                 self.last_error = None
+            if action in ("detect","detect-many") and request.get("review_only") is True:
+                return dict(review=result)
             return dict(self.snapshot(cwd, request.get("period", "all"), request.get("project")), result=result)
         except ValueError as exc:
             self.last_error = str(exc)

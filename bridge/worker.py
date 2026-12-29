@@ -631,6 +631,9 @@ class Worker:
         if result.get("done_reason")=="length":
             metrics["report_truncated"]=True
         if not report or "\x00" in report or "\ufffd" in report:
+            self.last_turn=metrics
+            if not report and result.get("done_reason")=="length":
+                raise ValueError("Local output limit reached before a final answer. Reduce the task or use low reasoning.")
             raise ValueError("No valid bounded response")
         return report,metrics
 

@@ -1,3 +1,10 @@
+# Codex Local Accelerator 2.5.0-rc.2 · Release candidate
+
+- Verify active plugin selection and adapter compatibility during setup and repair. Expose host settings, a dashboard launch button and global and thread app entries on supporting clients.
+- Keep project reviews visible during refresh. Review nested repositories, authorize separate folders read-only in a batch and edit display names.
+- Add optional local turn counters and notices through reviewed hooks. Show live model residency, expiration, load and unload actions.
+- See [upgrade, measurements and remaining Desktop checks](docs/rc2.md).
+
 # Codex Local Accelerator 2.5.0-rc.1 · Release candidate
 
 - Added local dashboard refresh, last-tab restoration, installed component details and persisted settings. Update checks honor the interval and gate download and installation. See [RC setup and acceptance](docs/rc1.md).

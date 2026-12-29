@@ -1,6 +1,6 @@
 # Codex Local Accelerator · Smart Hybrid
 
-**[2.5.0-rc.1 · unsigned preview](docs/rc1.md)** [Candidate validation and known limitations](docs/validation-25.md) · [2.5 setup and operation](docs/candidate-guide.md). Keep your working installation until Desktop validation is complete. The candidate adds narrow read-only routing, conversation folder discovery, optional local retrieval and Windows status icons.
+**[2.5.0-rc.2 · unsigned preview](docs/rc2.md)** [Candidate validation and known limitations](docs/validation-25.md) · [2.5 setup and operation](docs/candidate-guide.md). Keep your working installation until Desktop validation is complete. The candidate adds narrow read-only routing, conversation folder discovery, optional local retrieval and Windows status icons.
 
 **[Download Latest Stable Release](https://github.com/statist1c/codex-multi-agent-config/releases/latest)** · [2.4.0 preview](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.4.0) · [Code signing policy](docs/signing.md) · [Privacy](docs/signing.md#privacy-policy)
 
@@ -17,7 +17,7 @@ ChatGPT login and existing MCP servers. No WSL or paid API key is required.
 
 ## Windows 11 · install the unified preview
 
-[Download Setup 2.4.0 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.4.0/CodexLocalAccelerator-Setup-2.4.0-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.4.0) · [Migration, Linux and recovery](docs/unified.md) · [Test report](docs/validation-24.md)
+[Download Setup 2.5.0-rc.2 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.5.0-rc.2/CodexLocalAccelerator-Setup-2.5.0-rc.2-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.0-rc.2) · [Migration, Linux and recovery](docs/unified.md) · [Test report](docs/validation-24.md)
 
 1. Use a current Codex Desktop or CLI with `codex plugin`, [Python 3.11+](https://www.python.org/downloads/windows/) on PATH and [Ollama](https://ollama.com/download/windows). Keep your existing Codex login. Git is optional for Setup.
 2. Check the EXE against `SHA256SUMS.txt` with `Get-FileHash`. This community preview is **unsigned**. Review the release source before running it. Leave Windows protections on.

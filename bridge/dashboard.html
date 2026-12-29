@@ -34,6 +34,8 @@ nav [aria-current=true]{color:var(--dark-text,#075b50);border-bottom-color:#14aa
 button:not(.primary):hover{background:var(--dark-border,#e2f5ec)}
 pre:not(:empty),#feedback:not(:empty){color:#12382d}
 .warn,.danger{color:var(--dark-text,#8f2820)}
+dialog{max-width:min(650px,86vw);width:100%;max-height:80vh;background:var(--dark-card,white);color:inherit;border:1px solid #769291;border-radius:16px;padding:24px;overflow:auto;overflow-wrap:anywhere}
+dialog::backdrop{background:#071d24aa}dialog .path{font-weight:bold;white-space:pre-wrap}dialog h2{margin-bottom:14px}
 </style></head>
 <body><main><header><svg class="symbol" width="48" height="48" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#087968"/><path d="M12 18l14 14-14 14M29 18l14 14-14 14" stroke="white" fill="none" stroke-width="6"/><path stroke="#baff89" stroke-width="5" d="M40 47h13"/></svg><div><h1>Codex Local Accelerator</h1><small>Smart Hybrid 2.5 · Local controls</small></div><div id="badge" class="end"></div></header>
 <nav></nav><div id="feedback" aria-live="polite">Connecting to the local bridge…</div><div id="sync" class="muted" role="status"></div><div id="pending" class="warn"></div><div id="view"></div>
@@ -101,19 +103,24 @@ async function run(action='refresh',changes={}){
  if(dirty&&action==='refresh'&&!confirm('Reload saved settings and discard unsaved changes?'))return;
  const request={action,changes,period,project,revision:state?.revision,ui:state?.ui};
  if(action==='update-options')request.options=state.updates.options;
+ if(['detect','detect-many'].includes(action))request.review_only=true;
  generation++;busy=true;
  const unlocked=[...document.querySelectorAll('button:enabled,input:enabled,select:enabled,textarea:enabled')];
  unlocked.forEach(e=>e.disabled=true);note('Working…');
  try{
-  const data=await send(request);
-  if(!state&&tabs.includes(data.landing))tab=data.landing;
+  const reply=await send(request);
+  const data=reply.review?{...state,result:reply.review}:reply;
+  if(!state&&tabs.includes(data.landing))tab=destination||data.landing;
   if(action==='recommendation'){data.recommendation=data.result;data.result='Review measured candidate below'}
   if(action==='usage'){data.limits=data.result;data.result='Observed account usage. Changes include unrelated work.'}
   if(action==='hardware'){
    data.sample=data.result;data.result='Device counters sampled at '+new Date().toLocaleTimeString()
   }
-  state=data;render();note(action==='detect'?'Detection complete':message(data.result));
- }catch(e){note(message(e.message),true)}
+  state=data;render();note(['detect','detect-many'].includes(action)?'Review the selected access scope.':message(data.result));
+ }catch(e){
+  const msg=message(e.message);note(msg,true);
+  const target=$('#review-error')||$('#feedback');target.textContent=msg;target.scrollIntoView({block:'center'})
+ }
  finally{busy=false;unlocked.forEach(e=>e.disabled=false)}
 }
 function node(parent,tag,text='',cls=''){
@@ -187,9 +194,12 @@ function componentInfo(s){
  el.replaceChildren();
  const g=grid(el),installed=s.installed||{};
  for(const k of ['product','bridge','plugin','installer'])cell(g,'Installed '+k,installed[k]||'Not recorded');
+ cell(g,'Marketplace source',s.source_version);cell(g,'Matching adapter cache',s.cache_version);
  cell(g,'This dashboard bridge',s.versions.bridge);
  cell(g,'Plugin registration',s.installation);
  cell(g,'Host adapter',embedded&&s.installation==='Plugin'?s.versions.plugin:'Running Desktop version unknown');
+ if(s.installed?.plugin&&s.installation==='Plugin'&&[s.source_version,s.cache_version].some(v=>v!==s.installed.plugin))node(el,'p','Plugin source or cache mismatch. Close Codex and run Repair.','warn');
+ node(el,'small','If Codex still shows an older version or lacks local_read, fully quit the app and reopen it. Start a new chat to refresh the tool catalogue.');
  cell(g,'Managed routing',s.routing?'Enabled':'Off');
  node(el,'p',s.restart?'Installed bridge changed. Close this panel and reopen Codex.':'Reopen Codex after installing or changing registration. Routing changes apply to new chats. Host approval choices are private to Codex.',s.restart?'warn':'muted')
 }
@@ -200,7 +210,7 @@ function persisted(s){
  for(const [k,v] of Object.entries(s.settings).sort())cell(box,k.replaceAll('_',' '),v===''?'Automatic':v);
 }
 async function poll(){
- if(!state||busy||polling||document.hidden)return;
+ if(!state||busy||polling||document.hidden||$('dialog[open]'))return;
  const at=generation;polling=true;
  try{
   const patch=await send({action:'poll',tab,period,project,revision:state.revision,ui:state.ui});
@@ -216,6 +226,7 @@ async function poll(){
   }else{
    const prior=state;state={...state,...patch};
    if(tab==='Activity')drawActivity(state.timeline);
+   if(tab==='Models')drawModels(state);
    if(tab==='Projects'){
     for(const item of state.projects){
      item.tasks=patch.project_ticks?.[item.id]??item.tasks;
@@ -329,14 +340,27 @@ function advanced(s,a){
 }
 function models(s){
  const a=section('Local model library');
- node(a,'p','Only installed Ollama models are listed. Inspect a model to verify local backing, tool support and capacity. No model downloads.','muted');
- if(!s.models.length)node(a,'p','Start Ollama or install a local tool model first.');
+ node(a,'div').id='models';drawModels(s)
+}
+function drawModels(s){
+ const box=$('#models');box.replaceChildren();
+ node(box,'p',s.version?'Ollama online · '+s.version:'Ollama offline · model state unavailable');
+ node(box,'small','Refresh only reads status. Authorized tasks load the selected model on demand. Activity reflects this accelerator. Other clients can also use Ollama.');
+ if(!s.version){button(box,'Start Server',()=>approve('Start managed Ollama?','start'));return}
+ if(!s.models.length)node(box,'p','No installed local model was reported.');
  for(const m of s.models){
-  const b=section(m),r=row(b);
-  node(r,'b',m===s.settings.model?'Selected coding model':'Alternative');
-  node(r,'span',s.loaded.includes(m)?'Loaded':'Unloaded','pill');
-  button(r,'Inspect compatibility',()=>run('model-info',{model:m}));
-  if(m!==s.settings.model)button(r,'Use for coding',()=>approve('Select '+m+' for future local work?','settings',{model:m}))
+  sep(box);node(box,'h2',m);
+  const r=row(box),loaded=s.loaded.includes(m),active=s.active_models?.includes(m),expiry=s.expirations?.[m];
+  node(r,'b',m===s.settings.model?'Selected · Installed':'Installed');
+  node(r,'span',active?'Active inference':loaded?'Loaded · no accelerator inference observed':'Unloaded','pill');
+  if(loaded)node(box,'small','Scheduled expiration · '+(expiry&&Number.isFinite(Date.parse(expiry))?new Date(expiry).toLocaleString():'Not reported'));
+  const actions=row(box);
+  button(actions,'Inspect compatibility',()=>run('model-info',{model:m}));
+  if(m!==s.settings.model)button(actions,'Use for coding',()=>approve('Select '+m+' for future local work?','settings',{model:m}));
+  {
+   const b=button(actions,loaded?'Unload Model':'Load Model',()=>approve((loaded?'Unload ':'Load ')+m+'? Other clients may be affected.',loaded?'free':'load',{model:m}));
+   b.disabled=!!active||!!s.tasks||!!s.slots||!loaded&&(!s.settings.enabled||s.settings.paused_inference||s.settings.performance==='gaming')
+  }
  }
 }
 function benchmarks(s){
@@ -394,7 +418,7 @@ function settings(s){
  node(a,'p','Auto can reuse an already loaded alternate after a passing complete benchmark. The preferred model remains the default. Explicit model and reasoning choices take priority.','muted');
  const workers=number(g,'Worker limit · 1–8',v.workers),ttl=number(g,'Keep alive · 1–3600 seconds',v.keep_alive);
  sep(a);const r=grid(a),toggles={};
- for(const [k,l] of Object.entries({auto_model:'Auto · reuse verified resident alternate',paused_inference:'Pause local inference',enabled:'Enable accelerator',discovery:'Discover Codex projects',discover_archived:'Include archived thread folders',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle',release_disable:'Free model on global disable'}))toggles[k]=check(r,l,v[k]);
+ for(const [k,l] of Object.entries({native_ui:'Native plugin settings and app entries · reopen Codex',turn_reports:'Record local task reports · review hooks in Codex',turn_notice:'Show end-of-task summary',auto_model:'Auto · reuse verified resident alternate',paused_inference:'Pause local inference',enabled:'Enable accelerator',discovery:'Discover Codex projects',discover_archived:'Include archived thread folders',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle',release_disable:'Free model on global disable'}))toggles[k]=check(r,l,v[k]);
  node(a,'p','Keep one worker on a 16 GB GPU. Restart managed Ollama for serving capacity and default idle changes. Cache use requires an explicit named session.','muted');sep(a);
  button(a,'Save Settings',()=>{
   let changes={...read(),theme:theme.value,alternate_model:alternate.value,discovery_limit:+cap.value,discovery_timeout:+wait.value,refresh:+interval.value,timeout:+timeout.value,model:model.value,workers:Number(workers.value),keep_alive:Number(ttl.value)};
@@ -417,7 +441,7 @@ let search='',filter='All',origin='All',hide=false;
 function projects(s){
  const a=section('Projects'),r=row(a),p=node(r,'input');
  p.placeholder='Absolute project directory';p.style.flex='1';p.value=s.cwd||'';
- const review=path=>{if(path)approve('Inspect manifests and test metadata once? No execution.\n'+path,'detect',{path})};
+ const review=path=>{if(path)approve('Inspect manifests, nested repository names and test metadata once? No execution.\n'+path,'detect',{path})};
  button(r,'Add Project Directory',()=>review(p.value),'primary');
  if(s.cwd)button(r,'Add Current Project',()=>review(s.cwd));
  button(r,'Refresh Projects',()=>run('discover'));
@@ -430,30 +454,57 @@ function projects(s){
    node(reviewBox,'small',reviewBox.children.length?'Review Permissions and overrides below. No settings changed.':'No flagged configurations in inspected projects.')
  });
  node(a,'p',s.discovery_status+' · Discovery grants no access. Moved folders need fresh approval.','muted');
- if(s.result?.fingerprint && s.result?.path){
-  const v=s.result,d=section('Review '+v.path);
-  node(d,'p',v.technologies.join(' · ')||'No recognized project metadata');
-  const grants=grid(d),picks=v.recommended.map(k=>[k,check(grants,k+' · '+v.reasons[k],true)]);
-  for(const [k,i] of picks)i.parentElement.title=s.profile_help[k];
-  if(!s.projects.some(x=>x.path===v.path))button(d,'Trust read access & approve selection',()=>{
-   const profiles=picks.filter(([,i])=>i.checked).map(([k])=>k);
-   approve('Trust for local read access?\n'+v.path+'\nSandboxed project execution · '+(profiles.join(', ')||'None'),'add',
-     {path:v.path,profiles,identity:v.identity,fingerprint:v.fingerprint})
-  },'primary')
+ if(s.result?.batch||s.result?.path&&s.result?.identity){
+  const v=s.result,d=node(a,'dialog');d.setAttribute('aria-label','Review project access');
+  node(d,'h2',v.batch?'Review read-only access':'Review project access');
+  node(d,'p','Access covers the entire selected folder and its subfolders. Local reports may enter your conversation. Write access stays off.');
+  node(d,'p','','warn').id='review-error';
+  if(v.batch){
+   for(const item of v.batch)node(d,'p',item.path,'path');
+   node(d,'p','No test execution or write permissions will be granted.');
+   button(d,'Authorize selected read-only folders',()=>approve('Grant read-only access to these folders?\n'+v.batch.map(x=>x.path).join('\n'),'authorize',{items:v.batch}),'primary')
+  }else{
+   node(d,'p',v.path,'path');
+   node(d,'p',v.technologies.join(' · ')||'No recognized project metadata. Check whether this conversation folder contains the actual source.');
+   if(v.repositories?.length){
+    node(d,'b','Prefer a narrower repository? Review one of these instead.');
+    for(const repo of v.repositories)button(d,repo,()=>review(repo),'path')
+   }
+   if(s.projects.some(x=>x.path===v.path)){
+    node(d,'p','Already registered. Use Permissions and overrides to change grants. Recommended tests · '+(v.recommended.join(', ')||'None'))
+   }else{
+    node(d,'p','Optional test execution · leave unchecked for read-only access. Tests run project code.');
+    const grants=grid(d),picks=v.recommended.map(k=>[k,check(grants,k+' · '+v.reasons[k],false)]);
+    for(const [k,i] of picks)i.parentElement.title=s.profile_help[k];
+    const grant=button(d,'Authorize read-only',()=>{
+     const profiles=picks.filter(([,i])=>i.checked).map(([k])=>k);
+     approve('Trust for local read access?\n'+v.path+'\nSandboxed project execution · '+(profiles.join(', ')||'None'),'add',
+      {path:v.path,profiles,identity:v.identity,fingerprint:v.fingerprint})
+    },'primary');
+    for(const [,i] of picks)i.onchange=()=>grant.textContent=picks.some(([,x])=>x.checked)?'Authorize read and selected tests':'Authorize read-only'
+   }
+  }
+  button(d,'Close review',()=>d.close());
+  d.onclose=()=>{if(d.isConnected){s.result=null;dirty=false;$('#pending').textContent='';d.remove()}};
+  d.showModal()
  }
  const bar=row(a),q=node(bar,'input');q.type='search';q.placeholder='Search by project or path';q.value=search;
  const f=select(bar,'Show',['All','Enabled','Disabled','Discovered','Recent'],filter),h=check(bar,'Hide unavailable',hide);
  const src=select(bar,'Source',['All','Current','Project','Thread','Archived','Observed','Configured','Registered','Cached'],origin);
- const commands=row(a),selected=new Set();
+ const commands=row(a),selected=new Set(),pendingReads=new Set();
+ const bulk=button(commands,'Review selected folders',()=>{
+  if(pendingReads.size>12||!pendingReads.size){note('Select 1–12 untrusted folders to review.',true);return}
+  approve('Check the identity of these folders for read-only access?\n'+[...pendingReads].join('\n'),'detect-many',{paths:[...pendingReads]})
+ });
  const toggle=(paths,enabled)=>{if(paths.length)run('toggle',{paths,enabled})};
  for(const value of [true,false])button(commands,value?'Enable selected':'Disable selected',()=>toggle([...selected],value));
  button(commands,'Disable all acceleration',()=>run('settings',{enabled:false}),'danger');
  const list=node($('#view'),'div'),now=Date.now()/1000;
  function draw(){
-  list.replaceChildren();selected.clear();search=q.value;filter=f.value;hide=h.checked;origin=src.value;
+  list.replaceChildren();selected.clear();pendingReads.clear();bulk.textContent='Review selected folders';search=q.value;filter=f.value;hide=h.checked;origin=src.value;
   for(const item of [...all].sort((a,b)=>Number(!!b.current)-Number(!!a.current)||(b.recent||0)-(a.recent||0))){
    if(origin!=='All'&&!item.source.split(' + ').includes(origin))continue;
-   if(!item.path.toLowerCase().includes(search.toLowerCase())||hide&&!item.available||
+   if(!(item.name+' '+item.path).toLowerCase().includes(search.toLowerCase())||hide&&!item.available||
       filter==='Enabled'&&!item.enabled||filter==='Disabled'&&(!item.id||!item.available||item.enabled)||filter==='Discovered'&&item.id||
       filter==='Recent'&&!(item.recent>now-604800))continue;
    const b=node(list,'section'),line=row(b);
@@ -465,7 +516,19 @@ function projects(s){
    node(line,'span',!item.available?'Unavailable':!item.id?'Untrusted':item.write?'Read + write':'Read only','pill '+(item.id?'green':''));
    node(b,'p',item.path,'path');
    node(b,'small',item.source+(item.recent?' · '+new Date(item.recent*1000).toLocaleDateString():''));
-   if(!item.id){if(item.available)button(line,'Review access',()=>review(item.path));continue}
+   if(!item.id){
+    if(item.conflict)node(b,'p',item.conflict,'warn');
+    else if(item.available){
+     const pick=check(line,'Bulk select for review',false);
+     pick.onchange=()=>{pick.checked?pendingReads.add(item.path):pendingReads.delete(item.path);bulk.textContent='Review selected folders · '+pendingReads.size};
+     button(line,'Review access',()=>review(item.path),'primary')
+    }else node(b,'p','Folder missing or unavailable. Open the source repository and refresh.','warn');
+    continue
+   }
+   node(line,'small',item.enabled&&s.settings.enabled?'Active':!s.settings.enabled?'Global acceleration off':'Project inactive');
+   const rename=node(b,'details');node(rename,'summary','Display name');
+   const label=node(node(rename,'label','Project nickname'),'input');label.value=item.name;label.maxLength=96;
+   button(rename,'Save display name',()=>run('rename',{path:item.path,name:label.value}));
    if(item.available){
     const sw=check(line,'Accelerate project',item.enabled);sw.parentElement.classList.add('end');
     sw.onchange=()=>{sw.checked=item.enabled;toggle([item.path],!item.enabled)};
@@ -595,7 +658,25 @@ function maintenance(s){
  const about=section('About');components(s,about);node(about,'p','Codex Local Accelerator · statist1c · Smart Hybrid Bridge');
  node(about,'p','Protocol '+s.versions.protocol+' · Settings '+s.versions.settings+' · Statistics '+s.versions.statistics);
 }
+function reports(s){
+ const a=section('Task reports · all projects');
+ node(a,'p',s.settings.turn_reports?'Local counters from trusted hooks. Review the plugin in Codex Settings → Hooks or /hooks.':'Recording off. Previously collected reports remain local.','muted');
+ node(a,'small','Token share = local input and output / all measured local and host input and output. Cached input counted once. Time share = one local call duration / elapsed turn. Unknown or overlapping samples are omitted. Host counts reflect Codex model events. Applicable operations and allowance savings are unknown.');
+ if(!s.turns?.length)node(a,'p','No completed turns recorded yet.');
+ const fmt=v=>v==null?'—':v+'%';
+ for(const item of s.turns||[]){
+  const d=node(a,'details');
+  node(d,'summary',new Date(item.at).toLocaleString()+(item.interrupted?' · Interrupted':'')+' · '+item.calls+' local calls · '+item.exact+' exact · '+fmt(item.token_share)+' local tokens');
+  const g=grid(d);
+  for(const k of ['success','failed','cancelled','other','accepted','rejected','corrected','unclassified'])cell(g,k,item[k]);
+  cell(g,'Host requests observed',Math.max(item.requests,item.completed));
+  cell(g,'Local input / output',item.missing_local?'Incomplete':item.local_in+' / '+item.local_out);
+  cell(g,'Host input / cached / output',item.missing_cloud||!item.completed?'Unavailable':item.in_tokens+' / '+(item.missing_cached?'—':item.cached)+' / '+item.out_tokens);
+  cell(g,'Local work · ms',item.missing_time?null:item.local_ms);cell(g,'Elapsed · ms',item.elapsed);cell(g,'Local time share',fmt(item.time_share))
+ }
+}
 function stats(s){
+ reports(s);
  const a=section('Local measurements'),r=grid(a),v=s.stats,o=v.outcomes||{};
  const filter=select(r,'Scope',[['','All projects'],...s.projects.map(i=>[i.id,i.name])],project||'');
  const time=select(r,'Period',[['all','All time'],['session','Since bridge started'],['1','Today'],['7','Last seven days'],['30','Last 30 days']],period);
@@ -615,13 +696,20 @@ function stats(s){
  button(a,'Export summary',()=>approve('Save numeric counters in the local state directory?','export'));
  node(a,'p','Worker time includes orchestration. Historical events without project IDs appear only under All projects. Cloud savings and subscription consumption are unknown.','muted')
 }
+let destination=null;
+function navigate(path){
+ if(typeof path!=='string')return;
+ const t=tabs.find(name=>'/'+name.toLowerCase()===path.split('?')[0].toLowerCase());
+ if(t){destination=t;if(state&&tab!==t&&!dirty){generation++;tab=t;render()}}
+}
 if(embedded){
  window.addEventListener('message',e=>{
   if(e.source!==parent||e.data?.jsonrpc!=='2.0')return;
   if(e.source!==window.parent)return;const x=e.data;
-  if(x.method==='ui/notifications/tool-result'){try{const data=receive(x.params);if(!data.settings||dirty)return;if(!state&&tabs.includes(data.landing))tab=data.landing;generation++;state=data;render();note('')}catch(e){note(e.message,true)}}
+  if(x.method==='openai/notifications/navigate'){navigate(x.params?.url);return}
+  if(x.method==='ui/notifications/tool-result'){try{const data=receive(x.params);if(!data.settings||dirty)return;if(!state&&tabs.includes(data.landing))tab=destination||data.landing;generation++;state=data;render();note('')}catch(e){note(e.message,true)}}
   else if(!x.method)pending.get(x.id)?.(x)
  });
- rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.5.0-rc.1'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(()=>parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')).catch(e=>note(e.message,true))
+ rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.5.0-rc.2'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(init=>{navigate(init?.hostContext?.['openai/deepLink']?.url);parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')}).catch(e=>note(e.message,true))
 }else run()
 </script></body></html>

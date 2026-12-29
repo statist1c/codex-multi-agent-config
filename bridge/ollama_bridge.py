@@ -11,6 +11,8 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import native
+import reports
 import outcomes
 import control
 import panel
@@ -19,7 +21,8 @@ import checks
 from local import statistics
 from worker import Worker, CATEGORIES
 
-INFO = {"name": "ollama-bridge", "version": control.VERSIONS["bridge"]}
+INFO = {"name": "ollama-bridge", "version": control.VERSIONS["bridge"],
+        "icons":[{"mimeType":"image/svg+xml","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTYiIGZpbGw9IiMwODc5NjgiLz48cGF0aCBkPSJNMTIgMThsMTQgMTQtMTQgMTRNMjkgMThsMTQgMTQtMTQgMTQiIHN0cm9rZT0id2hpdGUiIGZpbGw9Im5vbmUiIHN0cm9rZS13aWR0aD0iNiIvPjxwYXRoIHN0cm9rZT0iI2JhZmY4OSIgc3Ryb2tlLXdpZHRoPSI1IiBkPSJNNDAgNDdoMTMiLz48L3N2Zz4="}]}
 MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
@@ -101,6 +104,14 @@ def tool_result(data, failed=False):
 
 
 def valid(spec, value):
+    if not spec:
+        return True
+    if spec["type"]=="boolean":
+        return type(value) is bool
+    if spec["type"]=="object":
+        fields=spec["properties"]
+        return (isinstance(value,dict) and bool(value) and value.keys()<=fields.keys()
+                and all(valid(fields[k],v) for k,v in value.items()))
     if spec["type"] == "array":
         return (isinstance(value, list) and spec["minItems"] <= len(value) <= spec["maxItems"]
                 and all(valid(spec["items"], item) for item in value))
@@ -153,6 +164,12 @@ class Server:
                          "operation":{"type":"string","enum":list(SAFE_OPS)}}, ["cwd"])
             safe["annotations"] = {"readOnlyHint":True,"openWorldHint":False}
             self.tools[READ] = safe
+        self.capabilities={"tools":{},"resources":{}}
+        if controller:
+            reports.register(self.tools,tool)
+        if controller and worker.values.get("native_ui",True):
+            native.register(self.tools,tool)
+            self.capabilities["extensions"]=native.CAP
         self.lock = threading.RLock()
         self.pending = {}
         self.silent = set()
@@ -188,7 +205,17 @@ class Server:
             name, args = read_request(args)
         if self.controller:
             ctl = self.controller
+            if name==reports.NAME:
+                try:
+                    output=reports.record(ctl.state,args)
+                except Exception:
+                    output={}
+                return tool_result(output)
+            if (ctl.state/"version.json").exists() and json.loads(control.read(ctl.state/"version.json"))!=control.VERSIONS:
+                raise ValueError("Active adapter is outdated. Fully quit and reopen Codex after upgrading.")
             cwd = args.get("cwd")
+            if name in (native.READ,native.UPDATE):
+                return {"content":[],"structuredContent":native.settings(ctl,name,args)}
             if name == "get_accelerator_status":
                 return tool_result(ctl.status(cwd))
             if name == "open_local_panel":
@@ -219,8 +246,11 @@ class Server:
                                     recommendation=advice["recommendation"])
                     return tool_result(advice)
                 if name == "record_local_outcome":
-                    return tool_result(outcomes.feedback(worker.state, worker.project, args["delegation_id"],
-                                                        args["outcome"], args.get("reason","unknown")))
+                    result=outcomes.feedback(worker.state,worker.project,args["delegation_id"],
+                                             args["outcome"],args.get("reason","unknown"))
+                    if result.get("recorded"):
+                        result["outcome"]=args["outcome"]
+                    return tool_result(result)
                 if (args.get("operation") == "tests" or args.get("verify") == "tests") and (
                         "unittest" not in worker.profiles.get(str(Path(cwd)), [])):
                     raise ValueError("Approve unittest for this exact project root first")
@@ -303,11 +333,11 @@ class Server:
             requested = params.get("protocolVersion")
             self.legacy = requested if requested in LEGACY else LEGACY[0]
             return self.send(key, {"protocolVersion": self.legacy, "serverInfo": INFO,
-                                   "capabilities": {"tools": {}, "resources": {}}})
+                                   "capabilities": self.capabilities})
         if method == "server/discover":
             return self.send(key, {**CACHE_HINTS, "supportedVersions": [MODERN, *LEGACY],
                                    "_meta": {"io.modelcontextprotocol/serverInfo": INFO},
-                                   "capabilities": {"tools": {}, "resources": {}}}, modern=True)
+                                   "capabilities": self.capabilities}, modern=True)
         if method == "ping":
             return self.send(key, {}, modern=modern)
         if not modern and not self.legacy:

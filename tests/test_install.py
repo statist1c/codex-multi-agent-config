@@ -132,7 +132,13 @@ class Lifecycle(Base):
             self.assertEqual(result["protocolVersion"], "2025-11-25")
             process.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
             listing = request(2, "tools/list", {})
-            self.assertEqual(len(listing["tools"]), 14)
+            self.assertEqual(len(listing["tools"]), 17)
+            hidden={t["name"] for t in listing["tools"]
+                    if t.get("_meta",{}).get("ui",{}).get("visibility")==["app"]}
+            self.assertEqual(hidden,{"accelerator_panel_action","accelerator_settings_read",
+                                     "accelerator_settings_update","accelerator_turn_event"})
+            self.assertEqual(result["capabilities"]["extensions"]["openai/settings"]["readTool"],
+                             "accelerator_settings_read")
             narrow=next(t for t in listing["tools"] if t["name"]=="local_read")
             self.assertTrue(narrow["annotations"]["readOnlyHint"])
             self.assertNotIn("sandbox", narrow["inputSchema"]["properties"])

@@ -106,7 +106,9 @@ def pages(call, method, limit, archived=False):
                 if isinstance(path,str) and path:
                     if len(found)>=limit:
                         return found, True
-                    found.append((path,recent))
+                    title=item.get("name")
+                    title=" ".join(title.split())[:96] if isinstance(title,str) else ""
+                    found.append((path,recent,title) if title else (path,recent))
         cursor = page.get("nextCursor")
         if not cursor:
             return found, False
@@ -228,7 +230,7 @@ def inventory(state, override, settings=None):
     found, warnings = {}, []
     cache=state/"inventory.json"
     previous={}
-    def add(raw, source, recent=None):
+    def add(raw, source, recent=None, title=None):
         root=canonical(raw,state)
         if root is None:
             return
@@ -237,6 +239,8 @@ def inventory(state, override, settings=None):
                 warnings.append("inventory limit reached")
             return
         record=found.setdefault(root,dict(path=str(root),source=source,recent=None,sources=[]))
+        if title and ("title" not in record or isinstance(recent,(int,float)) and recent>(record["recent"] or 0)):
+            record["title"]=title
         if source not in record["sources"]:
             record["sources"].append(source)
         if type(recent) in (int,float) and 0<recent<10**11:
@@ -253,9 +257,9 @@ def inventory(state, override, settings=None):
         sources.append(("thread/list","Archived"))
     for method,label in sources:
         try:
-            for path,recent in metadata(state,method,override,limit=limit,timeout=timeout,
+            for path,recent,*title in metadata(state,method,override,limit=limit,timeout=timeout,
                                         archived=label=="Archived",warnings=warnings):
-                add(path,label,recent)
+                add(path,label,recent,*title)
         except (OSError,ValueError,KeyError,TypeError,AttributeError,RecursionError):
             warnings.append(label+" list unavailable (check CLI version or timeout)")
     try:
@@ -278,7 +282,8 @@ def inventory(state, override, settings=None):
     else:
         last=int(time.time())
         try:
-            replace(cache,encode(dict(last=last,rows=list(found.values()))))
+            replace(cache,encode(dict(last=last,rows=[{k:v for k,v in row.items() if k!="title"}
+                                                     for row in found.values()])))
         except OSError:
             warnings.append("cannot persist inventory")
     for row in found.values():
@@ -299,3 +304,49 @@ def available(path, values):
         return values.get("identities",{}).get(str(path),actual) == actual
     except (ValueError,OSError):
         return False
+
+
+def conflict(path,values):
+    root=Path(path)
+    for row in ([values.get("workspace")]+[r["path"] for r in values.get("additional",[])]):
+        if not row:
+            continue
+        parent=Path(row)
+        if root.is_relative_to(parent):
+            return "Already inside registered folder "+str(parent)+". Manage that scope or forget it before granting a narrower root."
+        if parent.is_relative_to(root):
+            return "Contains registered folder "+str(parent)+". Choose a separate repository or manage that registration first."
+    return ""
+
+
+def repositories(root,state):
+    """Offer explicit alternatives only during a user-requested folder inspection."""
+    import itertools
+    found=[]
+    queue=[(root,0)]
+    budget=160
+    while queue and budget>0 and len(found)<12:
+        base,depth=queue.pop(0)
+        try:
+            with os.scandir(base) as items:
+                for item in itertools.islice(items,min(60,budget)):
+                    budget-=1
+                    if item.name.startswith(".") or item.name in ("node_modules","build","vendor","target","dist"):
+                        continue
+                    child=Path(item.path)
+                    if not candidate(str(child),state) or not item.is_dir(follow_symlinks=False):
+                        continue
+                    try:
+                        child=plain(child)
+                        marker=child/".git"
+                        if marker.exists() and plain(marker)==marker:
+                            found.append(str(child))
+                            if len(found)==12:
+                                break
+                        elif depth<2 and (item.name.lower() in ("work","src","repos","projects","outputs","source") or depth):
+                            queue.append((child,depth+1))
+                    except (OSError,ValueError):
+                        continue
+        except OSError:
+            continue
+    return found

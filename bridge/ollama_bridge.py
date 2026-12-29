@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import native
+import reports
 import outcomes
 import control
 import panel
@@ -102,6 +103,8 @@ def tool_result(data, failed=False):
 
 
 def valid(spec, value):
+    if not spec:
+        return True
     if spec["type"]=="boolean":
         return type(value) is bool
     if spec["type"]=="object":
@@ -161,6 +164,8 @@ class Server:
             safe["annotations"] = {"readOnlyHint":True,"openWorldHint":False}
             self.tools[READ] = safe
         self.capabilities={"tools":{},"resources":{}}
+        if controller:
+            reports.register(self.tools,tool)
         if controller and worker.values.get("native_ui",True):
             native.register(self.tools,tool)
             self.capabilities["extensions"]=native.CAP
@@ -199,6 +204,12 @@ class Server:
             name, args = read_request(args)
         if self.controller:
             ctl = self.controller
+            if name==reports.NAME:
+                try:
+                    output=reports.record(ctl.state,args)
+                except Exception:
+                    output={}
+                return tool_result(output)
             if (ctl.state/"version.json").exists() and json.loads(control.read(ctl.state/"version.json"))!=control.VERSIONS:
                 raise ValueError("Active adapter is outdated. Fully quit and reopen Codex after upgrading.")
             cwd = args.get("cwd")
@@ -234,8 +245,11 @@ class Server:
                                     recommendation=advice["recommendation"])
                     return tool_result(advice)
                 if name == "record_local_outcome":
-                    return tool_result(outcomes.feedback(worker.state, worker.project, args["delegation_id"],
-                                                        args["outcome"], args.get("reason","unknown")))
+                    result=outcomes.feedback(worker.state,worker.project,args["delegation_id"],
+                                             args["outcome"],args.get("reason","unknown"))
+                    if result.get("recorded"):
+                        result["outcome"]=args["outcome"]
+                    return tool_result(result)
                 if (args.get("operation") == "tests" or args.get("verify") == "tests") and (
                         "unittest" not in worker.profiles.get(str(Path(cwd)), [])):
                     raise ValueError("Approve unittest for this exact project root first")

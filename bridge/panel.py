@@ -20,6 +20,7 @@ import control
 from storage import encode, replace
 import profiles
 import projects
+import reports
 import outcomes
 import updates
 import devices
@@ -176,7 +177,7 @@ class Panel:
         if tab=="Activity":
             data.update(timeline=outcomes.timeline(state))
         elif tab=="Statistics":
-            data.update(stats=usage(state,period,project))
+            data.update(stats=usage(state,period,project),turns=reports.recent(state))
         elif tab=="Projects":
             data.update(project_ticks={control.project_id(root): usage(state,period,control.project_id(root))["delegations"]
                                        for root in w.projects})
@@ -214,7 +215,7 @@ class Panel:
                     windows=WINDOWS,defaults={k:control.DEFAULTS[k] for k in control.GLOBAL},
                     previous=values.get("previous_preferences",{}),settings={k: values[k] for k in control.GLOBAL},
                     sandbox=w.windows_sandbox, profiles=list(profiles.PROFILES),
-                    stats=usage(state, period, project), projects=[])
+                    stats=usage(state, period, project), turns=reports.recent(state)[:10], projects=[])
         if version:
             data.update(models=api.models(), loaded=[item.get("name") for item in api.request("ps")["models"]],
                         **api.residency(w.model))

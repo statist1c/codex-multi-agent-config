@@ -10,6 +10,7 @@
   "extensions": {
     "com.openai": {
       "requires_local_executor": true,
+      "hooks": "./hooks/hooks.json",
       "onboardingSkill": "./skills/setup/SKILL.md",
       "interface": {
         "displayName": "Codex Local Accelerator",

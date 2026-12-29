@@ -598,7 +598,25 @@ function maintenance(s){
  const about=section('About');components(s,about);node(about,'p','Codex Local Accelerator · statist1c · Smart Hybrid Bridge');
  node(about,'p','Protocol '+s.versions.protocol+' · Settings '+s.versions.settings+' · Statistics '+s.versions.statistics);
 }
+function reports(s){
+ const a=section('Task reports · all projects');
+ node(a,'p',s.settings.turn_reports?'Local counters from trusted hooks. Review the plugin in Codex Settings → Hooks or /hooks.':'Recording off. Previously collected reports remain local.','muted');
+ node(a,'small','Token share = local input and output / all measured local and host input and output. Cached input counted once. Time share = one local call duration / elapsed turn. Unknown or overlapping samples are omitted. Host counts reflect Codex model events. Applicable operations and allowance savings are unknown.');
+ if(!s.turns?.length)node(a,'p','No completed turns recorded yet.');
+ const fmt=v=>v==null?'—':v+'%';
+ for(const item of s.turns||[]){
+  const d=node(a,'details');
+  node(d,'summary',new Date(item.at).toLocaleString()+(item.interrupted?' · Interrupted':'')+' · '+item.calls+' local calls · '+item.exact+' exact · '+fmt(item.token_share)+' local tokens');
+  const g=grid(d);
+  for(const k of ['success','failed','cancelled','other','accepted','rejected','corrected','unclassified'])cell(g,k,item[k]);
+  cell(g,'Host requests observed',Math.max(item.requests,item.completed));
+  cell(g,'Local input / output',item.missing_local?'Incomplete':item.local_in+' / '+item.local_out);
+  cell(g,'Host input / cached / output',item.missing_cloud||!item.completed?'Unavailable':item.in_tokens+' / '+(item.missing_cached?'—':item.cached)+' / '+item.out_tokens);
+  cell(g,'Local work · ms',item.missing_time?null:item.local_ms);cell(g,'Elapsed · ms',item.elapsed);cell(g,'Local time share',fmt(item.time_share))
+ }
+}
 function stats(s){
+ reports(s);
  const a=section('Local measurements'),r=grid(a),v=s.stats,o=v.outcomes||{};
  const filter=select(r,'Scope',[['','All projects'],...s.projects.map(i=>[i.id,i.name])],project||'');
  const time=select(r,'Period',[['all','All time'],['session','Since bridge started'],['1','Today'],['7','Last seven days'],['30','Last 30 days']],period);

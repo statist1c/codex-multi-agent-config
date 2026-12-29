@@ -1,0 +1,111 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "ollama_bridge",
+            "tool": "accelerator_turn_event",
+            "timeout": 2,
+            "input": {
+              "event": "UserPromptSubmit",
+              "session": "${session_id}",
+              "turn": "${turn_id}"
+            }
+          }
+        ]
+      }
+    ],
+    "PreModelRequest": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "ollama_bridge",
+            "tool": "accelerator_turn_event",
+            "timeout": 2,
+            "input": {
+              "event": "PreModelRequest",
+              "session": "${session_id}",
+              "turn": "${turn_id}"
+            }
+          }
+        ]
+      }
+    ],
+    "PostModelRequest": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "ollama_bridge",
+            "tool": "accelerator_turn_event",
+            "timeout": 2,
+            "input": {
+              "event": "PostModelRequest",
+              "session": "${session_id}",
+              "turn": "${turn_id}",
+              "usage": "${token_usage}"
+            }
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^mcp__ollama_bridge__(local_read|delegate_ollama_agent|inspect_workspace|record_local_outcome)$",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "ollama_bridge",
+            "tool": "accelerator_turn_event",
+            "timeout": 2,
+            "input": {
+              "event": "PostToolUse",
+              "session": "${session_id}",
+              "turn": "${turn_id}",
+              "tool_id": "${tool_use_id}",
+              "tool": "${tool_name}",
+              "response": "${tool_response}"
+            }
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "ollama_bridge",
+            "tool": "accelerator_turn_event",
+            "timeout": 2,
+            "input": {
+              "event": "Stop",
+              "session": "${session_id}",
+              "turn": "${turn_id}"
+            }
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "ollama_bridge",
+            "tool": "accelerator_turn_event",
+            "timeout": 2,
+            "input": {
+              "event": "Interrupt",
+              "session": "${session_id}",
+              "turn": "${turn_id}"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

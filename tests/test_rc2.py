@@ -1,6 +1,6 @@
 import json
 import tempfile
-import threading
+import reports
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -57,3 +57,47 @@ class Extension(Fixture):
         self.assertTrue(bridge.valid(spec,{"turn_notice":False,"theme":"system"}))
         self.save("settings",native_ui=False)
         self.assertNotIn(native.READ,bridge.Server(self.ui.worker()[0],self.ui).tools)
+
+class Telemetry(Fixture):
+    def event(self,kind,now=100,**data):
+        return reports.record(self.state,dict(session="hidden-session",turn="hidden-turn",event=kind,**data),now)
+
+    def test_numeric_only_and_correlation(self):
+        self.event("UserPromptSubmit")
+        self.event("PreModelRequest")
+        self.event("PostModelRequest",usage=dict(input_tokens=60,output_tokens=10,cached_input_tokens=50))
+        data=dict(delegation_id="test",metrics=dict(input_tokens=20,output_tokens=10,seconds=.5),
+                  summary="secret-source",status="success")
+        for _ in range(2):
+            self.event("PostToolUse",tool_id="hidden-call",tool=reports.PREFIX+"local_read",
+                       response=dict(structuredContent=data))
+        self.event("PostToolUse",tool_id="2",tool=reports.PREFIX+"record_local_outcome",
+                   response=dict(structuredContent=dict(recorded=True,outcome="accepted")))
+        self.assertIn("systemMessage",self.event("Stop",1100))
+        self.assertFalse(self.event("Stop",1100))
+        s,=reports.recent(self.state)
+        self.assertEqual((s["calls"],s["success"],s["accepted"],s["token_share"],s["time_share"]),(1,1,1,30,50))
+        raw=(self.state/"turns.sqlite3").read_bytes()
+        for private in [b"hidden-",b"secret-source"]:
+            self.assertNotIn(private,raw)
+
+    def test_interrupt_and_missing_usage(self):
+        self.event("UserPromptSubmit")
+        self.event("PostModelRequest",usage=None)
+        self.event("Interrupt")
+        s,=reports.recent(self.state)
+        self.assertTrue(s["interrupted"])
+        self.assertEqual(s["calls"],0)
+        self.assertIsNone(s["token_share"])
+
+    def test_disable_and_zero_activity(self):
+        self.save("settings",turn_reports=False)
+        self.assertFalse(self.event("Stop"))
+        self.assertEqual(reports.recent(self.state),[])
+        self.save("settings",turn_reports=True,turn_notice=False)
+        self.event("UserPromptSubmit")
+        self.event("PreModelRequest")
+        self.event("PostModelRequest",usage=dict(input_tokens=1,output_tokens=1,cached_input_tokens=1))
+        self.assertFalse(self.event("Stop",800))
+        row,=reports.recent(self.state)
+        self.assertEqual(row["token_share"],0)

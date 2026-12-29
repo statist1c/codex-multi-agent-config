@@ -34,6 +34,8 @@ nav [aria-current=true]{color:var(--dark-text,#075b50);border-bottom-color:#14aa
 button:not(.primary):hover{background:var(--dark-border,#e2f5ec)}
 pre:not(:empty),#feedback:not(:empty){color:#12382d}
 .warn,.danger{color:var(--dark-text,#8f2820)}
+dialog{max-width:min(650px,86vw);width:100%;max-height:80vh;background:var(--dark-card,white);color:inherit;border:1px solid #769291;border-radius:16px;padding:24px;overflow:auto;overflow-wrap:anywhere}
+dialog::backdrop{background:#071d24aa}dialog .path{font-weight:bold;white-space:pre-wrap}dialog h2{margin-bottom:14px}
 </style></head>
 <body><main><header><svg class="symbol" width="48" height="48" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#087968"/><path d="M12 18l14 14-14 14M29 18l14 14-14 14" stroke="white" fill="none" stroke-width="6"/><path stroke="#baff89" stroke-width="5" d="M40 47h13"/></svg><div><h1>Codex Local Accelerator</h1><small>Smart Hybrid 2.5 · Local controls</small></div><div id="badge" class="end"></div></header>
 <nav></nav><div id="feedback" aria-live="polite">Connecting to the local bridge…</div><div id="sync" class="muted" role="status"></div><div id="pending" class="warn"></div><div id="view"></div>
@@ -101,19 +103,24 @@ async function run(action='refresh',changes={}){
  if(dirty&&action==='refresh'&&!confirm('Reload saved settings and discard unsaved changes?'))return;
  const request={action,changes,period,project,revision:state?.revision,ui:state?.ui};
  if(action==='update-options')request.options=state.updates.options;
+ if(['detect','detect-many'].includes(action))request.review_only=true;
  generation++;busy=true;
  const unlocked=[...document.querySelectorAll('button:enabled,input:enabled,select:enabled,textarea:enabled')];
  unlocked.forEach(e=>e.disabled=true);note('Working…');
  try{
-  const data=await send(request);
+  const reply=await send(request);
+  const data=reply.review?{...state,result:reply.review}:reply;
   if(!state&&tabs.includes(data.landing))tab=destination||data.landing;
   if(action==='recommendation'){data.recommendation=data.result;data.result='Review measured candidate below'}
   if(action==='usage'){data.limits=data.result;data.result='Observed account usage. Changes include unrelated work.'}
   if(action==='hardware'){
    data.sample=data.result;data.result='Device counters sampled at '+new Date().toLocaleTimeString()
   }
-  state=data;render();note(action==='detect'?'Detection complete':message(data.result));
- }catch(e){note(message(e.message),true)}
+  state=data;render();note(['detect','detect-many'].includes(action)?'Review the selected access scope.':message(data.result));
+ }catch(e){
+  const msg=message(e.message);note(msg,true);
+  const target=$('#review-error')||$('#feedback');target.textContent=msg;target.scrollIntoView({block:'center'})
+ }
  finally{busy=false;unlocked.forEach(e=>e.disabled=false)}
 }
 function node(parent,tag,text='',cls=''){
@@ -203,7 +210,7 @@ function persisted(s){
  for(const [k,v] of Object.entries(s.settings).sort())cell(box,k.replaceAll('_',' '),v===''?'Automatic':v);
 }
 async function poll(){
- if(!state||busy||polling||document.hidden)return;
+ if(!state||busy||polling||document.hidden||$('dialog[open]'))return;
  const at=generation;polling=true;
  try{
   const patch=await send({action:'poll',tab,period,project,revision:state.revision,ui:state.ui});
@@ -219,6 +226,7 @@ async function poll(){
   }else{
    const prior=state;state={...state,...patch};
    if(tab==='Activity')drawActivity(state.timeline);
+   if(tab==='Models')drawModels(state);
    if(tab==='Projects'){
     for(const item of state.projects){
      item.tasks=patch.project_ticks?.[item.id]??item.tasks;
@@ -332,14 +340,27 @@ function advanced(s,a){
 }
 function models(s){
  const a=section('Local model library');
- node(a,'p','Only installed Ollama models are listed. Inspect a model to verify local backing, tool support and capacity. No model downloads.','muted');
- if(!s.models.length)node(a,'p','Start Ollama or install a local tool model first.');
+ node(a,'div').id='models';drawModels(s)
+}
+function drawModels(s){
+ const box=$('#models');box.replaceChildren();
+ node(box,'p',s.version?'Ollama online · '+s.version:'Ollama offline · model state unavailable');
+ node(box,'small','Refresh only reads status. Authorized tasks load the selected model on demand. Activity reflects this accelerator. Other clients can also use Ollama.');
+ if(!s.version){button(box,'Start Server',()=>approve('Start managed Ollama?','start'));return}
+ if(!s.models.length)node(box,'p','No installed local model was reported.');
  for(const m of s.models){
-  const b=section(m),r=row(b);
-  node(r,'b',m===s.settings.model?'Selected coding model':'Alternative');
-  node(r,'span',s.loaded.includes(m)?'Loaded':'Unloaded','pill');
-  button(r,'Inspect compatibility',()=>run('model-info',{model:m}));
-  if(m!==s.settings.model)button(r,'Use for coding',()=>approve('Select '+m+' for future local work?','settings',{model:m}))
+  sep(box);node(box,'h2',m);
+  const r=row(box),loaded=s.loaded.includes(m),active=s.active_models?.includes(m),expiry=s.expirations?.[m];
+  node(r,'b',m===s.settings.model?'Selected · Installed':'Installed');
+  node(r,'span',active?'Active inference':loaded?'Loaded · no accelerator inference observed':'Unloaded','pill');
+  if(loaded)node(box,'small','Scheduled expiration · '+(expiry&&Number.isFinite(Date.parse(expiry))?new Date(expiry).toLocaleString():'Not reported'));
+  const actions=row(box);
+  button(actions,'Inspect compatibility',()=>run('model-info',{model:m}));
+  if(m!==s.settings.model)button(actions,'Use for coding',()=>approve('Select '+m+' for future local work?','settings',{model:m}));
+  {
+   const b=button(actions,loaded?'Unload Model':'Load Model',()=>approve((loaded?'Unload ':'Load ')+m+'? Other clients may be affected.',loaded?'free':'load',{model:m}));
+   b.disabled=!!active||!!s.tasks||!!s.slots||!loaded&&(!s.settings.enabled||s.settings.paused_inference||s.settings.performance==='gaming')
+  }
  }
 }
 function benchmarks(s){
@@ -420,7 +441,7 @@ let search='',filter='All',origin='All',hide=false;
 function projects(s){
  const a=section('Projects'),r=row(a),p=node(r,'input');
  p.placeholder='Absolute project directory';p.style.flex='1';p.value=s.cwd||'';
- const review=path=>{if(path)approve('Inspect manifests and test metadata once? No execution.\n'+path,'detect',{path})};
+ const review=path=>{if(path)approve('Inspect manifests, nested repository names and test metadata once? No execution.\n'+path,'detect',{path})};
  button(r,'Add Project Directory',()=>review(p.value),'primary');
  if(s.cwd)button(r,'Add Current Project',()=>review(s.cwd));
  button(r,'Refresh Projects',()=>run('discover'));
@@ -433,30 +454,57 @@ function projects(s){
    node(reviewBox,'small',reviewBox.children.length?'Review Permissions and overrides below. No settings changed.':'No flagged configurations in inspected projects.')
  });
  node(a,'p',s.discovery_status+' · Discovery grants no access. Moved folders need fresh approval.','muted');
- if(s.result?.fingerprint && s.result?.path){
-  const v=s.result,d=section('Review '+v.path);
-  node(d,'p',v.technologies.join(' · ')||'No recognized project metadata');
-  const grants=grid(d),picks=v.recommended.map(k=>[k,check(grants,k+' · '+v.reasons[k],true)]);
-  for(const [k,i] of picks)i.parentElement.title=s.profile_help[k];
-  if(!s.projects.some(x=>x.path===v.path))button(d,'Trust read access & approve selection',()=>{
-   const profiles=picks.filter(([,i])=>i.checked).map(([k])=>k);
-   approve('Trust for local read access?\n'+v.path+'\nSandboxed project execution · '+(profiles.join(', ')||'None'),'add',
-     {path:v.path,profiles,identity:v.identity,fingerprint:v.fingerprint})
-  },'primary')
+ if(s.result?.batch||s.result?.path&&s.result?.identity){
+  const v=s.result,d=node(a,'dialog');d.setAttribute('aria-label','Review project access');
+  node(d,'h2',v.batch?'Review read-only access':'Review project access');
+  node(d,'p','Access covers the entire selected folder and its subfolders. Local reports may enter your conversation. Write access stays off.');
+  node(d,'p','','warn').id='review-error';
+  if(v.batch){
+   for(const item of v.batch)node(d,'p',item.path,'path');
+   node(d,'p','No test execution or write permissions will be granted.');
+   button(d,'Authorize selected read-only folders',()=>approve('Grant read-only access to these folders?\n'+v.batch.map(x=>x.path).join('\n'),'authorize',{items:v.batch}),'primary')
+  }else{
+   node(d,'p',v.path,'path');
+   node(d,'p',v.technologies.join(' · ')||'No recognized project metadata. Check whether this conversation folder contains the actual source.');
+   if(v.repositories?.length){
+    node(d,'b','Prefer a narrower repository? Review one of these instead.');
+    for(const repo of v.repositories)button(d,repo,()=>review(repo),'path')
+   }
+   if(s.projects.some(x=>x.path===v.path)){
+    node(d,'p','Already registered. Use Permissions and overrides to change grants. Recommended tests · '+(v.recommended.join(', ')||'None'))
+   }else{
+    node(d,'p','Optional test execution · leave unchecked for read-only access. Tests run project code.');
+    const grants=grid(d),picks=v.recommended.map(k=>[k,check(grants,k+' · '+v.reasons[k],false)]);
+    for(const [k,i] of picks)i.parentElement.title=s.profile_help[k];
+    const grant=button(d,'Authorize read-only',()=>{
+     const profiles=picks.filter(([,i])=>i.checked).map(([k])=>k);
+     approve('Trust for local read access?\n'+v.path+'\nSandboxed project execution · '+(profiles.join(', ')||'None'),'add',
+      {path:v.path,profiles,identity:v.identity,fingerprint:v.fingerprint})
+    },'primary');
+    for(const [,i] of picks)i.onchange=()=>grant.textContent=picks.some(([,x])=>x.checked)?'Authorize read and selected tests':'Authorize read-only'
+   }
+  }
+  button(d,'Close review',()=>d.close());
+  d.onclose=()=>{if(d.isConnected){s.result=null;dirty=false;$('#pending').textContent='';d.remove()}};
+  d.showModal()
  }
  const bar=row(a),q=node(bar,'input');q.type='search';q.placeholder='Search by project or path';q.value=search;
  const f=select(bar,'Show',['All','Enabled','Disabled','Discovered','Recent'],filter),h=check(bar,'Hide unavailable',hide);
  const src=select(bar,'Source',['All','Current','Project','Thread','Archived','Observed','Configured','Registered','Cached'],origin);
- const commands=row(a),selected=new Set();
+ const commands=row(a),selected=new Set(),pendingReads=new Set();
+ const bulk=button(commands,'Review selected folders',()=>{
+  if(pendingReads.size>12||!pendingReads.size){note('Select 1–12 untrusted folders to review.',true);return}
+  approve('Check the identity of these folders for read-only access?\n'+[...pendingReads].join('\n'),'detect-many',{paths:[...pendingReads]})
+ });
  const toggle=(paths,enabled)=>{if(paths.length)run('toggle',{paths,enabled})};
  for(const value of [true,false])button(commands,value?'Enable selected':'Disable selected',()=>toggle([...selected],value));
  button(commands,'Disable all acceleration',()=>run('settings',{enabled:false}),'danger');
  const list=node($('#view'),'div'),now=Date.now()/1000;
  function draw(){
-  list.replaceChildren();selected.clear();search=q.value;filter=f.value;hide=h.checked;origin=src.value;
+  list.replaceChildren();selected.clear();pendingReads.clear();bulk.textContent='Review selected folders';search=q.value;filter=f.value;hide=h.checked;origin=src.value;
   for(const item of [...all].sort((a,b)=>Number(!!b.current)-Number(!!a.current)||(b.recent||0)-(a.recent||0))){
    if(origin!=='All'&&!item.source.split(' + ').includes(origin))continue;
-   if(!item.path.toLowerCase().includes(search.toLowerCase())||hide&&!item.available||
+   if(!(item.name+' '+item.path).toLowerCase().includes(search.toLowerCase())||hide&&!item.available||
       filter==='Enabled'&&!item.enabled||filter==='Disabled'&&(!item.id||!item.available||item.enabled)||filter==='Discovered'&&item.id||
       filter==='Recent'&&!(item.recent>now-604800))continue;
    const b=node(list,'section'),line=row(b);
@@ -468,7 +516,19 @@ function projects(s){
    node(line,'span',!item.available?'Unavailable':!item.id?'Untrusted':item.write?'Read + write':'Read only','pill '+(item.id?'green':''));
    node(b,'p',item.path,'path');
    node(b,'small',item.source+(item.recent?' · '+new Date(item.recent*1000).toLocaleDateString():''));
-   if(!item.id){if(item.available)button(line,'Review access',()=>review(item.path));continue}
+   if(!item.id){
+    if(item.conflict)node(b,'p',item.conflict,'warn');
+    else if(item.available){
+     const pick=check(line,'Bulk select for review',false);
+     pick.onchange=()=>{pick.checked?pendingReads.add(item.path):pendingReads.delete(item.path);bulk.textContent='Review selected folders · '+pendingReads.size};
+     button(line,'Review access',()=>review(item.path),'primary')
+    }else node(b,'p','Folder missing or unavailable. Open the source repository and refresh.','warn');
+    continue
+   }
+   node(line,'small',item.enabled&&s.settings.enabled?'Active':!s.settings.enabled?'Global acceleration off':'Project inactive');
+   const rename=node(b,'details');node(rename,'summary','Display name');
+   const label=node(node(rename,'label','Project nickname'),'input');label.value=item.name;label.maxLength=96;
+   button(rename,'Save display name',()=>run('rename',{path:item.path,name:label.value}));
    if(item.available){
     const sw=check(line,'Accelerate project',item.enabled);sw.parentElement.classList.add('end');
     sw.onchange=()=>{sw.checked=item.enabled;toggle([item.path],!item.enabled)};

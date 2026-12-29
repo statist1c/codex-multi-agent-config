@@ -1,11 +1,11 @@
 import json
 import tempfile
-import reports
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import manage
+import reports
 import control
 import native
 import panel
@@ -101,3 +101,44 @@ class Telemetry(Fixture):
         self.assertFalse(self.event("Stop",800))
         row,=reports.recent(self.state)
         self.assertEqual(row["token_share"],0)
+
+
+class Scopes(Fixture):
+    def test_scoped_approval(self):
+        import projects
+        outer=self.root/"conversation"
+        child=outer/"work"/"actual"
+        (child/".git").mkdir(parents=True)
+        other=self.root/"other"
+        other.mkdir()
+        a,b=[dict(path=str(x),identity=projects.identity(x)) for x in (child,other)]
+        self.assertIn(str(child),projects.repositories(outer,self.state))
+        with self.assertRaises(ValueError):
+            self.save("authorize",items=[a,{**b,"identity":"changed"}])
+        self.assertEqual(control.entries(control.load(self.state)[0]),[])
+        with self.assertRaisesRegex(ValueError,"overlap"):
+            self.save("authorize",items=[a,dict(path=str(outer),identity=projects.identity(outer))])
+        self.save("authorize",items=[a,b])
+        self.save("rename",path=str(child),name="Source")
+        values,_=control.load(self.state)
+        self.assertEqual(values["display_names"][str(child)],"Source")
+        self.assertEqual(len(control.entries(values)),2)
+        for row in control.entries(values):
+            self.assertFalse(row["write"])
+            self.assertEqual(values["profiles"][row["path"]],[])
+        self.assertRaises(ValueError,self.save,"authorize",items=[dict(a,write=True)])
+        self.assertRaises(ValueError,self.save,"rename",path=str(child),name="bad\nname")
+        self.assertIn("Contains",projects.conflict(outer,values))
+
+    def test_poll_reads_model_expiry_without_generation(self):
+        from unittest.mock import Mock
+        api=Mock()
+        api.models.return_value=["gpt-oss:20b"]
+        api.request.return_value={"models":[dict(name="gpt-oss:20b",expires_at="2030-01-01T00:00:00Z")]}
+        sample=self.ui.model_state(api,dict(active=[dict(model="gpt-oss:20b",stage="Generating")]))
+        self.assertEqual(sample["active_models"],sample["loaded"])
+        self.assertIn("gpt-oss:20b",sample["expirations"])
+        api.request.assert_called_once_with("ps")
+        api.generate.assert_not_called()
+        api.request.return_value={"models":[]}
+        self.assertEqual(self.ui.model_state(api,dict(active=[]))["loaded"],[])

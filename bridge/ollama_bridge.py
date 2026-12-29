@@ -21,7 +21,8 @@ import checks
 from local import statistics
 from worker import Worker, CATEGORIES
 
-INFO = {"name": "ollama-bridge", "version": control.VERSIONS["bridge"]}
+INFO = {"name": "ollama-bridge", "version": control.VERSIONS["bridge"],
+        "icons":[{"mimeType":"image/svg+xml","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTYiIGZpbGw9IiMwODc5NjgiLz48cGF0aCBkPSJNMTIgMThsMTQgMTQtMTQgMTRNMjkgMThsMTQgMTQtMTQgMTQiIHN0cm9rZT0id2hpdGUiIGZpbGw9Im5vbmUiIHN0cm9rZS13aWR0aD0iNiIvPjxwYXRoIHN0cm9rZT0iI2JhZmY4OSIgc3Ryb2tlLXdpZHRoPSI1IiBkPSJNNDAgNDdoMTMiLz48L3N2Zz4="}]}
 MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 VERSION_KEY = "io.modelcontextprotocol/protocolVersion"

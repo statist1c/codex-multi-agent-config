@@ -180,6 +180,14 @@ def edit(state, values, action, changes):
         return
     if not isinstance(changes, dict):
         raise ValueError("Invalid change")
+    if action=="authorize":
+        batch=changes.get("items")
+        if (set(changes)!={"items"} or not isinstance(batch,list) or not 1<=len(batch)<=12
+                or any(not isinstance(item,dict) or set(item)!={"path","identity"} for item in batch)):
+            raise ValueError("Review up to twelve separate read-only folders.")
+        for item in batch:
+            edit(state,values,"add",item)
+        return
     rows = entries(values)
     grants = values.setdefault("profiles", {})
     prefs = values.setdefault("project_settings", {})
@@ -205,8 +213,11 @@ def edit(state, values, action, changes):
         if row or set(changes) - {"path","profiles","fingerprint","identity"}:
             raise ValueError("Choose a new project")
         root = projects.workspace(path)
-        if any(root.is_relative_to(Path(r["path"])) or Path(r["path"]).is_relative_to(root) for r in rows):
-            raise ValueError("Trusted workspaces must not overlap")
+        if not projects.candidate(str(root),state):
+            raise ValueError("Choose an individual project outside sensitive locations")
+        conflict=projects.conflict(root,values)
+        if conflict:
+            raise ValueError("Trusted workspaces must not overlap. "+conflict)
         path = str(root)
         values.get("indexes",{}).pop(path,None)
         row = dict(path=path, write=False)
@@ -223,6 +234,12 @@ def edit(state, values, action, changes):
         policies[path] = dict(mode="auto",fingerprint=report["fingerprint"],denied=[])
     elif not row:
         raise ValueError("Unknown project")
+    elif action=="rename":
+        name=changes.get("name")
+        if set(changes)!={"path","name"} or not isinstance(name,str) or len(name)>96 or not all(c.isprintable() for c in name):
+            raise ValueError("Use up to 96 printable characters for this display name")
+        values.setdefault("display_names",{})[path]=name.strip()
+        return
     elif action=="index":
         if (set(changes)!={"path","enabled"} or type(changes["enabled"]) is not bool
                 or changes["enabled"] and (not available_for_index(values,path))):
@@ -233,7 +250,7 @@ def edit(state, values, action, changes):
     elif action == "remove":
         values.get("indexes",{}).pop(path,None)
         rows.remove(row)
-        for group in (grants,prefs,policies,ids):
+        for group in (grants,prefs,policies,ids,values.get("display_names",{})):
             group.pop(path,None)
     elif action == "project":
         required = {"path", "enabled", "write", "profiles", "overrides"}

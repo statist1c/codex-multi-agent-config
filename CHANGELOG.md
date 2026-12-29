@@ -1,4 +1,6 @@
-# Codex Local Accelerator 2.5.0 · Unreleased
+# Codex Local Accelerator 2.5.0-rc.1 · Release candidate
+
+- Added local dashboard refresh, last-tab restoration, installed component details and persisted settings. Update checks honor the interval and gate download and installation. See [RC setup and acceptance](docs/rc1.md).
 
 - Added local_read for no-shell inference and exact inspection, bounded line ranges and explicit handling of incomplete results.
 - Combined formal project roots and indexed conversation directories. Added source filtering, availability counts, last refresh, archived opt-in and legacy grant review.

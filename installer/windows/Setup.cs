@@ -11,7 +11,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Codex Local Accelerator")]
 [assembly: AssemblyCompany("statist1c")]
-[assembly: AssemblyVersion("PRODUCT_VERSION.0")]
+[assembly: AssemblyVersion("ASSEMBLY_VERSION.0")]
+[assembly: AssemblyInformationalVersion("PRODUCT_VERSION")]
 
 class Wizard : Form {
     const string NameText = "Codex Local Accelerator";

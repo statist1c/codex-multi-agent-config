@@ -137,6 +137,36 @@ class Placement(Cases):
         with self.assertRaises(ValueError):
             control.admission(w.values)
 
+    @patch("panel.updates.schedule")
+    @patch("panel.hardware",return_value={"ram_mib":1024})
+    @patch("panel.service.online",return_value=None)
+    def test_dashboard_delta_and_reopen(self, online, hardware, schedule):
+        self.save("settings",discovery=False,tools=False,timeout=420)
+        self.save("add",path=self.path)
+        before=self.ui.snapshot()
+        self.assertEqual(before["projects"][0]["effective_settings"]["tools"],False)
+        self.assertEqual(before["settings"]["timeout"],420)
+        req=dict(action="poll",revision=before["revision"])
+        with patch.object(self.ui,"snapshot",side_effect=AssertionError("unexpected full refresh")):
+            for tab,field in [("Overview","hardware"),("Hardware","tasks"),("Settings","installed"),
+                              ("Statistics","stats"),("Maintenance","updates"),("Activity","timeline"),
+                              ("Projects","project_ticks")]:
+                delta=self.ui.perform(dict(req,tab=tab))
+                self.assertIn(field,delta)
+                self.assertNotIn("models",delta)
+        self.assertEqual(schedule.call_count,8)
+        self.assertEqual(hardware.call_count,3)
+        remember=dict(action="remember-tab",tab="Settings")
+        self.assertRaises(ValueError,self.ui.perform,remember,embedded=True)
+        self.ui.perform(dict(remember,ui=self.ui.ui_key),embedded=True)
+        self.assertRaises(ValueError,self.ui.perform,dict(remember,tab="../config.toml"))
+        self.assertEqual(panel.Panel(self.state).snapshot()["landing"],"Settings")
+        self.save("settings",timeout=421)
+        current=self.ui.perform(dict(req,tab="Settings"))["snapshot"]
+        self.assertEqual(current["settings"]["timeout"],421)
+        with self.assertRaisesRegex(ValueError,"Stale settings"):
+            self.ui.perform(dict(req,action="settings",changes={"timeout":300}))
+
     def test_advanced_settings(self):
         for k,bad in [("host","https://example.com"),("models_dir","relative"),("codex","other"),
                       ("windows_sandbox","none"),("refresh",0),("cpu",1)]:

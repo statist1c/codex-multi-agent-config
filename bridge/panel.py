@@ -17,6 +17,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import control
+from storage import encode, replace
 import profiles
 import projects
 import outcomes
@@ -30,12 +31,13 @@ from worker import Worker
 
 RESOURCE = dict(uri="ui://accelerator/dashboard-v2.html", name="Local Accelerator",
                 mimeType="text/html;profile=mcp-app")
-POLICY = {"local-first":"Use local_read first for exact work and routine drafts or summaries. Verify.","smart": "Use deterministic tools for exact work and local inference for substantial routine work.",
+POLICY = {"local-first":"Before shell, use local_read for searches and log totals, or task + source_files for tests, code, summaries and translations. Verify once.","smart": "Use deterministic tools for exact work and local inference for substantial routine work.",
           "auto": "Use local_read for exact data and bounded routine work. Verify.",
           "cloud": "Cloud Only. Deterministic local checks allowed, local inference disabled.",
           "hybrid": "Prefer the primary model. Use local fallback when requested or constrained.",
           "max": "Prefer local processing for all suitable routine work. Verify the result."}
 STARTED = int(time.time())
+TABS = ("Overview","Projects","Activity","Settings","Statistics","Hardware","Models","Benchmarks","Maintenance")
 
 
 def html():
@@ -97,7 +99,7 @@ class Panel:
     def __init__(self, state, plugin=None):
         self.state, self.plugin = control.safe_dir(state), plugin
         self.last_error = None
-        self.checked = False
+        self.landing = None
         self.refresh_after = 0
         self.ui_key = secrets.token_urlsafe(32)
 
@@ -134,29 +136,71 @@ class Panel:
                 data.update(enabled=False, policy="Skip local work in this project.")
         return data
 
+    def components(self):
+        state=self.state
+        installed=json.loads(control.read(state/"installed.json") or b"{}")
+        registration=("Plugin" if control.registered(state,True) else
+                      "Standalone" if control.registered(state,False) else "Inactive or conflicting")
+        versions=installed.get("versions",{})
+        return dict(installation=registration,installed=versions,
+                    restart=bool(versions and versions.get("bridge")!=control.VERSIONS["bridge"]),
+                    routing="AGENTS.md" in installed.get("blocks",{}),
+                    tray=shortcuts.running(state),tray_login=(state/"tray.json").exists(),
+                    login=(state/"login.json").exists(),shortcuts=(state/"shortcuts.json").exists())
+
+    def poll(self, request, cwd, w, revision):
+        """Refresh only visible data. Never load a model or execute a project test."""
+        tab=request.get("tab")
+        if tab not in TABS:
+            raise ValueError("Unknown panel tab")
+        period,project=request.get("period","all"),request.get("project")
+        state=self.state
+        if request.get("revision")!=revision or (tab=="Projects" and
+                w.values.get("discovery",True) and time.monotonic()>=self.refresh_after):
+            return dict(snapshot=self.snapshot(cwd,period,project))
+        updates.schedule(state)
+        data=dict(updates=updates.status(state))
+        if tab=="Activity":
+            data.update(timeline=outcomes.timeline(state))
+        elif tab=="Statistics":
+            data.update(stats=usage(state,period,project))
+        elif tab=="Projects":
+            data.update(project_ticks={control.project_id(root): usage(state,period,control.project_id(root))["delegations"]
+                                       for root in w.projects})
+        if tab in ("Settings","Overview","Maintenance"):
+            data.update(self.components())
+        if tab in ("Overview","Hardware","Maintenance"):
+            data.update(tasks=activity(state,"task"),slots=activity(state))
+        if tab in ("Overview","Hardware"):
+            version=service.online(w.api)
+            data.update(hardware=hardware(),version=version,owner=service.ownership(state,w.api),
+                        paused=(state/"paused").exists(),resident=False,loaded=[],loaded_context=None,
+                        size_bytes=None,vram_bytes=None,cpu_offload=None)
+            if version:
+                data.update(loaded=[item.get("name") for item in w.api.request("ps")["models"]])
+                data.update(w.api.residency(w.model))
+        return data
+
     def snapshot(self, cwd=None, period="all", project=None):
         w, rev = self.worker()
-        if not self.checked:
-            self.checked = True
-            updates.schedule(self.state)
+        updates.schedule(self.state)
         values = {**control.DEFAULTS, **w.values}
         for key in ("models_dir","codex"):
             values[key]=values.get(key) or ""
-        values["windows_sandbox"]=w.windows_sandbox
+        values.update(windows_sandbox=w.windows_sandbox,context=w.context,tools=w.tools,
+                      reasoning=w.reasoning,model=w.model)
         if "mode" not in w.values:
             values["mode"]="smart"
         state, api = self.state, w.api
         version = service.online(api)
+        landing=self.landing or (control.read(state/"dashboard-tab") or b"").decode("ascii","ignore")
         data = dict(updates=updates.status(state), versions=control.VERSIONS, revision=rev, endpoint=api.url, version=version, paused=(state/"paused").exists(),
                     owner=service.ownership(state, api), models=[], loaded=[], cwd=cwd,
                     hardware=hardware(), error=self.last_error, slots=activity(state), tasks=activity(state, "task"),
-                    routing="AGENTS.md" in json.loads(control.read(state/"installed.json") or b"{}").get("blocks",{}),
-                    tray=shortcuts.running(state),tray_login=(state/"tray.json").exists(),
-                    login=(state/"login.json").exists(), shortcuts=(state/"shortcuts.json").exists(),
+                    landing=landing if landing in TABS else "Overview", **self.components(),
                     windows=WINDOWS,defaults={k:control.DEFAULTS[k] for k in control.GLOBAL},
                     previous=values.get("previous_preferences",{}),settings={k: values[k] for k in control.GLOBAL},
                     sandbox=w.windows_sandbox, profiles=list(profiles.PROFILES),
-                    installation="Plugin" if control.registered(state, True) else "Standalone",
                     stats=usage(state, period, project), projects=[])
         if version:
             data.update(models=api.models(), loaded=[item.get("name") for item in api.request("ps")["models"]],
@@ -222,6 +266,7 @@ class Panel:
             data["projects"].append(dict(id=key,path=str(root),name=root.name,write=row.get("write",False),
                 indexed=bool(values.get("indexes",{}).get(str(root))),available=trusted,current=record.get("current",False),legacy=profiles.legacy(prefs,selection,report),source=record.get("source","Registered"),recent=record.get("recent"),
                 enabled=enabled and trusted, overrides=prefs, profiles=selection["approved"],
+                effective_settings={k:prefs.get(k,values[k]) for k in sorted(control.OVERRIDES)},
                 tasks=usage(state,period,key)["delegations"],**(report or dict(recommended=[],technologies=[],reasons={},fingerprint=None)),**selection))
         for root,entry in found.items():
             data["discovered"].append(dict(entry,name=root.name,available=projects.available(root,{})))
@@ -290,6 +335,18 @@ class Panel:
         w, revision = self.worker()
         result = None
         try:
+            if action=="poll":
+                return self.poll(request,cwd,w,revision)
+            if action=="remember-tab":
+                if embedded and not secrets.compare_digest(str(request.get("ui","")).encode(),self.ui_key.encode()):
+                    raise ValueError("Open the interactive panel first")
+                tab=request.get("tab")
+                if tab not in TABS:
+                    raise ValueError("Unknown panel tab")
+                path=self.state/"dashboard-tab"
+                if control.read(path)!=tab.encode():
+                    replace(path,tab.encode())
+                return dict(landing=tab)
             if action=="activity":
                 return dict(timeline=outcomes.timeline(self.state))
             if action=="discover":
@@ -369,7 +426,7 @@ class Panel:
                         raise ValueError("Project disabled or unavailable")
                     result=dict(path=str(root),identity=projects.identity(root),**profiles.detect(root))
                 elif action.startswith("update-"):
-                    result = updates.command(self.state, action, changes)
+                    result = updates.command(self.state, action, changes, expected_options=request.get("options"))
                 elif action=="retention":
                     from local import integer
                     import sqlite3,contextlib
@@ -389,7 +446,6 @@ class Panel:
                     outcomes.reset(self.state)
                     result = "Earlier history excluded from routing."
                 elif action == "export":
-                    from storage import encode, replace
                     summary = usage(self.state)
                     data = {k:v for k,v in summary.items() if type(v) in (float,int)}
                     replace(self.state/"usage-summary.json", encode(data))
@@ -483,6 +539,10 @@ def browser(panel, cwd=None, *, block=False, launch=webbrowser.open):
                 if not 0 < n <= 16384:
                     return self.send_error(413)
                 result = panel.perform(json.loads(self.rfile.read(n)), cwd)
+            except json.JSONDecodeError:
+                result = {"failure": "Unreadable settings or service response. Check diagnostics and repair if necessary."}
+            except BlockingIOError:
+                result = {"failure": "Another operation is running. Wait for it to finish."}
             except ValueError as exc:
                 result = {"failure": str(exc)}
             except Exception:

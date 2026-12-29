@@ -1,4 +1,6 @@
-# Codex Local Accelerator 2.5.0 candidate
+# Codex Local Accelerator 2.5.0-rc.1
+
+[Start here for installation, refresh behavior and remaining checks](rc1.md).
 
 This is an unsigned development build. Keep the published recovery installer. Do not use the candidate as a stable replacement yet. [Measurements and limitations](validation-25.md) · [Signing](signing.md) · [Published 2.4 instructions](unified.md).
 

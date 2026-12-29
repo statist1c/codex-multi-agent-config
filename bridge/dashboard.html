@@ -36,7 +36,7 @@ pre:not(:empty),#feedback:not(:empty){color:#12382d}
 .warn,.danger{color:var(--dark-text,#8f2820)}
 </style></head>
 <body><main><header><svg class="symbol" width="48" height="48" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#087968"/><path d="M12 18l14 14-14 14M29 18l14 14-14 14" stroke="white" fill="none" stroke-width="6"/><path stroke="#baff89" stroke-width="5" d="M40 47h13"/></svg><div><h1>Codex Local Accelerator</h1><small>Smart Hybrid 2.5 · Local controls</small></div><div id="badge" class="end"></div></header>
-<nav></nav><div id="feedback" aria-live="polite">Connecting to the local bridge…</div><div id="view"></div>
+<nav></nav><div id="feedback" aria-live="polite">Connecting to the local bridge…</div><div id="sync" class="muted" role="status"></div><div id="pending" class="warn"></div><div id="view"></div>
 <footer>Local inference via Ollama · Tool results shared with your primary model may enter the cloud conversation.</footer>
 </main><script>
 'use strict';
@@ -53,32 +53,68 @@ function rpc(method,params){
  });
 }
 function note(msg,error=false){$('#feedback').className=error?'error':'';$('#feedback').textContent=msg||''}
+function message(value){
+ if(typeof value==='string'){
+  if(/^\s*[{[]/.test(value)){try{return message(JSON.parse(value))}catch{return 'Unreadable response. Check diagnostics.'}}
+  return value
+ }
+ if(value?.error||value?.failure)return message(value.error||value.failure);
+ if(value?.message)return message(value.message);
+ if(typeof value==='object'&&value)return Object.entries(value).map(([k,v])=>k.replaceAll('_',' ')+' · '+message(v)).join('\n');
+ return String(value??'')
+}
 function receive(result){
  const data=result?._meta?.dashboard;
- if(!data)throw Error(result?.content?.[0]?.text||'No UI data. Ask Codex to open the local panel.');
+ if(!data)throw Error(message(result?.content?.[0]?.text)||'No UI data. Reopen the panel.');
  return data
+}
+let dirty=false,generation=0,polling=false,remember=Promise.resolve();
+function changed(){
+ dirty=true;
+ $('#pending').textContent='Unsaved changes. Apply them before switching tabs.';
+}
+$('#view').addEventListener('input',e=>{
+ if(e.target.readOnly||e.target.type==='search'||!['Settings','Projects','Hardware','Maintenance','Statistics'].includes(tab))return;
+ if(tab==='Statistics'&&e.target.type!=='number')return;
+ if(tab==='Projects'&&!e.target.closest('details')&&e.target.type!=='text'&&!e.target.closest('label')?.textContent.includes('Bulk select'))return;
+ changed()
+});
+async function send(request){
+ if(embedded)return receive(await rpc('tools/call',{name:'accelerator_panel_action',arguments:{request:JSON.stringify(request),...(state?.cwd?{cwd:state.cwd}:{})}}));
+ const r=await fetch('/action',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(request)});
+ if(!r.ok)throw Error('Access expired. Reopen the panel.');
+ const data=await r.json();
+ if(data.failure)throw Error(message(data.failure));
+ return data
+}
+function switchTab(t){
+ if(busy||t===tab)return;
+ if(dirty&&!confirm('Discard unapplied changes and switch tabs?'))return;
+ generation++;tab=t;note('');render();
+ const request={action:'remember-tab',tab,ui:state.ui};
+ remember=remember.then(()=>send(request)).catch(()=>note('Tab preference could not be saved.',true));
+ if(t==='Projects'&&state.settings.discovery)run('discover');
+ else poll()
 }
 async function run(action='refresh',changes={}){
  if(busy)return;
+ if(dirty&&action==='refresh'&&!confirm('Reload saved settings and discard unsaved changes?'))return;
  const request={action,changes,period,project,revision:state?.revision,ui:state?.ui};
- busy=true;document.querySelectorAll('button,input,select').forEach(e=>e.disabled=true);note('Working…');
+ if(action==='update-options')request.options=state.updates.options;
+ generation++;busy=true;
+ const unlocked=[...document.querySelectorAll('button:enabled,input:enabled,select:enabled,textarea:enabled')];
+ unlocked.forEach(e=>e.disabled=true);note('Working…');
  try{
-  let data;
-  if(embedded)data=receive(await rpc('tools/call',{name:'accelerator_panel_action',arguments:{request:JSON.stringify(request),...(state.cwd?{cwd:state.cwd}:{})}}));
-  else {
-   const r=await fetch('/action',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(request)});
-   if(!r.ok)throw Error('Access expired. Reopen the panel.');
-   data=await r.json()
-  }
-  if(data.failure)throw Error(data.failure);
+  const data=await send(request);
+  if(!state&&tabs.includes(data.landing))tab=data.landing;
   if(action==='recommendation'){data.recommendation=data.result;data.result='Review measured candidate below'}
   if(action==='usage'){data.limits=data.result;data.result='Observed account usage. Changes include unrelated work.'}
   if(action==='hardware'){
    data.sample=data.result;data.result='Device counters sampled at '+new Date().toLocaleTimeString()
   }
-  state=data;render();note(action==='detect'?'Detection complete':typeof data.result==='object'&&data.result?JSON.stringify(data.result,null,2):data.result||'');
- }catch(e){if(state)render();note(e.message+' Refresh to check the latest state.',true)}
- finally{busy=false;document.querySelectorAll('button,input,select').forEach(e=>e.disabled=false)}
+  state=data;render();note(action==='detect'?'Detection complete':message(data.result));
+ }catch(e){note(message(e.message),true)}
+ finally{busy=false;unlocked.forEach(e=>e.disabled=false)}
 }
 function node(parent,tag,text='',cls=''){
  const e=document.createElement(tag);e.className=cls;e.textContent=text;parent.append(e);return e
@@ -101,10 +137,12 @@ function approve(message,action,changes={}){
  if(embedded||confirm(message))run(action,changes)
 }
 function render(){
+ dirty=false;$('#pending').textContent='';$('#sync').textContent='';
+
  const s=state;document.documentElement.dataset.theme=s.settings.theme;$('#badge').textContent='';node($('#badge'),'span',s.settings.enabled?'Acceleration on':'Acceleration off','pill '+(s.settings.enabled?'green':''));
- $('nav').replaceChildren();for(const t of tabs)button($('nav'),t,()=>{tab=t;note('');render();if(t==='Projects'&&state.settings.discovery)run('discover')}).setAttribute('aria-current',tab===t);
+ $('nav').replaceChildren();for(const t of tabs)button($('nav'),t,()=>switchTab(t)).setAttribute('aria-current',tab===t);
  $('#view').replaceChildren();
- if(s.updates.options.notify&&s.updates.result.available)node($('#view'),'p','A release is available. Review Maintenance.');
+ node($('#view'),'div').id='notice';notice(s);
  if(s.interrupted)node($('#view'),'p',s.interrupted+' interrupted publications. Inspect staging files and publication records before editing.','warn');
  if(s.error)node($('#view'),'p','Last error · '+s.error,'warn');
  ({Overview:overview,Projects:projects,Activity:activity,Settings:settings,Statistics:stats,Hardware:hardware,Models:models,Benchmarks:benchmarks,Maintenance:maintenance})[tab](s)
@@ -141,18 +179,71 @@ function drawActivity(t){
   node(recent,'p',text)
  }
 }
-async function poll(){
- if(!state||busy||document.hidden||tab!=='Activity')return;
- busy=true;
- try{
-  const request={action:'activity'};
-  const data=embedded?receive(await rpc('tools/call',{name:'accelerator_panel_action',arguments:{request:JSON.stringify(request)}})):
-    await (await fetch('/action',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(request)})).json();
-  if(data.timeline){state.timeline=data.timeline;drawActivity(data.timeline)}
- }catch(e){note('Live refresh unavailable. Reopen the panel.',true)}finally{busy=false}
+function notice(s){
+ $('#notice').textContent=s.updates.options.notify&&s.updates.result.available?'Version '+s.updates.result.latest+' is available. Review Maintenance.':''
 }
-async function pulse(){await poll();setTimeout(pulse,1000*(state?.settings.refresh||5))}
-setTimeout(pulse,3000)
+function componentInfo(s){
+ const el=$('#components');if(!el)return;
+ el.replaceChildren();
+ const g=grid(el),installed=s.installed||{};
+ for(const k of ['product','bridge','plugin','installer'])cell(g,'Installed '+k,installed[k]||'Not recorded');
+ cell(g,'This dashboard bridge',s.versions.bridge);
+ cell(g,'Plugin registration',s.installation);
+ cell(g,'Host adapter',embedded&&s.installation==='Plugin'?s.versions.plugin:'Running Desktop version unknown');
+ cell(g,'Managed routing',s.routing?'Enabled':'Off');
+ node(el,'p',s.restart?'Installed bridge changed. Close this panel and reopen Codex.':'Reopen Codex after installing or changing registration. Routing changes apply to new chats. Host approval choices are private to Codex.',s.restart?'warn':'muted')
+}
+function components(s,parent){node(parent,'div').id='components';componentInfo(s)}
+function persisted(s){
+ const box=$('#persisted');if(!box)return;
+ box.replaceChildren();
+ for(const [k,v] of Object.entries(s.settings).sort())cell(box,k.replaceAll('_',' '),v===''?'Automatic':v);
+}
+async function poll(){
+ if(!state||busy||polling||document.hidden)return;
+ const at=generation;polling=true;
+ try{
+  const patch=await send({action:'poll',tab,period,project,revision:state.revision,ui:state.ui});
+  if(at!==generation||busy)return;
+  const next=patch.snapshot;
+  if(next){
+   if(dirty||$('#view input:focus,#view textarea:focus,#view select:focus')){
+    persisted(next);componentInfo(next);
+    $('#pending').textContent='Saved data changed. Your edits are still here. Review persisted values and reload before applying conflicting changes.';
+   }else{
+    state={...next,ui:patch.ui||state.ui};render()
+   }
+  }else{
+   const prior=state;state={...state,...patch};
+   if(tab==='Activity')drawActivity(state.timeline);
+   if(tab==='Projects'){
+    for(const item of state.projects){
+     item.tasks=patch.project_ticks?.[item.id]??item.tasks;
+     const count=document.getElementById('tasks-'+item.id);if(count)count.textContent=item.tasks+' tasks';
+    }
+   }
+   if(tab==='Maintenance'){
+    if(JSON.stringify(state.updates.options)!==JSON.stringify(prior.updates.options)){
+     if(!dirty)render();
+     else $('#pending').textContent='Update preferences changed elsewhere. Reload before saving.'
+    }
+    drawUpdates(state)
+   }
+   if(tab==='Hardware')hardwareCells(state);
+   if(tab==='Settings'&&!dirty&&['routing','tray','tray_login','login','shortcuts','installation'].some(k=>state[k]!==prior[k]))render();
+   if((tab==='Overview'||tab==='Statistics'&&!dirty)&&!$('#view input:focus,#view select:focus')){
+    const open=[...document.querySelectorAll('details')].map(d=>d.open);
+    render();document.querySelectorAll('details').forEach((d,i)=>d.open=!!open[i])
+   }
+   componentInfo(state);notice(state)
+  }
+  $('#sync').textContent='Refreshed locally · '+new Date().toLocaleTimeString()
+ }catch(e){$('#sync').textContent='Refresh unavailable · '+message(e.message)}
+ finally{polling=false}
+}
+async function pulse(){await poll();setTimeout(pulse,state?.updates.busy?1000:1000*(state?.settings.refresh||5))}
+setTimeout(pulse,2500);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()});
 function performanceControls(s,parent){
  const names={'local-first':'Local-First',smart:'Smart Hybrid','cloud-first':'Cloud First','cloud-only':'Cloud Only',auto:'Intelligent Auto',balanced:'Balanced',savings:'Maximum Savings',quality:'Maximum Quality',gaming:'Gaming',battery:'Battery Saver',custom:'Custom'};
  node(parent,'p','Performance · '+names[s.settings.performance]+(s.settings.performance==='gaming'?' · Local inference paused':''),'muted');
@@ -188,7 +279,7 @@ function overview(s){
  cell(m,'GPU residency · CPU offload',s.size_bytes&&s.vram_bytes!=null?Math.round(s.vram_bytes*100/s.size_bytes)+'% · '+(s.cpu_offload?'Yes':'No'):'—');
  node(b,'p',h.recommendation,'muted');
  const t=section(s.installation+' · '+s.sandbox);node(t,'p',s.projects.length?'Review project access and local usage in the tabs above.':'Add a trusted folder in Projects. New folders begin read-only.','muted');sep(t);
- const f=row(t);button(f,'View Logs',()=>run('logs'));button(f,'Run Diagnostics',()=>run('diagnostics'));button(f,'Run Benchmark',()=>{tab='Benchmarks';render()});
+ components(s,t);const f=row(t);button(f,'View Logs',()=>run('logs'));button(f,'Run Diagnostics',()=>run('diagnostics'));button(f,'Run Benchmark',()=>switchTab('Benchmarks'));
 }
 const modes=[['auto','Auto · recommended'],['local-first','Local-First'],['smart','Smart Hybrid'],['max','Maximum Savings'],['hybrid','Cloud First'],['cloud','Cloud Only']],levels=['auto','low','medium','high'];
 function fields(g,v,local){
@@ -291,7 +382,11 @@ function benchmarks(s){
 function settings(s){
  const v=s.settings,a=section('Acceleration defaults'),g=grid(a),read=fields(g,v,false);
  node(a,'p','Host permissions · In Codex, review the tool prompt. If offered, remember only get_accelerator_status, local_read and record_local_outcome for your trusted server. Keep tests, writes and management separate. Start a fresh conversation after policy changes.','muted');
- const theme=select(g,'Appearance',['system','dark','light'],v.theme),interval=number(g,'Refresh activity · seconds',v.refresh),timeout=number(g,'Worker timeout · seconds',v.timeout);
+ components(s,a);
+ const saved=node(a,'details');node(saved,'summary','Effective persisted settings');grid(saved).id='persisted';persisted(s);
+ button(saved,'Reload saved settings',()=>run());
+ node(saved,'p','New requests use saved values. Restart managed Ollama for capacity, idle or CPU-only changes. Existing work keeps its current settings.','muted');
+ const theme=select(g,'Appearance',['system','dark','light'],v.theme),interval=number(g,'Refresh dashboard · seconds',v.refresh),timeout=number(g,'Worker timeout · seconds',v.timeout);
  node(a,'p','Auto uses local performance evidence. Local-First prefers bounded local processing with no shell when you supply files. Smart Hybrid prioritizes routine local work. Maximum Savings prefers more local work. Cloud First uses local fallback. Cloud Only permits deterministic tools and blocks model inference.','muted');
  const cap=number(g,'Discovery limit · 100–5000',v.discovery_limit),wait=number(g,'Seconds per host list · 3–30',v.discovery_timeout);
  const model=select(g,'Local model',[...new Set([v.model,...s.models])],v.model);
@@ -299,7 +394,7 @@ function settings(s){
  node(a,'p','Auto can reuse an already loaded alternate after a passing complete benchmark. The preferred model remains the default. Explicit model and reasoning choices take priority.','muted');
  const workers=number(g,'Worker limit · 1–8',v.workers),ttl=number(g,'Keep alive · 1–3600 seconds',v.keep_alive);
  sep(a);const r=grid(a),toggles={};
- for(const [k,l] of Object.entries({auto_model:'Auto · reuse verified resident alternate',enabled:'Enable accelerator',discovery:'Discover Codex projects',discover_archived:'Include archived thread folders',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle',release_disable:'Free model on global disable'}))toggles[k]=check(r,l,v[k]);
+ for(const [k,l] of Object.entries({auto_model:'Auto · reuse verified resident alternate',paused_inference:'Pause local inference',enabled:'Enable accelerator',discovery:'Discover Codex projects',discover_archived:'Include archived thread folders',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle',release_disable:'Free model on global disable'}))toggles[k]=check(r,l,v[k]);
  node(a,'p','Keep one worker on a 16 GB GPU. Restart managed Ollama for serving capacity and default idle changes. Cache use requires an explicit named session.','muted');sep(a);
  button(a,'Save Settings',()=>{
   let changes={...read(),theme:theme.value,alternate_model:alternate.value,discovery_limit:+cap.value,discovery_timeout:+wait.value,refresh:+interval.value,timeout:+timeout.value,model:model.value,workers:Number(workers.value),keep_alive:Number(ttl.value)};
@@ -376,7 +471,9 @@ function projects(s){
     sw.onchange=()=>{sw.checked=item.enabled;toggle([item.path],!item.enabled)};
    }
    const visible=item.available&&item.enabled&&s.settings.enabled;
-   node(b,'p',(visible?(item.technologies.join(' · ')||'Unknown type'):'Inactive')+' · '+item.tasks+' tasks · '+(modes.find(([k])=>k===(item.overrides.mode||s.settings.mode))?.[1]||'Use global default'));
+   const desc=node(b,'p',(visible?(item.technologies.join(' · ')||'Unknown type'):'Inactive')+' · ');
+   node(desc,'span',item.tasks+' tasks').id='tasks-'+item.id;
+   node(b,'small','Effective when active · '+Object.entries(item.effective_settings).map(([k,v])=>k+' '+v+(Object.hasOwn(item.overrides,k)?' (override)':'')).join(' · '));
    if(visible)node(b,'p','Recommended · '+(item.recommended.join(', ')||'None')+'   /   Effective · '+(item.effective.join(', ')||'None'),'muted');
    if(item.available){
     const ix=check(b,'Local context index · refresh on demand',item.indexed);
@@ -398,7 +495,7 @@ function projects(s){
     });
     const buttons=row(d);
     button(buttons,'Detect Again',()=>run('detect',{path:item.path}));
-    button(buttons,'Apply Recommended Profiles',()=>{mode.value='auto';for(const [k,i] of picks)i.checked=item.recommended.includes(k)&&!item.denied.includes(k)});
+    button(buttons,'Apply Recommended Profiles',()=>{changed();mode.value='auto';for(const [k,i] of picks)i.checked=item.recommended.includes(k)&&!item.denied.includes(k)});
     button(buttons,'Save Project',()=>{
      const profiles=picks.filter(([,i])=>i.checked).map(([k])=>k);
      const denied=picks.filter(([k,i])=>!i.checked&&(item.approved.includes(k)||item.denied.includes(k))).map(([k])=>k);
@@ -415,13 +512,18 @@ function projects(s){
  }
  src.onchange=draw;q.oninput=f.onchange=h.onchange=draw;draw()
 }
-function hardware(s){
- const a=section('Hardware and experimental features'),h=s.hardware,g=grid(a);
+function hardwareCells(s){
+ const h=s.hardware,g=$('#hardware-cells');g.replaceChildren();
  cell(g,'NVIDIA',h.gpu);cell(g,'Free VRAM · MiB',h.vram_free_mib);cell(g,'Available RAM · MiB',h.ram_free_mib);
  cell(g,'Model',s.resident?'Resident':'Unloaded');cell(g,'Active bridge tasks',s.tasks);
+ cell(g,'GPU utilisation · %',h.gpu_percent,h.gpu_percent);
+}
+function hardware(s){
+ const a=section('Hardware and experimental features');grid(a).id='hardware-cells';hardwareCells(s);
  node(a,'p','Residency shows allocated weights. GPU and CPU counters include other applications. Missing readings are unavailable.','muted');
  sep(a);button(a,'Read device counters',()=>run('hardware'),'primary');
  if(s.sample){
+  node(a,'small','Detailed engine counters are a manual snapshot. Read again for new values.');
   const m=s.sample, v=section('System sample'), z=grid(v);
   cell(z,'Processor',m.cpu);cell(z,'CPU · %',m.cpu_percent,m.cpu_percent);
   cell(z,'NVIDIA driver',m.nvidia_driver);cell(z,'Power · W',m.watts);cell(z,'Temperature · °C',m.temperature_C);
@@ -451,6 +553,24 @@ function hardware(s){
  button(b,'Verify or repair registration',()=>approve('Trust executable libraries in '+folder.value+'?','settings',{aux_path:folder.value}));
  button(b,'Remove registration',()=>approve('Disable auxiliary inference and forget this folder? External libraries and weights stay in place.','settings',{aux_path:'',aux_device:'off',intel_gpu:false,intel_npu:false}));
 }
+function drawUpdates(s){
+ const u=s.updates,t=u.result,g=$('#update-progress');g.replaceChildren();
+ cell(g,'Installed product',s.installed?.product);
+ cell(g,'Compatible release',t.latest||(t.checked?'None found':'Not checked'));
+ cell(g,'Channel',u.options.experimental?'Preview + stable':'Stable');
+ cell(g,'Last check',t.checked?new Date(t.checked*1000).toLocaleString():'Pending');
+ cell(g,'Status',t.status||'No release check yet');
+ if(t.size)cell(g,'Download',(t.received||0)+' / '+t.size+' bytes',100*(t.received||0)/t.size);
+ if(u.last?.action)cell(g,'Last maintenance',[u.last.action,u.last.version,u.last.result,u.last.at?new Date(u.last.at*1000).toLocaleString():''].join(' · '));
+ cell(g,'Previous setup',u.previous||'None');
+ $('#verification').textContent=t.verification||'';
+ $('#release-notes').textContent=t.notes||'No release notes retrieved.';
+ const idle=!s.tasks&&!s.slots&&!u.busy&&!s.restart;
+ const allowed={check:!u.busy,download:u.can_download,cancel:u.busy,install:u.can_install&&idle,repair:idle,rollback:idle&&u.previous};
+ for(const [k,on] of Object.entries(allowed)){
+  const b=$('#update-'+k);if(b)b.disabled=!on
+ }
+}
 function maintenance(s){
  for(const item of s.recovery){
   const box=section('Interrupted publication');
@@ -458,25 +578,21 @@ function maintenance(s){
   if(embedded)node(box,'p','Open the browser dashboard to review and recover.');
   else for(const direction of ['resume','rollback'])button(box,direction,()=>approve(direction+' changes in '+item.path+'?\n'+item.files.join('\n'),'recover',{id:item.id,digest:item.digest,direction}))
  }
- const a=section('Updates and maintenance'),g=grid(a),u=s.updates,v=u.options,t=u.result;
- cell(g,'Installed product',s.versions.product);cell(g,'Bridge / plugin',s.versions.bridge+' / '+(s.installation==='Plugin'?s.versions.plugin:'direct'));
- cell(g,'Compatible release',t.latest||'None found');cell(g,'Channel',v.experimental?'Preview + stable':'Stable');
- cell(g,'Last check',t.checked?new Date(t.checked*1000).toLocaleString():'Pending');cell(g,'Status',t.status);
- cell(g,'Download',t.received?t.received+' / '+t.size+' bytes':'—',t.received/t.size*100);
- if(u.last?.action)cell(g,'Last maintenance',u.last.action+' · '+u.last.version+' · '+u.last.result);
- cell(g,'Previous setup',u.previous||'None');if(t.verification)node(a,'p',t.verification,'warn');
+ const a=section('Updates and maintenance'),g=grid(a),u=s.updates,v=u.options;
+ g.id='update-progress';
+ node(a,'p','','warn').id='verification';
  const h=grid(a),opts={};for(const [k,l] of Object.entries({check:'Automatic checks',download:'Automatic downloads',experimental:'Include previews',notify:'Notify on updates'}))opts[k]=check(h,l,v[k]);
  const hours=number(h,'Check interval · hours',v.interval);
- node(a,'p','Automatic installation unavailable without a pinned publisher. Updates require your approval. Reopen Codex after maintenance.','muted');
+ node(a,'p','Checks run while the panel is open. Downloads are verified locally. Automatic installation is off. Review the installer and reopen Codex after maintenance.','muted');
  const x=row(a);button(x,'Save Preferences',()=>approve('Change GitHub release preferences?','update-options',{interval:+hours.value,...Object.fromEntries(Object.entries(opts).map(([k,i])=>[k,i.checked]))}));
  button(x,'Refresh',()=>run());sep(a);
  const y=row(a);for(const [k,l] of [['check','Check for Updates'],['download','Download Update'],['cancel','Cancel Update'],['install','Update Now'],['repair','Repair Installation'],['rollback','Rollback']]){
   if(['install','repair','rollback'].includes(k)&&(!s.windows||!u.maintenance))continue;
   if(k==='rollback'&&!u.previous)continue;
-  button(y,l,()=>approve(l+'?','update-'+k))
+  button(y,l,()=>approve(l+'?','update-'+k)).id='update-'+k
  }
- const d=node(a,'details');node(d,'summary','View Release Notes');node(d,'pre',t.notes||'No release notes retrieved.');
- const about=section('About');node(about,'p','Codex Local Accelerator · statist1c · Smart Hybrid Bridge');
+ const d=node(a,'details');node(d,'summary','View Release Notes');node(d,'pre').id='release-notes';drawUpdates(s);
+ const about=section('About');components(s,about);node(about,'p','Codex Local Accelerator · statist1c · Smart Hybrid Bridge');
  node(about,'p','Protocol '+s.versions.protocol+' · Settings '+s.versions.settings+' · Statistics '+s.versions.statistics);
 }
 function stats(s){
@@ -503,9 +619,9 @@ if(embedded){
  window.addEventListener('message',e=>{
   if(e.source!==parent||e.data?.jsonrpc!=='2.0')return;
   if(e.source!==window.parent)return;const x=e.data;
-  if(x.method==='ui/notifications/tool-result'){try{state=receive(x.params);render();note('')}catch(e){note(e.message,true)}}
+  if(x.method==='ui/notifications/tool-result'){try{const data=receive(x.params);if(!data.settings||dirty)return;if(!state&&tabs.includes(data.landing))tab=data.landing;generation++;state=data;render();note('')}catch(e){note(e.message,true)}}
   else if(!x.method)pending.get(x.id)?.(x)
  });
- rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.5.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(()=>parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')).catch(e=>note(e.message,true))
+ rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.5.0-rc.1'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(()=>parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')).catch(e=>note(e.message,true))
 }else run()
 </script></body></html>

@@ -6,7 +6,7 @@ Branch accelerator-2.5 from a3cf4bd (main, v2.4.0). Keep the live 2.4 runtime an
 - A implemented · narrow local_read, ranges, compact routing, response checks. Native Windows 114 passed, two symlink skips. Nested profile failed (26 failures/errors) and cannot validate this self-hosting suite. See validation-25.md for 9/10 per mode, one ordinary CLI selection and host feedback denial. Desktop still open.
 - B implemented · 25 focused passes. 27 local folders including 12/12 unique local pinned folders matched via thread metadata. 12 irrelevant manual approvals found. Review only. Next C, see validation-25.md.
 - C experimental · verified OpenVINO CPU/GPU/NPU, lexical 5/10 vs hybrid 7/10 top-four recall, slower semantic path. 121 native passes and two skips. Keep off. Next D, then validate installer, Actions and Desktop.
-- D · resources, control coverage, activity, recovery, branded Windows packaging.
+- D candidate · status ICO set, all profiles, measured resident alternate opt-in, conditional file recovery and activity. 124 native passes plus two skips. First isolated upgrade succeeded, previous 2.4 restore rejected new ownership keys. New 2.5 Maintenance /previous restored 2.4 and re-upgraded successfully. Next E, repeat final packages and CI.
 - E · full suite, CI and isolated upgrade, Desktop and physical validation.
 - F · review and merge validated work only. Gate publication and active upgrade separately.
 - Blockers · no Windows Sandbox command or known clean VM. No current-user signing certificate. SignPath fork eligibility and owner approval outstanding. Keep unsigned updates manual.

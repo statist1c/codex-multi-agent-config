@@ -18,12 +18,12 @@ PLUGIN = "codex-local-accelerator@statist1c-local"
 LOCAL_PLUGIN = "codex-local-accelerator@accelerator-installed"
 SETTINGS = "ollama-bridge/settings.json"
 OWNER = "ollama-bridge/installed.json"
-DEFAULTS = dict(aux_path="",aux_device="off",intel_gpu=False,intel_npu=False,index_files=256,index_mib=8,index_paused=False,models_dir="",codex="",gpu=True,cpu=True,automatic_hardware=True,performance="custom",paused_inference=False,theme="system",refresh=5,timeout=900,enabled=True, discovery=True, discovery_limit=2000, discovery_timeout=12, discover_archived=False, mode="auto", model=DEFAULT_MODEL, context=16384,
+DEFAULTS = dict(auto_model=False,alternate_model="",aux_path="",aux_device="off",intel_gpu=False,intel_npu=False,index_files=256,index_mib=8,index_paused=False,models_dir="",codex="",gpu=True,cpu=True,automatic_hardware=True,performance="custom",paused_inference=False,theme="system",refresh=5,timeout=900,enabled=True, discovery=True, discovery_limit=2000, discovery_timeout=12, discover_archived=False, mode="auto", model=DEFAULT_MODEL, context=16384,
                 workers=1, reasoning="auto", corrections=1, keep_alive=300,
                 tools=True, sessions=False, auto_start=False, idle=True, release_disable=False,
                 windows_sandbox="mxc", host=DEFAULT_HOST, profiles={})
 OVERRIDES = {"mode", "reasoning", "corrections", "context", "tools"}
-GLOBAL = OVERRIDES | {"aux_path","aux_device","intel_gpu","intel_npu","index_files","index_mib","index_paused","host","models_dir","codex","windows_sandbox","gpu","cpu","automatic_hardware","performance","paused_inference","theme","refresh","timeout","discovery","discovery_limit","discovery_timeout","discover_archived","enabled", "workers", "keep_alive", "sessions", "auto_start", "idle", "model", "release_disable"}
+GLOBAL = OVERRIDES | {"auto_model","alternate_model","aux_path","aux_device","intel_gpu","intel_npu","index_files","index_mib","index_paused","host","models_dir","codex","windows_sandbox","gpu","cpu","automatic_hardware","performance","paused_inference","theme","refresh","timeout","discovery","discovery_limit","discovery_timeout","discover_archived","enabled", "workers", "keep_alive", "sessions", "auto_start", "idle", "model", "release_disable"}
 
 
 def project_id(root):
@@ -133,7 +133,7 @@ def validate(change, allowed):
                         path.is_file() and path.name.lower() in (("codex.exe",) if os.name=="nt" else ("codex",)))):
                     raise ValueError("Select an existing absolute local directory or trusted Codex executable")
         elif key=="performance":
-            if value not in ("auto","balanced","savings","quality","gaming","battery","custom"):
+            if value not in tuple(PRESETS):
                 raise ValueError("Unknown performance profile")
         elif key=="theme":
             if value not in ("system","light","dark"):
@@ -142,6 +142,9 @@ def validate(change, allowed):
             integer(value,*( (100,5000) if key=="discovery_limit" else (3,30) ))
         elif key in ("refresh","timeout"):
             integer(value,2 if key=="refresh" else 1,120 if key=="refresh" else 3600)
+        elif key=="alternate_model":
+            if value!="":
+                model_id(value)
         elif key == "model":
             model_id(value)
         elif key in ("mode", "reasoning"):
@@ -283,7 +286,10 @@ def device(resident):
     return "Unknown"
 
 
-PRESETS = {"auto":dict(mode="auto",reasoning="auto",workers=1),
+PRESETS = {"local-first":dict(mode="local-first",reasoning="auto",workers=1),
+           "smart":dict(mode="smart",reasoning="auto",workers=1),
+           "cloud-first":dict(mode="hybrid"),"cloud-only":dict(mode="cloud",auto_start=False),
+           "auto":dict(mode="auto",reasoning="auto",workers=1),
            "balanced":dict(mode="smart",reasoning="auto",workers=1,keep_alive=300),
            "savings":dict(mode="max",reasoning="auto",workers=1),
            "quality":dict(mode="hybrid",reasoning="medium",workers=1),

@@ -168,6 +168,17 @@ class Panel:
         data["profile_help"] = {key: label+" · Executes project code · "+(
             "Requires write permission" if key in profiles.WRITERS else "Read-only sandbox")
             for key,label in profiles.LABELS.items()}
+        import changes
+        data["recovery"]=[]
+        for file in list(state.glob("publication-*.json"))[:10]:
+            try:
+                key=file.stem.split("-")[1]
+                _,record,checksum=changes.recovery_record(state,key)
+                root=next((p for p in w.projects if control.project_id(p)==record.get("project")),None)
+                if root and record.get("images"):
+                    data["recovery"].append(dict(id=key,digest=checksum,path=str(root),files=record["expected"]))
+            except (ValueError,OSError,KeyError,TypeError,AttributeError,RecursionError):
+                continue
         data["discovered"] = []
         data["discovery_status"] = "Automatic discovery off"
         found = {}
@@ -237,7 +248,7 @@ class Panel:
             return (Path(path).name+"\n"+path+"\n\n"+"\n".join(reasons)) if reasons else ""
         if action=="settings":
             gaming=changes.get("performance")=="gaming"
-            risks={"aux_path":"Trust executable OpenVINO libraries in this folder", "intel_gpu":"Change Intel graphics permission",
+            risks={"auto_model":"Automatic alternate selection","alternate_model":"Permit alternate model","aux_path":"Trust executable OpenVINO libraries in this folder", "intel_gpu":"Change Intel graphics permission",
                    "intel_npu":"Change Intel NPU permission", "aux_device":"Change auxiliary target","codex":"Trust this executable to run with local user privileges",
                    "gpu":"Change GPU permission","cpu":"Change CPU permission","host":"Change the local endpoint","models_dir":"Change the model library",
                    "windows_sandbox":"Change the Windows sandbox","auto_start":"Enable automatic server startup",
@@ -307,7 +318,12 @@ class Panel:
                     if len(prompt) > 1600 or ctypes.windll.user32.MessageBoxW(
                             None, prompt, "Codex Local Accelerator", 0x10134) != 6:
                         raise ValueError("Approval declined")
-                if action=="routing":
+                if action=="recover":
+                    if embedded:
+                        raise ValueError("Use the authenticated browser dashboard for recovery")
+                    from changes import recover
+                    result=recover(w,changes)
+                elif action=="routing":
                     result=control.policy(self.state,revision,changes.get("enabled"))
                 elif action in ("rebuild-index","clear-index"):
                     import retrieval,uuid
@@ -399,7 +415,7 @@ class Panel:
                         result=shortcuts.tray(self.state,True)
                     else:
                         (self.state/"exit-tray").touch()
-                        result="Exit requested. Allow up to 12 seconds."
+                        result="Exit requested. Allow up to 6 seconds."
                 elif action=="tray_login":
                     result=shortcuts.update(self.state,"tray",changes["enabled"])
                 elif action in ("login", "shortcuts"):

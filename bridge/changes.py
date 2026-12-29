@@ -1,11 +1,14 @@
 """Isolate proposed edits and publish only clean, permitted file changes."""
 
+import base64
+import json
 import hashlib
 import os
 from pathlib import Path
 import shutil
 import stat
 import tempfile
+import time
 import uuid
 from contextlib import contextmanager
 
@@ -183,6 +186,8 @@ def publish(cwd, stage, changed, before, after, stop, deadline, evidence, journa
                 try:
                     if content(stage / rel, stop, deadline, out) != after[rel]:
                         raise ValueError("Staged content changed")
+                    out.flush()
+                    os.fsync(out.fileno())
                 except BaseException:
                     out.close()
                     temp.unlink(missing_ok=True)
@@ -268,9 +273,9 @@ def propose(worker, cwd, scope, run, stop, deadline, evidence, syntax=None, veri
             if live:
                 live.stage("Publishing")
             journal=worker.state/("publication-"+uuid.uuid4().hex+".json")
+            record_data=prepare_recovery(worker,cwd,stage,changed,before,after,stop,deadline)
             def record(applied):
-                replace(journal,encode(dict(project=worker.project,applied=applied,
-                    expected=sorted(p.as_posix() for p in changed))))
+                replace(journal,encode(dict(record_data,applied=applied)))
             record([])
             publish(cwd, stage, changed, before, after, stop, deadline, evidence,record)
             journal.unlink()
@@ -280,3 +285,98 @@ def propose(worker, cwd, scope, run, stop, deadline, evidence, syntax=None, veri
         if final is not None:
             evidence["git_after"] = classify({p: s for p, s in final.items() if s != initial.get(p)})
         return report, turn
+
+
+def prepare_recovery(worker,cwd,stage,changed,before,after,stop,deadline):
+    """Keep limited before/after images only during a multi-file publication."""
+    import projects
+    names=sorted(p.as_posix() for p in changed)
+    record=dict(project=worker.project,expected=names)
+    if len(changed)<2 or cwd not in worker.projects:
+        return record
+    images={}
+    remaining=4<<20
+    for rel in sorted(changed):
+        pair=[]
+        for folder,snapshot in ((cwd,before),(stage,after)):
+            checkpoint(stop,deadline)
+            if rel not in snapshot:
+                pair.append(None)
+                continue
+            path=plain(folder/rel)
+            if path.stat().st_size>remaining:
+                return record
+            with path.open("rb") as stream:
+                raw=stream.read(remaining+1)
+            if len(raw)>remaining or hashlib.sha256(raw).digest()!=snapshot[rel][0]:
+                raise ValueError("File changed before journal creation")
+            remaining-=len(raw)
+            pair.append([base64.b64encode(raw).decode(),snapshot[rel][1]])
+        images[rel.as_posix()]=pair
+    record.update(images=images,identity=projects.identity(cwd),revision=worker.values.get("revision"))
+    return record
+
+
+def recovery_record(state,key):
+    from storage import read
+    import re
+    if not isinstance(key,str) or not re.fullmatch(r"[a-f0-9]{32}",key):
+        raise ValueError("Invalid publication reference")
+    path=state/("publication-"+key+".json")
+    if path.stat().st_size>7<<20:
+        raise ValueError("Oversized publication record")
+    raw=read(path)
+    return path,json.loads(raw),hashlib.sha256(raw).hexdigest()
+
+
+def recover(worker,options):
+    """Authenticated panel only. Recheck all paths before resuming or reversing."""
+    import control,projects,threading
+    from runtime import worker_slot
+    stop=threading.Event()
+    deadline=time.monotonic()+60
+    with worker_slot(worker.state,8,True),control.lock(worker.state):
+        worker.current()
+        journal,data,checksum=recovery_record(worker.state,options.get("id"))
+        root=next((p for p in worker.projects if control.project_id(p)==data.get("project")),None)
+        images=data.get("images",{})
+        if (not root or not worker.projects[root] or not images or len(images)>64
+                or options.get("digest")!=checksum or options.get("direction") not in ("resume","rollback")
+                or data.get("revision")!=worker.values.get("revision") or data["identity"]!=projects.identity(root)
+                or sorted(images)!=data["expected"]):
+            raise ValueError("Unverified or stale publication. Review manually.")
+        worker.directory(dict(cwd=str(root),sandbox="workspace-write"))
+        before,after={},{}
+        with staging() as stage:
+            if stage.is_relative_to(root):
+                raise ValueError("Unsafe recovery directory")
+            for name,pair in images.items():
+                rel=relative(name)
+                if rel.as_posix()!=name or len(pair)!=2:
+                    raise ValueError("Invalid recovery path")
+                if options["direction"]=="rollback":
+                    pair=pair[::-1]
+                for i,item in enumerate(pair):
+                    if item is None:
+                        continue
+                    raw=base64.b64decode(item[0],validate=True)
+                    mode=item[1]
+                    if type(mode)!=int or mode<0 or mode>0o777:
+                        raise ValueError("Review file permissions manually")
+                    (before if i==0 else after)[rel]=(hashlib.sha256(raw).digest(),mode)
+                    if i:
+                        path=stage/rel
+                        path.parent.mkdir(parents=True,exist_ok=True)
+                        with path.open("xb") as out:
+                            out.write(raw)
+                        path.chmod(mode)
+            pending=set()
+            for rel in before.keys()|after.keys():
+                if unchanged(root,rel,after,stop,deadline):
+                    continue
+                if not unchanged(root,rel,before,stop,deadline):
+                    raise ValueError("Independent change found. No recovery started.")
+                pending.add(rel)
+            publish(root,stage,pending,before,after,stop,deadline,{})
+            journal.unlink()
+        return "Publication recovery completed"

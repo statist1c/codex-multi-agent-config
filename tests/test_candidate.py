@@ -145,3 +145,66 @@ class Context(unittest.TestCase):
         with patch.object(self.worker,"current",side_effect=[None,ValueError("revoked")]):
             self.assertRaises(ValueError,self.query)
         self.assertFalse(list(self.worker.state.glob("index-*.json")))
+
+
+class Integration(unittest.TestCase):
+    def test_icons(self):
+        import struct
+        for key in ("accelerator","idle","active","paused","offline","error","update"):
+            raw=Path("bridge",key+".ico").read_bytes()
+            self.assertEqual(struct.unpack_from("<HHH",raw),(0,1,8))
+            for i,size in enumerate((16,20,24,32,48,64,128,256)):
+                x,y,_,_,planes,bits,n,pos=struct.unpack_from("<BBBBHHII",raw,6+16*i)
+                self.assertEqual((x or 256,y or 256,planes,bits),(size,size,1,32))
+                self.assertLessEqual(n+pos,len(raw))
+                self.assertEqual(raw[pos+43],0)
+
+    def test_conditional_recovery(self):
+        import changes,control,threading,time
+        from worker import Worker
+        from storage import replace,encode,digest
+        for direction in ("rollback","resume"):
+            with self.subTest(direction=direction),tempfile.TemporaryDirectory() as d:
+                base=Path(d).resolve()
+                root=base/"project"
+                state=base/"home"/"bridge"
+                stage=base/"stage"
+                for folder in (state,stage,root):
+                    folder.mkdir(parents=True)
+                w=Worker(state,dict(control.DEFAULTS,workspace=str(root),allow_write=True))
+                w.project=control.project_id(root)
+                for name in ("a.py","b.py"):
+                    (root/name).write_text("before")
+                    (stage/name).write_text("after")
+                stop=threading.Event()
+                end=time.monotonic()+15
+                before=changes.scan(root,stop,end)
+                after=changes.scan(stage,stop,end)
+                record=changes.prepare_recovery(w,root,stage,set(before),before,after,stop,end)
+                key="a"*32
+                journal=state/("publication-"+key+".json")
+                replace(journal,encode(record))
+                options=dict(id=key,digest=digest(journal.read_bytes()),direction=direction)
+                (root/"a.py").write_text("after")
+                (root/"b.py").write_text("independent")
+                self.assertRaises(ValueError,changes.recover,w,options)
+                self.assertEqual((root/"a.py").read_text(),"after")
+                self.assertEqual((root/"b.py").read_text(),"independent")
+                (root/"b.py").write_text("before")
+                changes.recover(w,options)
+                self.assertFalse(journal.exists())
+                for p in root.iterdir():
+                    self.assertEqual(p.read_text(),"before" if direction=="rollback" else "after")
+
+    def test_resident_only(self):
+        import service
+        from unittest.mock import patch,Mock
+        w=Mock(model="preferred",context=8192,reasoning="auto",
+               values=dict(mode="auto",auto_model=True,alternate_model="alt"))
+        w.state=Path("nonexistent")
+        w.api.residency.side_effect=lambda model:dict(resident=model=="alt",cpu_offload=False,loaded_context=8192)
+        row=dict(config=dict(model="alt"),context=8192,id="x",suite="complete")
+        with patch("service.history",return_value=[row]),patch("service.recommendation",return_value=dict(model="alt")):
+            self.assertEqual(service.resident_choice(w,"docs"),"alt")
+            w.values["auto_model"]=False
+            self.assertEqual(service.resident_choice(w,"docs"),"preferred")

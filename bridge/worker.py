@@ -379,6 +379,10 @@ class Worker:
         category = args.get("category", "general")
         if category not in CATEGORIES:
             raise ValueError("Invalid category")
+        if direct and "model" not in args and "reasoning" not in args and self.values.get("auto_model"):
+            import service
+            model=service.resident_choice(self,category)
+            metrics.update(_model=model,automatic_selection=model!=self.model)
         metrics["route"]="bounded" if direct else "sandbox"
         automatic=self.values.get("mode") in ("auto","local-first")
         context,effort=self.context,self.reasoning
@@ -482,6 +486,8 @@ class Worker:
             checks.checkpoint(cancel, deadline)
             loaded = resident.get("loaded_context") or 0
             metrics["warm"] = loaded == capacity if "server_context" in metrics else loaded >= context
+            if metrics.get("automatic_selection") and not metrics["warm"]:
+                raise ValueError("Selected alternate is no longer warm")
             if not metrics["warm"]:
                 # Changing allocation must not evict another in-flight reader.
                 guard = contextlib.nullcontext() if write else worker_slot(self.state, 8, True, held)
@@ -496,6 +502,9 @@ class Worker:
                         metrics["context_warning"] = "Preload below budget. Reduce context or adjust server."
                         raise ValueError(metrics["context_warning"])
             service.permitted(self,resident)
+            if (self.values.get("mode")=="auto" and self.values.get("automatic_hardware",True)
+                    and self.values.get("gpu",True) and resident.get("cpu_offload")):
+                raise ValueError("Auto prevented CPU spill. Reduce context or review hardware policy.")
             if (resident.get("loaded_context") or 0) == 0:
                 metrics["context_warning"] = "Ollama did not report context capacity"
             if write and not verify and self.tools and (cwd / ".git").is_dir():

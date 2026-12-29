@@ -35,7 +35,7 @@ button:not(.primary):hover{background:var(--dark-border,#e2f5ec)}
 pre:not(:empty),#feedback:not(:empty){color:#12382d}
 .warn,.danger{color:var(--dark-text,#8f2820)}
 </style></head>
-<body><main><header><div class="symbol">»</div><div><h1>Codex Local Accelerator</h1><small>Smart Hybrid 2.5 · Local controls</small></div><div id="badge" class="end"></div></header>
+<body><main><header><svg class="symbol" width="48" height="48" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#087968"/><path d="M12 18l14 14-14 14M29 18l14 14-14 14" stroke="white" fill="none" stroke-width="6"/><path stroke="#baff89" stroke-width="5" d="M40 47h13"/></svg><div><h1>Codex Local Accelerator</h1><small>Smart Hybrid 2.5 · Local controls</small></div><div id="badge" class="end"></div></header>
 <nav></nav><div id="feedback" aria-live="polite">Connecting to the local bridge…</div><div id="view"></div>
 <footer>Local inference via Ollama · Tool results shared with your primary model may enter the cloud conversation.</footer>
 </main><script>
@@ -154,7 +154,7 @@ async function poll(){
 async function pulse(){await poll();setTimeout(pulse,1000*(state?.settings.refresh||5))}
 setTimeout(pulse,3000)
 function performanceControls(s,parent){
- const names={auto:'Intelligent Auto',balanced:'Balanced',savings:'Maximum Savings',quality:'Maximum Quality',gaming:'Gaming',battery:'Battery Saver',custom:'Custom'};
+ const names={'local-first':'Local-First',smart:'Smart Hybrid','cloud-first':'Cloud First','cloud-only':'Cloud Only',auto:'Intelligent Auto',balanced:'Balanced',savings:'Maximum Savings',quality:'Maximum Quality',gaming:'Gaming',battery:'Battery Saver',custom:'Custom'};
  node(parent,'p','Performance · '+names[s.settings.performance]+(s.settings.performance==='gaming'?' · Local inference paused':''),'muted');
  const panel=node(parent,'details');node(panel,'summary','Performance profiles');
  for(const [key,changes] of Object.entries(s.presets)){
@@ -201,7 +201,7 @@ function fields(g,v,local){
  tools:select(g,'Deterministic tools',opts([['true','On'],['false','Off']]),v.tools)};
  return ()=>Object.fromEntries(Object.entries(inputs).filter(([,i])=>i.value!=='').map(([k,i])=>[k,k==='tools'?i.value==='true':['context','corrections'].includes(k)?Number(i.value):i.value]))
 }
-const confidential=['aux_device','aux_path','intel_gpu','intel_npu','models_dir','codex','host','windows_sandbox','enabled','sessions','auto_start','discovery','discover_archived','gpu','cpu','release_disable'];
+const confidential=['auto_model','alternate_model','aux_device','aux_path','intel_gpu','intel_npu','models_dir','codex','host','windows_sandbox','enabled','sessions','auto_start','discovery','discover_archived','gpu','cpu','release_disable'];
 function exportText(a,title,data){
  const d=node(a,'details');node(d,'summary',title);
  const area=node(d,'textarea');area.value=JSON.stringify(data,null,2);area.readOnly=true;
@@ -282,12 +282,14 @@ function settings(s){
  node(a,'p','Auto uses local performance evidence. Local-First prefers bounded local processing with no shell when you supply files. Smart Hybrid prioritizes routine local work. Maximum Savings prefers more local work. Cloud First uses local fallback. Cloud Only permits deterministic tools and blocks model inference.','muted');
  const cap=number(g,'Discovery limit · 100–5000',v.discovery_limit),wait=number(g,'Seconds per host list · 3–30',v.discovery_timeout);
  const model=select(g,'Local model',[...new Set([v.model,...s.models])],v.model);
+ const alternate=select(g,'Approved alternate model',[['','None'],...new Set([v.alternate_model,...s.models].filter(Boolean))],v.alternate_model);
+ node(a,'p','Auto can reuse an already loaded alternate after a passing complete benchmark. The preferred model remains the default. Explicit model and reasoning choices take priority.','muted');
  const workers=number(g,'Worker limit · 1–8',v.workers),ttl=number(g,'Keep alive · 1–3600 seconds',v.keep_alive);
  sep(a);const r=grid(a),toggles={};
- for(const [k,l] of Object.entries({enabled:'Enable accelerator',discovery:'Discover Codex projects',discover_archived:'Include archived thread folders',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle',release_disable:'Free model on global disable'}))toggles[k]=check(r,l,v[k]);
+ for(const [k,l] of Object.entries({auto_model:'Auto · reuse verified resident alternate',enabled:'Enable accelerator',discovery:'Discover Codex projects',discover_archived:'Include archived thread folders',sessions:'Evidence caching',auto_start:'Start on demand',idle:'Release when idle',release_disable:'Free model on global disable'}))toggles[k]=check(r,l,v[k]);
  node(a,'p','Keep one worker on a 16 GB GPU. Restart managed Ollama for serving capacity and default idle changes. Cache use requires an explicit named session.','muted');sep(a);
  button(a,'Save Settings',()=>{
-  let changes={...read(),theme:theme.value,discovery_limit:+cap.value,discovery_timeout:+wait.value,refresh:+interval.value,timeout:+timeout.value,model:model.value,workers:Number(workers.value),keep_alive:Number(ttl.value)};
+  let changes={...read(),theme:theme.value,alternate_model:alternate.value,discovery_limit:+cap.value,discovery_timeout:+wait.value,refresh:+interval.value,timeout:+timeout.value,model:model.value,workers:Number(workers.value),keep_alive:Number(ttl.value)};
   for(const [k,i] of Object.entries(toggles))changes[k]=i.checked;
   savePreferences(s,changes)
  },'primary');
@@ -435,6 +437,12 @@ function hardware(s){
  button(b,'Remove registration',()=>approve('Disable auxiliary inference and forget this folder? External libraries and weights stay in place.','settings',{aux_path:'',aux_device:'off',intel_gpu:false,intel_npu:false}));
 }
 function maintenance(s){
+ for(const item of s.recovery){
+  const box=section('Interrupted publication');
+  node(box,'p',item.path);node(box,'pre',item.files.join('\n'));
+  if(embedded)node(box,'p','Open the browser dashboard to review and recover.');
+  else for(const direction of ['resume','rollback'])button(box,direction,()=>approve(direction+' changes in '+item.path+'?\n'+item.files.join('\n'),'recover',{id:item.id,digest:item.digest,direction}))
+ }
  const a=section('Updates and maintenance'),g=grid(a),u=s.updates,v=u.options,t=u.result;
  cell(g,'Installed product',s.versions.product);cell(g,'Bridge / plugin',s.versions.bridge+' / '+(s.installation==='Plugin'?s.versions.plugin:'direct'));
  cell(g,'Compatible release',t.latest||'None found');cell(g,'Channel',v.experimental?'Preview + stable':'Stable');

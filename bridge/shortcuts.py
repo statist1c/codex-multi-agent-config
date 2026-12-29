@@ -92,18 +92,32 @@ $menu=New-Object System.Windows.Forms.ContextMenuStrip
 $icon.ContextMenuStrip=$menu
 function Invoke-Accelerator([string]$op) {
     if($op -eq 'exit'){[Windows.Forms.Application]::ExitThread();return}
-    if($op -in 'stop','restart','free','game','disable'){
-        if([Windows.Forms.MessageBox]::Show("Confirm $op for the local accelerator?",'Local Accelerator','YesNo','Question') -ne 'Yes'){return}
-    }
+    if($script:operation -and $op -ne 'panel'){return}
     $start=New-Object Diagnostics.ProcessStartInfo
     $start.FileName=$env:CLA_PYTHONW
     $start.Arguments='-I -B -S "'+$env:CLA_PANEL+'" '+$op+' "'+$env:CLA_STATE+'"'
     $start.UseShellExecute=$false
     $start.CreateNoWindow=$true
-    [void][Diagnostics.Process]::Start($start)
+    if($op -eq 'panel'){[void][Diagnostics.Process]::Start($start);return}
+    $start.FileName=$env:CLA_PYTHON
+    $start.RedirectStandardOutput=$true
+    $start.RedirectStandardError=$true
+    $start.EnvironmentVariables['CLA_TRAY_OUTPUT']='1'
+    try{
+        $script:operation=[Diagnostics.Process]::Start($start)
+        $script:output=$script:operation.StandardOutput.ReadToEndAsync()
+        $script:errors=$script:operation.StandardError.ReadToEndAsync()
+        $notice.Text='Working...'
+    }catch{$notice.Text='Unable to start action. Open the dashboard for diagnostics.'}
 }
 function Add-Action([string]$caption,[string]$op){
     $item=$menu.Items.Add($caption)
+    if($op -in 'stop','restart','free','game','disable'){
+        $scope=$item.DropDownItems.Add('Local Accelerator | '+$env:CLA_STATE.Replace('&','&&'))
+        $scope.Enabled=$false
+        [void]$item.DropDownItems.Add('Cancel')
+        $item=$item.DropDownItems.Add('Confirm - '+$caption)
+    }
     $item.Tag=$op
     $item.add_Click({Invoke-Accelerator $this.Tag})
 }
@@ -111,6 +125,14 @@ function Update-Indicator {
     if(!(Test-Path -LiteralPath $env:CLA_PANEL) -or (Test-Path -LiteralPath ($env:CLA_STATE+'\exit-tray'))){
         [Windows.Forms.Application]::ExitThread()
         return
+    }
+    if($script:operation -and $script:operation.HasExited){
+        $text=if($script:operation.ExitCode){$script:errors.Result}else{$script:output.Result}
+        $text=($text -replace '\s+',' ').Trim().Replace('&','&&')
+        $notice.Text=$text.Substring(0,[Math]::Min(88,$text.Length))
+        $notice.ToolTipText=$text
+        $script:operation.Dispose()
+        $script:operation=$null
     }
     try{
         $line= & $env:CLA_PYTHON -I -B -S $env:CLA_PANEL indicator $env:CLA_STATE
@@ -130,6 +152,8 @@ function Update-Indicator {
 }
 $status=$menu.Items.Add('Starting')
 $status.Enabled=$false
+$notice=$menu.Items.Add('Action results appear here')
+$notice.Enabled=$false
 Add-Action 'Open Local Accelerator' panel
 Add-Action 'Server and task status' indicator
 Add-Action 'Enable acceleration' enable

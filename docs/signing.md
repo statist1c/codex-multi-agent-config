@@ -1,6 +1,6 @@
 # Code signing policy
 
-**Status for the 2.5.0 candidate and 2.4.0** · Unsigned community build. No approved publisher or production credentials. Signing is disabled and the installer requires manual review. A matching checksum checks file integrity. GitHub provenance identifies a build. Neither establishes an Authenticode publisher or guarantees SmartScreen reputation.
+**Status for 2.5.1** · Unsigned community build. No approved publisher or production credentials. Signing is disabled and the installer requires manual review. A matching checksum checks file integrity. GitHub provenance identifies a build. Neither establishes an Authenticode publisher or guarantees SmartScreen reputation.
 
 ## Application prepared for the owner
 

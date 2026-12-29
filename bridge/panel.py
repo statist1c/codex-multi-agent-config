@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import webbrowser
+from urllib.parse import parse_qs
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -96,6 +97,15 @@ def diagnose(worker):
     except ValueError as exc:
         result["model_check"] = str(exc)
     return result
+
+
+class ReviewRequired(Exception):
+    """Suspend a change until the host or browser returns a decision."""
+
+
+def differences(before, after):
+    return "\n".join(f"{key} · {before.get(key,'inherit')} → {after.get(key,'inherit')}"
+                     for key in sorted(before.keys() | after.keys()) if before.get(key)!=after.get(key))
 
 
 class Panel:
@@ -299,57 +309,71 @@ class Panel:
             data["discovered"].append(dict(entry,name=entry.get("title") or root.name,conflict=projects.conflict(root,values),available=projects.available(root,{})))
         return data
 
-    def confirm_preferences(self, changes):
-        if not WINDOWS:
-            raise ValueError("Use the authenticated browser dashboard on this platform.")
-        details="\n".join(f"{key} → {value}" for key,value in changes.items())
-        if ctypes.windll.user32.MessageBoxW(None,"Apply plugin preferences?\n"+details,
-                                             "Codex Local Accelerator",0x10134)!=6:
+    def confirm_preferences(self, prompt):
+        if not WINDOWS or len(prompt)>1600:
+            raise ValueError("Review this change in the authenticated browser dashboard.")
+        if ctypes.windll.user32.MessageBoxW(None,prompt,"Codex Local Accelerator",0x10134)!=6:
             raise ValueError("Approval declined")
 
+    def access(self,w,path,change=None):
+        row=next((x for x in control.entries(w.values) if x["path"]==path),None)
+        if not row and change is None:
+            return "unregistered"
+        prefs=control.controls(w.values,path)
+        policy=w.values.get("profile_policy",{}).get(path,{})
+        change=change or {}
+        enabled=change.get("enabled",prefs.get("enabled",True))
+        write=change.get("write",(row or {}).get("write",False))
+        tests=change.get("profiles",w.values.get("profiles",{}).get(path,[]))
+        denied=change.get("denied",policy.get("denied",[]))
+        mode=change.get("profile_mode",policy.get("mode","manual" if row else "auto"))
+        granted=", ".join(sorted(set(tests)-set(denied))) or "none"
+        return (("enabled" if enabled else "disabled")+" · "+("read and write" if write else "read only")
+                +f" · saved sandboxed tests ({mode}) · {granted}")
+
     def permission(self, w, action, changes):
-        if action in ("load","free") and "model" in changes:
+        path=changes.get("path","")
+        if not isinstance(path,str) or (path and not path.isprintable()):
+            raise ValueError("Invalid directory")
+        if action in ("load","free"):
             from local import model_id
-            selected=model_id(changes["model"])
-            return ("Load " if action=="load" else "Unload ")+selected+"? Other Ollama clients may be affected."
+            selected=model_id(changes.get("model",w.model))
+            return ("Load " if action=="load" else "Unload ")+selected+" at "+w.api.url+"? Other Ollama clients may be affected."
         if action=="install-aux":
-            return "Copy and trust executable libraries from "+str(changes.get("path",""))+"?"
+            return "Copy and trust executable libraries from "+path+"?"
         if action=="remove-aux":
-            return "Delete the accelerator-owned copy of OpenVINO and MiniLM?"
-        if action in ("index","clear-index","rebuild-index","benchmark-index"):
-            return action+" · local project index · "+str(changes.get("path",""))
-        if action in ("detect-many","authorize"):
-            paths=changes.get("paths") if action=="detect-many" else [i["path"] for i in changes["items"]]
-            if not isinstance(paths,list) or not 1<=len(paths)<=12 or any(not projects.candidate(path,self.state) for path in paths):
+            return "Delete the accelerator-owned copy of OpenVINO and MiniLM in "+str(self.state)+"?"
+        if action=="index":
+            return f"Local indexing · {path}\n{w.values.get('indexes',{}).get(path,False)} → {changes['enabled']}"
+        if action in ("clear-index","rebuild-index","benchmark-index"):
+            return action.replace("-"," ").capitalize()+" · "+path
+        if action in ("detect-many","authorize","toggle"):
+            paths=[i["path"] for i in changes["items"]] if action=="authorize" else changes.get("paths")
+            if action=="toggle":
+                if not isinstance(paths,list) or not 1<=len(paths)<=300 or any(not p.isprintable() for p in paths):
+                    raise ValueError("Choose trusted projects")
+                return "Change project activation?\n"+"\n".join(
+                    f"{p}\n{self.access(w,p)} → {self.access(w,p,changes)}" for p in paths)
+            if not isinstance(paths,list) or not 1<=len(paths)<=12 or any(
+                    not p.isprintable() or not projects.candidate(p,self.state) for p in paths):
                 raise ValueError("Choose 1–12 local project folders.")
-            return ("Inspect manifests once without running code?" if action=="detect-many" else
-                    "Allow read access to these folders and their contents? No edits or test execution. Reports may enter chat.")+"\n"+"\n".join(paths)
+            return ("Check folder identities once without granting access?" if action=="detect-many" else
+                    "Unregistered → read only. No edits or test execution. Reports may enter chat.")+"\n"+"\n".join(paths)
         if action=="rename":
-            return ""
-        if action in ("add","project","remove","detect"):
-            path=changes.get("path","")
-            if not isinstance(path,str) or any(ord(c)<32 for c in path):
-                raise ValueError("Invalid directory")
-            before=next((x for x in control.entries(w.values) if x["path"]==path),{})
-            reasons=[]
-            if action=="detect" and not before:
-                reasons.append("Inspect project manifests, nested repository names and test metadata once. No code will run.")
-            if action=="add":
-                reasons.append("Trust for local read access. Worker reports may enter the cloud conversation.")
-            if action=="remove":
-                reasons.append("Forget this registration and its permissions. Files remain in place.")
-            if changes.get("write") and not before.get("write"):
-                reasons.append("Read only → allow local edits to explicitly named files.")
-            approved=set(w.profiles.get(path,[]))
-            selected=changes.get("profiles",[])
-            policy=w.values.get("profile_policy",{}).get(path,{})
-            if ("profile_mode" in changes and not changes.get("fingerprint") or policy.get("mode")=="disabled" or policy.get("mode")=="auto" and changes.get("profile_mode")=="manual"
-                    or policy.get("fingerprint")!=changes.get("fingerprint")):
-                approved.clear()
-            new=set(selected)-approved
-            if new and changes.get("profile_mode")!="disabled":
-                reasons.append("Permit sandboxed execution of project code · "+", ".join(sorted(new)))
-            return (Path(path).name+"\n"+path+"\n\n"+"\n".join(reasons)) if reasons else ""
+            return f"Rename project · {path}\n{w.values.get('display_names',{}).get(path,Path(path).name)} → {changes['name']}"
+        if action=="detect":
+            return "Inspect manifests, nested repository names and test metadata once? No execution.\n"+path
+        if action in ("add","project","remove"):
+            label={"add":"Trust project? Reports may enter chat.","project":"Change project permissions?",
+                   "remove":"Forget project permissions? Files stay in place."}[action]
+            after="unregistered" if action=="remove" else self.access(w,path,changes)
+            lines=[label,path,self.access(w,path)+" → "+after]
+            if changes.get("profiles") and changes.get("profile_mode")!="disabled":
+                lines.append("Approved tests can run project code when active. Review the selected profiles.")
+            if action=="project":
+                before={k:v for k,v in control.controls(w.values,path).items() if k!="enabled"}
+                lines.append(differences(before,changes.get("overrides",{})))
+            return "\n".join(filter(None,lines))
         if action=="settings":
             gaming=changes.get("performance")=="gaming"
             risks={"auto_model":"Automatic alternate selection","alternate_model":"Permit alternate model","aux_path":"Trust executable OpenVINO libraries in this folder", "intel_gpu":"Change Intel graphics permission",
@@ -357,26 +381,57 @@ class Panel:
                    "gpu":"Change GPU permission","cpu":"Change CPU permission","host":"Change the local endpoint","models_dir":"Change the model library",
                    "windows_sandbox":"Change the Windows sandbox","auto_start":"Enable automatic server startup",
                    "discover_archived":"Change archived folder discovery","sessions":"Allow local evidence caching"}
-            questions=[f"{label} → {changes[k]}" for k,label in risks.items() if k in changes and
-                       changes[k]!=w.values.get(k,control.DEFAULTS.get(k))]
+            control.validate(changes,control.GLOBAL)
+            before={k:w.values.get(k,control.DEFAULTS.get(k)) for k in changes}
+            questions=["Apply global settings?",differences(before,changes)]
+            questions.extend(label for k,label in risks.items() if changes.get(k) and changes[k]!=before[k])
             if changes.get("aux_path") and changes["aux_path"]==w.values.get("aux_path"):
                 questions.append("Reauthorize executable bundle "+changes["aux_path"])
             if gaming:
-                questions.append("Pause local generation and unload the selected model for Gaming?")
+                questions.append("Pause local generation and unload "+w.model+" for Gaming?")
+            if changes.get("enabled") is False and changes.get("release_disable"):
+                questions.append("Unload "+w.model+" if managed here.")
             return "\n".join(questions)
-        if action in ("toggle","refresh","discover","diagnostics","logs","hardware","usage","models","update-check"):
+        if action in ("refresh","discover","diagnostics","logs","hardware","usage","models","update-install"):
             return ""
-        return {"routing":("Add" if changes.get("enabled") else "Remove")+" managed routing instructions in global AGENTS.md?",
+        if action=="recover":
+            from changes import recovery_record
+            _,record,checksum=recovery_record(self.state,changes["id"])
+            root=next((p for p in w.projects if control.project_id(p)==record.get("project")),None)
+            if not root or checksum!=changes["digest"]:
+                raise ValueError("Recovery changed. Refresh first.")
+            return f"{changes['direction']} file changes in {root}?\n"+"\n".join(record["expected"])
+        if action.startswith("update-"):
+            status=updates.status(self.state)
+            options=status["options"]
+            info=status["result"]
+            if action=="update-options":
+                return "Change GitHub update preferences?\n"+differences(options,changes)
+            if action=="update-download":
+                return "Check GitHub and download the latest compatible installer for review? Current offer · "+str(info.get("latest","unknown"))
+            if action=="update-check":
+                return "Check GitHub for updates?" + (" Download compatible updates for review." if options["download"] else "")
+            if action=="update-cancel":
+                return "Cancel the current GitHub update check or download?"
+            if action in ("update-repair","update-rollback"):
+                operation="repair" if action=="update-repair" else "roll back to "+str(status["previous"] or "unavailable")
+                return f"Open setup to {operation}?\n{self.state.parent}"
+        if action in ("login","tray_login","tray","shortcuts","routing"):
+            target={"login":"server at login","tray_login":"tray at login","tray":"tray",
+                    "shortcuts":"accelerator shortcuts","routing":"managed routing in global AGENTS.md"}[action]
+            return ("Enable " if changes.get("enabled") else "Disable ")+target+" for this user?"
+        if action in ("start","stop","restart"):
+            return action.capitalize()+" managed Ollama at "+w.api.url+"? Other clients may be affected."
+        return {"cancel":"Interrupt local task "+str(changes.get("id"))+"? Review any already published files.",
+                "export":"Save anonymous counters to "+str(self.state/"usage-summary.json")+"?",
                 "retention":"Back up statistics and delete events older than "+str(changes.get("days"))+" days?",
                 "run-suite":"Use local memory for a synthetic "+str(changes.get("suite"))+" benchmark of "+
                 str(changes.get("model"))+" at "+str(changes.get("context"))+"? This can replace the loaded model.",
-                "stop":"Stop the managed Ollama server?","restart":"Restart the managed server?",
-                "free":"Unload the model? Other clients sharing this model may be affected.",
-                "benchmark":"Load the local model and run a benchmark? This consumes GPU memory.",
+                "benchmark":"Load "+w.model+" and run a local benchmark? This consumes GPU memory.",
                 "reset":"Reset routing history? Statistics remain intact."}.get(action,
                  "Confirm "+action.replace("-"," ")+" for the local accelerator?")
 
-    def perform(self, request, cwd=None, embedded=False):
+    def perform(self, request, cwd=None, embedded=False, authorize=None):
         action = request.get("action", "refresh")
         changes = request.get("changes", {})
         w, revision = self.worker()
@@ -426,14 +481,22 @@ class Panel:
                 # A panel token travels in UI-only metadata. It never authorizes increased access.
                 if embedded and not secrets.compare_digest(str(request.get("ui","")).encode(),self.ui_key.encode()):
                     raise ValueError("Use the interactive panel to make changes")
+                if action=="update-options" and request.get("options")!=updates.state_info(self.state)[0] and (embedded or authorize):
+                    raise ValueError("Update preferences changed. Reload before saving.")
+                if action=="recover" and embedded:
+                    raise ValueError("Use the authenticated browser dashboard for recovery")
+
+                def review(prompt):
+                    if authorize:
+                        authorize(prompt,revision)
+                    elif embedded:
+                        self.confirm_preferences(prompt)
+                    w.current()
+                    return True
+
                 prompt=self.permission(w,action,changes)
-                if embedded and prompt:
-                    if not WINDOWS:
-                        raise ValueError("Use open_local_panel for changes on Linux")
-                    prompt += "\n\nContinue with this change?"
-                    if len(prompt) > 1600 or ctypes.windll.user32.MessageBoxW(
-                            None, prompt, "Codex Local Accelerator", 0x10134) != 6:
-                        raise ValueError("Approval declined")
+                if prompt:
+                    review(prompt)
                 if action in ("install-aux","remove-aux"):
                     import retrieval
                     if action=="install-aux":
@@ -441,8 +504,6 @@ class Panel:
                     else:
                         result=retrieval.remove_bundle(self.state,revision)
                 elif action=="recover":
-                    if embedded:
-                        raise ValueError("Use the authenticated browser dashboard for recovery")
                     from changes import recover
                     result=recover(w,changes)
                 elif action=="routing":
@@ -488,7 +549,8 @@ class Panel:
                     result=dict(path=str(root),identity=projects.identity(root),repositories=projects.repositories(root,self.state)
                                 if not existing else [],**profiles.detect(root))
                 elif action.startswith("update-"):
-                    result = updates.command(self.state, action, changes, expected_options=request.get("options"))
+                    result = updates.command(self.state, action, changes, expected_options=request.get("options"),
+                                             confirm=review if embedded and authorize else None)
                 elif action=="retention":
                     from local import integer
                     import sqlite3,contextlib
@@ -572,6 +634,10 @@ def browser(panel, cwd=None, *, block=False, launch=webbrowser.open):
     panel.browser_stop = closed
     token = secrets.token_urlsafe(32)
 
+    # The single-threaded loopback server keeps the proposed operation private.
+    # Only a same-origin, user-activated form navigation can consume its ticket.
+    pending = {}
+
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -585,9 +651,11 @@ def browser(panel, cwd=None, *, block=False, launch=webbrowser.open):
             self.send_response(200)
             self.send_header("Content-Type", mime+"; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Referrer-Policy", "same-origin")
             self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; "
-                             "style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+                             "style-src 'unsafe-inline'; connect-src 'self'; frame-src 'self'; form-action 'self'; "
+                             "base-uri 'none'; frame-ancestors "+("'self'" if self.path=="/confirm" else "'none'"))
+            self.send_header("X-Content-Type-Options","nosniff")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -598,15 +666,51 @@ def browser(panel, cwd=None, *, block=False, launch=webbrowser.open):
             self.reply(html(), "text/html")
 
         def do_POST(self):
-            if (self.path != "/action" or self.headers.get("Host") != host
-                    or self.headers.get("Origin") != origin or not secrets.compare_digest(
-                        self.headers.get("Authorization", "").encode(), ("Bearer "+token).encode())):
+            form=self.path=="/confirm"
+            if self.headers.get("Host")!=host or self.headers.get("Origin")!=origin:
+                return self.send_error(403)
+            if form:
+                if (self.headers.get_content_type()!="application/x-www-form-urlencoded"
+                        or self.headers.get("Sec-Fetch-Site")!="same-origin"
+                        or self.headers.get("Sec-Fetch-Mode")!="navigate"
+                        or self.headers.get("Sec-Fetch-Dest")!="iframe"
+                        or self.headers.get("Sec-Fetch-User")!="?1"):
+                    return self.reply(json.dumps(dict(failure="Confirm directly in a supported browser.")),"text/plain")
+            elif self.path not in ("/action","/dismiss") or not secrets.compare_digest(
+                    self.headers.get("Authorization","").encode(),("Bearer "+token).encode()):
                 return self.send_error(403)
             try:
                 n = int(self.headers["Content-Length"])
                 if not 0 < n <= 16384:
                     return self.send_error(413)
-                result = panel.perform(json.loads(self.rfile.read(n)), cwd)
+                body=self.rfile.read(n)
+                if form:
+                    fields=parse_qs(body.decode(),strict_parsing=True,max_num_fields=2)
+                    if set(fields)!={"ticket","token"} or not secrets.compare_digest(fields["token"][0].encode(),token.encode()):
+                        return self.send_error(403)
+                    saved=pending.pop(fields["ticket"][0],None)
+                    if not saved or time.monotonic()>=saved[0]:
+                        raise ValueError("Review expired. Request the change again.")
+                    _,request,expected=saved
+
+                    def review(prompt,revision):
+                        if prompt!=expected:
+                            raise ValueError("Scope changed. Review again.")
+                    result=panel.perform(request,cwd,authorize=review)
+                elif self.path=="/dismiss":
+                    pending.pop(json.loads(body)["ticket"],None)
+                    result={}
+                else:
+                    request=json.loads(body)
+
+                    def propose(prompt,revision):
+                        pending.clear()
+                        ticket=secrets.token_urlsafe(32)
+                        pending[ticket]=(time.monotonic()+180,request,prompt)
+                        raise ReviewRequired(dict(ticket=ticket,message=prompt))
+                    result=panel.perform(request,cwd,authorize=propose)
+            except ReviewRequired as exc:
+                result=dict(confirmation=exc.args[0])
             except json.JSONDecodeError:
                 result = {"failure": "Unreadable settings or service response. Check diagnostics and repair if necessary."}
             except BlockingIOError:
@@ -615,7 +719,7 @@ def browser(panel, cwd=None, *, block=False, launch=webbrowser.open):
                 result = {"failure": str(exc)}
             except Exception:
                 result = {"failure": "Local operation failed. Refresh or check diagnostics."}
-            self.reply(json.dumps(result), "application/json")
+            self.reply(json.dumps(result), "text/plain" if form else "application/json")
 
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
     host = f"127.0.0.1:{server.server_port}"
@@ -689,6 +793,9 @@ if __name__ == "__main__":
     try:
         command(Path(sys.argv[2]), sys.argv[1])
     except Exception as error:
+        if os.getenv("CLA_TRAY_OUTPUT") and sys.stderr:
+            print(str(error),file=sys.stderr)
+            sys.exit(1)
         if WINDOWS and sys.argv[1] not in ("auto","indicator"):
             ctypes.windll.user32.MessageBoxW(None, str(error), "Local AI", 16)
         else:

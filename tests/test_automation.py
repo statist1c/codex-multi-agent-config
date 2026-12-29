@@ -87,7 +87,7 @@ class Cases(unittest.TestCase):
         self.save("add",path=self.path)
         w,revision=self.ui.worker()
         data=dict(paths=[self.path],enabled=False)
-        self.assertFalse(self.ui.permission(w,"toggle",data))
+        self.assertIn(self.path,self.ui.permission(w,"toggle",data))
         self.assertRaises(ValueError,self.ui.perform,dict(action="toggle",revision=revision,changes=data,confirmed=True),embedded=True)
         self.save("toggle",**data)
         self.assertFalse(self.ui.status(self.path)["enabled"])

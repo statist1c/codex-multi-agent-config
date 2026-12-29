@@ -1,3 +1,10 @@
+# Codex Local Accelerator 2.5.1 · Stable
+
+- Review changes in the themed dashboard, supported Codex confirmation forms, Windows tray menus and uninstall wizard. Cancel keeps pending dashboard edits.
+- Bind decisions to the reviewed scope and reject stale or repeated submissions. Review a verified installer once before launching Setup.
+- See [remaining Windows prompts](docs/stable-25.md#reviewing-changes). Windows releases remain unsigned. Existing 2.5.0 installations use the stable updater.
+- Inference, routing, worker configuration and reporting are unchanged. Actual Codex subscription savings remain unproven.
+
 # Codex Local Accelerator 2.5.0 · Stable
 
 - Maximum Savings and Local-First can use direct, bounded read-only inference. Honor the configured timeout and allow limited read-only correction when reasoning exhausts the output budget.

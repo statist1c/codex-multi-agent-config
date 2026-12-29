@@ -17,6 +17,7 @@ import integrate as engine
 import manage
 import control
 import panel
+import updates
 import service
 import devices
 import shortcuts
@@ -28,7 +29,7 @@ NAME = "Codex Local Accelerator"
 VERSION = engine.VERSION
 EXE = "Maintenance.exe"
 OLDER = "Previous.exe"
-DATA = ("context-benchmark.json","benchmarks.json", "activity.sqlite3", "observed.json", "inventory.json", "settings.json", "statistics.sqlite3", "evidence.sqlite3", "ollama.log",
+DATA = ("dashboard-tab", "context-benchmark.json","benchmarks.json", "activity.sqlite3", "observed.json", "inventory.json", "settings.json", "statistics.sqlite3", "evidence.sqlite3", "ollama.log",
         "ollama.previous.log", "usage-summary.json", "server.json", "last-start", "paused",
         "maintenance.json", "update-state.json", "update-options.json", "installed.json")
 
@@ -215,7 +216,7 @@ def deploy(home, opts):
             raise ValueError("Use the matching installer to repair")
         if previous.get("blocks",{}).get("config.toml") and not opts.migrate:
             raise ValueError("Legacy registration found. Select Import existing bridge or use --migrate.")
-        if product and tuple(map(int,product["version"].split("."))) > tuple(map(int,VERSION.split("."))) and not opts.restore:
+        if product and updates.version(product["version"]) > updates.version(VERSION) and not opts.restore:
             raise ValueError("Downgrade blocked. Use the verified rollback command.")
         if not product and base.exists() and any(base.iterdir()):
             raise ValueError("Choose an empty installation directory")

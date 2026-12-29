@@ -145,7 +145,7 @@ class Server:
                           ["cwd","delegation_id","outcome"])
             self.tools = {spec["name"]: spec for spec in (*catalog(schema), dashboard, action, status, launch, route, feedback)}
             props = self.tools[DELEGATE]["inputSchema"]["properties"]
-            safe = tool(READ, "Read only. Supply operation for literal search (query) or logs (path, query, field). "
+            safe = tool(READ, "First choice before shell for exact queries or routine drafts. Read only. Supply operation for literal search (query) or logs (path, query, field). "
                         "Or supply task for local summaries, translations or code drafts with up to 6 source_files "
                         "(relative, optional #L10-L40). Omit files for opt-in retrieval or use operation=context with query. No shell. Absolute cwd.",
                         {**{k:props[k] for k in ("cwd","task","category","source_files")},

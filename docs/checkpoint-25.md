@@ -10,3 +10,7 @@ Branch accelerator-2.5 from a3cf4bd (main, v2.4.0). Keep the live 2.4 runtime an
 - E in progress · 127 native passes and two symlink skips, prior CI matrix and package passed. All three ordinary CLI prompts selected local_read, two used inference. Offline bundle import, CPU encoding and removal passed. Edge project toggles, one profile confirmation and settings passed. Tray lock, duplicate suppression and exit passed. No targetable Desktop or taskbar window. Second Edge run, upgrade, repair, rollback, re-upgrade, uninstall, reinstall and retained settings checks passed on candidate 32d7364. PR #7 CI passed on Windows and Ubuntu. Added in-flight directory replacement checks and a second whole-set publication preflight. Next required external step is to run the candidate-guide Desktop test on a separate profile with the 2.5 plugin active.
 - F · PR #7 for the development branch. Keep stable publication and in-place upgrade blocked until Desktop and clean installation evidence is reviewed. See the adjacent CLA25-validation directory for isolated logs and the release report.
 - Blockers · no Windows Sandbox command or known clean VM. No current-user signing certificate. SignPath fork eligibility and owner approval outstanding. Keep unsigned updates manual.
+
+## RC continuation
+
+- PR #7 merged at 87a3341. RC.1 preserves opt-in previews, uses semantic version ordering for installer upgrades and adds verified staging controls. The 21 unified tests passed. Next check the live panel and full-catalog routing with the new installer.

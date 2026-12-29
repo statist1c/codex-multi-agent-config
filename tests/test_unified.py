@@ -224,6 +224,52 @@ class Maintenance(Home):
         self.assertRaises(ValueError,updates.fetch,"http://example.org",10)
 
     @patch.object(updates,"WINDOWS",True)
+    def test_preview_selection(self):
+        def release(v):
+            item = json.loads(json.dumps(self.release()).replace("9.0.0",v))
+            return dict(item,prerelease="-" in v)
+        rc = release("2.5.0-rc.1")
+        with patch.object(updates,"VERSION","2.4.0"):
+            self.assertFalse(updates.choose([rc])["available"])
+            self.assertTrue(updates.choose([rc],True)["available"])
+            self.assertEqual(updates.choose([rc,release("2.5.0")],True)["latest"],"2.5.0")
+        with patch.object(updates,"VERSION","2.5.0-rc.1"):
+            self.assertFalse(updates.choose([rc],True)["available"])
+            self.assertTrue(updates.choose([release("2.5.0")])["available"])
+
+    @patch.object(updates,"WINDOWS",True)
+    def test_review_state_and_schedule(self):
+        self.assertFalse(updates.status(self.state)["can_download"])
+        replace(self.state/"installed.json",encode(dict(product=dict(version="2.4.0"))))
+        def get(url,limit,progress=None):
+            if progress:
+                progress(3)
+                self.assertTrue(updates.status(self.state)["busy"])
+                return b"abc"
+            return encode([self.release()])
+        with patch.object(updates,"fetch",side_effect=get) as fetch, patch.object(updates,"verify",return_value="Unsigned"):
+            updates.check(self.state)
+            self.assertTrue(updates.status(self.state)["can_download"])
+            updates.check(self.state,True)
+            status=updates.status(self.state)
+            self.assertTrue(status["can_install"])
+            self.assertFalse(status["can_download"])
+            updates.check(self.state)
+            self.assertTrue(updates.status(self.state)["can_install"])
+            calls=fetch.call_count
+            now=updates.status(self.state)["result"]["checked"]
+            with patch("updates.time.time",return_value=now+86399):
+                updates.check(self.state,automatic=True)
+                self.assertEqual(fetch.call_count,calls)
+            with patch("updates.time.time",return_value=now+86400):
+                updates.check(self.state,automatic=True)
+                self.assertEqual(fetch.call_count,calls+1)
+            (self.state/"updates/setup.exe").unlink()
+            self.assertFalse(updates.status(self.state)["can_install"])
+            self.assertTrue(updates.status(self.state)["can_download"])
+        self.assertFalse(updates.due(dict(check=False,interval=1),{}))
+
+    @patch.object(updates,"WINDOWS",True)
     def test_invalid_asset_never_staged(self):
         with patch.object(updates,"fetch",side_effect=[encode([self.release()]),b"bad"]):
             updates.check(self.state,True)

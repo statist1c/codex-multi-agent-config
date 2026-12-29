@@ -61,7 +61,7 @@ def windows(out,files):
         archive(temp/"payload.zip",{k:v for k,v in files.items() if not k.startswith("docs/")})
         (temp/"app.ico").write_bytes(icon())
         source=(ROOT/"installer/windows/Setup.cs").read_text(encoding="utf-8")
-        (temp/"Setup.cs").write_text(source.replace("PRODUCT_VERSION", VERSION), encoding="utf-8-sig")
+        (temp/"Setup.cs").write_text(source.replace("PRODUCT_VERSION", VERSION).replace("ASSEMBLY_VERSION", VERSION.split("-")[0]), encoding="utf-8-sig")
         exe=out/(PREFIX+"Setup-"+VERSION+"-x64.exe")
         compiler=Path(os.environ["SystemRoot"])/"Microsoft.NET/Framework64/v4.0.30319/csc.exe"
         subprocess.run([str(compiler),"/nologo","/optimize+","/target:winexe","/platform:x64",

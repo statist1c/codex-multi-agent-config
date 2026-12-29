@@ -106,7 +106,36 @@ def status(state):
     settings, result = state_info(state)
     installed = product(state)
     last=json.loads(read(state/"maintenance.json") or b"{}")
-    return dict(options=settings, result=result, last=last, maintenance=bool(installed), previous=installed.get("previous") or ("Direct bridge" if installed.get("legacy") else None),
+    busy = False
+    try:
+        with lease(state/"update.lock"):
+            pass
+    except BlockingIOError:
+        busy = True
+    if not busy and result.get("status") in ("Checking","Downloading","Verifying"):
+        result = dict(status="Interrupted. Check for updates again.")
+    available = bool(result.get("available") and result.get("latest")
+                     and version(result["latest"]) > version(VERSION)
+                     and (settings["experimental"] or "-" not in result["latest"]))
+    result["available"] = available
+    staged = state/"updates"/("setup.exe" if WINDOWS else "linux.tar.gz")
+    ready = False
+    if available and result.get("status")=="Ready for review":
+        try:
+            ready = (staged.resolve()==staged and staged.is_file() and staged.stat().st_nlink==1
+                     and staged.stat().st_size==result.get("size") and bool(result.get("verification"))
+                     and staged.stat().st_mtime_ns==result.get("verified_mtime"))
+        except OSError:
+            pass
+        if not ready:
+            result["status"]="Staged file changed or missing. Download again."
+            result.pop("verification",None)
+    if not available and result.get("latest") and not busy:
+        result["status"]="No compatible newer release"
+        result.pop("verification",None)
+    return dict(busy=busy,can_download=available and not busy and not ready,
+                can_install=WINDOWS and bool(installed) and ready and not busy,
+                options=settings, result=result, last=last, maintenance=bool(installed), previous=installed.get("previous") or ("Direct bridge" if installed.get("legacy") else None),
                 auto_install=False, signing_available=bool(PUBLISHER_THUMBPRINT))
 
 
@@ -138,9 +167,11 @@ def verify(path, info):
     return "Valid Authenticode signature. Publisher approval required."
 
 
-def check(state, download=False):
+def check(state, download=False, *, automatic=False):
     with lease(state/"update.lock"):
-        settings,_=state_info(state)
+        settings,last=state_info(state)
+        if automatic and not due(settings,last):
+            return
         info=dict(checked=int(time.time()),status="Checking")
         flag=state/"cancel-update"
         flag.unlink(missing_ok=True)
@@ -154,7 +185,20 @@ def check(state, download=False):
         save()
         try:
             info.update(choose(json.loads(fetch(API,3<<20)),settings["experimental"]))
+            if flag.exists():
+                raise ValueError("Cancelled")
             info["status"]="Available" if info["available"] else "No compatible newer release"
+            if (info["available"] and last.get("status")=="Ready for review"
+                    and all(info[k]==last.get(k) for k in ("latest","sha","size","url")) and not download):
+                cached = state/"updates"/("setup.exe" if WINDOWS else "linux.tar.gz")
+                if cached.is_file():
+                    info.update(status="Verifying",received=info["size"])
+                    save()
+                    message=verify(cached,info)
+                    if flag.exists():
+                        raise ValueError("Cancelled")
+                    info.update(verification=message,status="Ready for review",verified_mtime=cached.stat().st_mtime_ns)
+                    return
             if info["available"] and (download or settings["download"]):
                 if shutil.disk_usage(state).free<info["size"]+(128<<20):
                     raise ValueError("Insufficient staging space")
@@ -166,7 +210,14 @@ def check(state, download=False):
                 if flag.exists():
                     raise ValueError("Cancelled")
                 replace(path,data)
-                info.update(verification=verify(path,info),status="Ready for review")
+                info["status"]="Verifying"
+                save()
+                message=verify(path,info)
+                if flag.exists():
+                    raise ValueError("Cancelled")
+                info.update(verification=message,status="Ready for review",verified_mtime=path.stat().st_mtime_ns)
+        except json.JSONDecodeError:
+            info["status"]="GitHub returned unreadable release information. Try again later."
         except ValueError as exc:
             info["status"]=str(exc)[:160]
         except Exception:
@@ -175,13 +226,18 @@ def check(state, download=False):
             save()
 
 
+def due(settings,last):
+    elapsed=time.time()-last.get("checked",0)
+    return settings["check"] and (elapsed<0 or elapsed>=settings["interval"]*3600)
+
+
 def schedule(state, manual=False, download=False):
     settings,last=state_info(state)
-    if not manual and (not settings["check"] or time.time()-last.get("checked",0)<settings["interval"]*3600):
+    if not manual and not due(settings,last):
         return
     def run():
         try:
-            check(state,download)
+            check(state,download,automatic=not manual)
         except BlockingIOError:
             pass
     threading.Thread(target=run,daemon=True).start()
@@ -201,8 +257,10 @@ def command(state, action, changes):
         (state/"cancel-update").touch()
         return "Cancellation requested"
     if action in ("update-check","update-download"):
+        if action=="update-download" and not status(state)["can_download"]:
+            raise ValueError("Check for a newer compatible release before downloading.")
         schedule(state,True,action=="update-download")
-        return "Check underway. Refresh to see the result."
+        return "Checking GitHub. Progress appears in Maintenance."
     if not WINDOWS:
         raise ValueError("Use the Linux maintenance script")
     with lease(state/"update.lock"), worker_slot(state,8,True):
@@ -222,7 +280,7 @@ def command(state, action, changes):
             if info.get("status")!="Ready for review":
                 raise ValueError("Download and verify first")
             latest=choose(json.loads(fetch(API,3<<20)),settings["experimental"])
-            if not latest["available"] or info["sha"]!=latest["sha"]:
+            if not latest["available"] or any(info.get(k)!=latest[k] for k in ("latest","sha","url","size")):
                 raise ValueError("Release changed. Check again.")
             exe=state/"updates/setup.exe"
             message=verify(exe,latest)

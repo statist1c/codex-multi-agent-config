@@ -89,7 +89,7 @@ def recommend(worker, category, complexity, context, reasoning, override="auto")
     from local import hardware
     answer = lambda route, why, n=0: dict(recommendation=route, basis=why, samples=n,
                                           context=context, reasoning=reasoning)
-    if worker.values.get("mode")=="cloud" and complexity!="exact":
+    if worker.values.get("mode")=="cloud" and (complexity!="exact" or not worker.tools):
         return answer("primary","Cloud Only")
     if complexity == "critical":
         return answer("primary","Sensitive or complex task")
@@ -111,7 +111,7 @@ def recommend(worker, category, complexity, context, reasoning, override="auto")
         if resident.get("resident") and worker.values.get("automatic_hardware",True) and (
                 resident.get("cpu_offload") and worker.values.get("gpu",True)):
             return answer("primary","CPU offload detected. Check model and GPU capacity first.")
-        if snapshot.get("ram_free_mib",4096) < 2048 or (
+        if snapshot.get("ram_free_mib",4096) < 2048 or (worker.values.get("gpu",True) and not worker.values.get("cpu",True) and
                 snapshot.get("vram_free_mib",2048) < 768 and not worker.api.residency(worker.model)["resident"]):
             return answer("primary","Memory pressure")
     except (ValueError, KeyError, OSError):
@@ -124,34 +124,35 @@ def recommend(worker, category, complexity, context, reasoning, override="auto")
     try:
         migrate(db)
         marks = ",".join("?" for _ in KINDS)
-        rows = db.execute(f"""SELECT e.kind,e.data,json_extract(f.data,'$.outcome'),c.kind
+        rows = db.execute(f"""SELECT e.kind,e.data,json_extract(f.data,'$.outcome'),json_extract(f.data,'$.reason')
             FROM events e LEFT JOIN events f ON f.kind='feedback'
             AND json_extract(e.data,'$.delegation_id')=json_extract(f.data,'$.delegation_id')
-            LEFT JOIN events c ON c.kind='cloud_escalation'
-            AND json_extract(e.data,'$.delegation_id')=json_extract(c.data,'$.delegation_id')
             WHERE e.kind IN ({marks}) AND e.rowid > coalesce((SELECT value FROM cla_meta WHERE key='routing'),0)
             AND e.at > ? AND json_extract(e.data,'$.project')=? AND json_extract(e.data,'$.category')=?
             AND json_extract(e.data,'$.model_digest')=? AND json_extract(e.data,'$.context')=?
             AND json_extract(e.data,'$.reasoning')=? ORDER BY e.rowid DESC LIMIT 24""",
-            (*KINDS, int(time.time())-30*86400,worker.project,category,ids[worker.model],context,reasoning)).fetchall()
+            (*KINDS, int(time.time())-7*86400,worker.project,category,ids[worker.model],context,reasoning)).fetchall()
     finally:
         db.close()
-    n = len(rows)
-    if n < 6:
-        return answer("local","Routine work only. Insufficient matching history, verify independently.",n)
-    bad = 0
-    for status, raw, decision, escalation in rows:
-        item = json.loads(raw)
-        if (decision in ("rejected","corrected") or status in ("timeout","failed","partial","escalate")
-                or item.get("verified") is False or item.get("failed_commands")):
-            bad += 1
-        elif item.get("command_review") or item.get("context_warning"):
-            bad += .75
-        elif escalation or item.get("retries") or item.get("seconds",0)>90 or item.get("coordination_seconds",0)>10:
-            bad += .25
-    if bad/n >= .4:
-        return answer("primary","Repeated failures or costly corrections in recent matching work",n)
-    return answer("local","Routine task without a repeated failure pattern. Verify the report.",n)
+    # Explicit quality reviews and completed verification only. Availability,
+    # approval, missing feedback and elapsed time are not correctness labels.
+    judged=[]
+    for status,raw,decision,reason in rows:
+        item=json.loads(raw)
+        if status in ("timeout","failed","cancelled") or item.get("check_unavailable"):
+            continue
+        if reason in ("timeout","security","context","evidence"):
+            continue
+        if decision in ("corrected","rejected"):
+            judged.append(False)
+        elif decision=="accepted":
+            judged.append(True)
+        elif isinstance(item.get("verified"),bool):
+            judged.append(item["verified"])
+    n=len(judged)
+    if n>=6 and judged.count(False)/n>=.4:
+        return answer("primary","Repeated reviewed or verified errors in recent matching work",n)
+    return answer("local","Routine work. Verify the result.",n)
 
 
 # The activity view spans stdio processes. Only non-content fields go into the timeline.

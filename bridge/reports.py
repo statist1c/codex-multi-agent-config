@@ -42,87 +42,138 @@ def number(v):
 
 def tool_event(row,event):
     name=event.get("tool","")
-    uid=event.get("tool_id")
-    if not name.startswith(PREFIX) or not uid:
+    if not name.startswith(PREFIX):
         return
     name=name[len(PREFIX):]
     if name not in ("inspect_workspace","local_read","delegate_ollama_agent","record_local_outcome"):
+        return
+    uid=event.get("tool_id")
+    if not uid:
+        row["incomplete"]=True
         return
     seen=row.setdefault("seen",[])
     tag=key(uid)
     if tag in seen:
         return
-    if len(seen)>=256:
+    if len(seen)>=512:
         row["incomplete"]=True
         return
     seen.append(tag)
-    response=event.get("response") or {}
-    if isinstance(response,str):
-        response=json.loads(response)
-    if not isinstance(response,dict):
+    try:
+        response=event.get("response")
+        if isinstance(response,str):
+            response=json.loads(response)
+        if not isinstance(response,dict):
+            raise ValueError()
+        data=response.get("structuredContent") or response.get("structured_content")
+        if data is None:
+            data=json.loads(response["content"][0]["text"]) if response.get("content") else response
+        if not isinstance(data,dict) or not data:
+            raise ValueError()
+    except (TypeError,KeyError,ValueError,IndexError):
         row["unclassified"]+=1
         return
-    data=response.get("structuredContent") or response.get("structured_content")
-    if data is None and response.get("content"):
-        try:
-            data=json.loads(response["content"][0]["text"])
-        except (TypeError,KeyError,ValueError,IndexError):
-            data=None
-    if not isinstance(data,dict):
-        row["unclassified"]+=1
-    elif name=="record_local_outcome":
-        if data.get("recorded") is True and data.get("outcome") in ("accepted","corrected","rejected"):
-            row[data["outcome"]]+=1
-    elif "delegation_id" in data and isinstance(data.get("metrics"),dict):
-        metrics=data["metrics"]
-        row["calls"]+=1
-        status=data.get("status")
-        group=("success" if status in ("success","verified") else "cancelled" if status=="cancelled"
-               else "failed" if status in ("timeout","failed") else "other")
-        row[group]+=1
-        sec=metrics.get("seconds")
-        if type(sec) in (float,int) and 0<=sec<=86400:
-            row["local_ms"]+=round(sec*1000)
+    if name=="record_local_outcome":
+        label=data.get("outcome")
+        if data.get("recorded") is True and label in ("accepted","corrected","rejected","escalated"):
+            row[label]=row.get(label,0)+1
+        return
+    delegation=data.get("delegation_id")
+    if delegation:
+        # A client can issue a different hook tool ID for the same worker result.
+        marker=key("delegation",delegation)
+        if marker in seen:
+            return
+        seen.append(marker)
+    status=data.get("status")
+    error=response.get("isError") is True or response.get("is_error") is True or "error" in data
+    if not delegation and not status and not error and data.get("passed") is not False:
+        if name!="delegate_ollama_agent" and data.keys() & {"hits","lines","count","equal","passed","trusted","items","chunks","matches","evidence"}:
+            row["exact"]+=1
         else:
-            row["missing_time"]=True
-        incoming,outgoing=number(metrics.get("input_tokens")),number(metrics.get("output_tokens"))
-        if incoming is None or outgoing is None:
-            row["missing_local"]+=1
-        row["local_in"]+=incoming or 0
-        row["local_out"]+=outgoing or 0
-    elif name!="delegate_ollama_agent" and "error" not in data:
-        row["exact"]+=1
+            row["unclassified"]+=1
+        return
+    groups={"success":"success","verified":"success","failed":"failed","cancelled":"cancelled",
+            "rejected":"denied","timeout":"timeout","partial":"other","needs_review":"other","escalate":"other"}
+    group=groups.get(status) if isinstance(status,str) else None
+    if not group:
+        group="failed" if status is None and (error or data.get("passed") is False) else "unclassified"
+    if group=="success" and error:
+        group="unclassified"
+    row[group]=row.get(group,0)+1
+    row["calls"]+=1
+    metrics=data.get("metrics")
+    if not isinstance(metrics,dict):
+        metrics={}
+    row["retries"]=row.get("retries",0)+(number(metrics.get("retries")) or 0)
+    sec=metrics.get("seconds")
+    if type(sec) in (float,int) and 0<=sec<=86400:
+        row["local_ms"]+=round(sec*1000)
     else:
-        row["unclassified"]+=1
+        row["missing_time"]=True
+    incoming,outgoing=number(metrics.get("input_tokens")),number(metrics.get("output_tokens"))
+    if incoming is None or outgoing is None:
+        row["missing_local"]+=1
+    row["local_in"]+=incoming or 0
+    row["local_out"]+=outgoing or 0
+
+
+def capture_error(state,meta,name,result):
+    """Some hosts skip PostToolUse on MCP errors. Only update a matching open hook row."""
+    if not isinstance(meta,dict) or not (state/"turns.sqlite3").is_file():
+        return
+    info=meta.get("x-codex-turn-metadata",{})
+    if isinstance(info,str):
+        info=json.loads(info)
+    if not isinstance(info,dict):
+        return
+    turn=info.get("turn_id") or meta.get("turnId")
+    call=meta.get("callId")
+    ids=(meta.get("threadId"),info.get("thread_id"),meta.get("sessionId"),info.get("session_id"))
+    valid=lambda s:isinstance(s,str) and 0<len(s)<=256
+    if not valid(turn) or not valid(call):
+        return
+    candidates={key(s,turn) for s in ids if valid(s)}
+    if candidates:
+        record(state,dict(event="PostToolUse",turn=turn,tool=PREFIX+name,tool_id=call,
+                          response=result),existing=candidates)
 
 
 def summarize(row):
     r={k:v for k,v in row.items() if k not in ("seen","start","pending")}
+    r["uncached"]=(r["in_tokens"]-r["cached"] if r["completed"] and r["completed"]==r["requests"] and not r["missing_cached"]
+                   and not r["missing_cloud"] and r["in_tokens"]>=r["cached"] else None)
     total=r["local_in"]+r["local_out"]
     both=total+r["in_tokens"]+r["out_tokens"]
     missing=(r["missing_cloud"] or r["missing_local"] or r["unclassified"] or r.get("incomplete")
-             or not r["completed"] or r["requests"]!=r["completed"])
+             or not r["completed"] or r["requests"]!=r["completed"] or r["cached"]>r["in_tokens"])
     r["token_share"]=round(100*total/both,1) if both and not missing else None
     ms=r.get("elapsed")
     r["time_share"]=(round(100*r["local_ms"]/ms,1) if ms and not r.get("missing_time")
-                     and not r["unclassified"] and r["local_ms"]<=ms and r["calls"]<=1 else None)
+                     and not r["unclassified"] and not r.get("incomplete") and r["local_ms"]<=ms and r["calls"]<=1 else None)
     return r
 
 
-def record(state,event,now=None):
-    if not event.get("session") or not event.get("turn") or event.get("event") not in EVENTS:
+def record(state,event,now=None,*,existing=None):
+    if (existing is None and not event.get("session")) or not event.get("turn") or event.get("event") not in EVENTS:
         return {}
     values,_=control.load(state)
     if not values.get("turn_reports",True):
         return {}
     now=int(time.time()*1000) if now is None else now
     name=event["event"]
-    tid=key(event["session"],event["turn"])
+    tid=key(event["session"],event["turn"]) if existing is None else None
     with closing(database(state)) as db,db:
         db.execute("CREATE TABLE IF NOT EXISTS reports(id TEXT PRIMARY KEY, at INTEGER, data TEXT)")
         db.execute("BEGIN IMMEDIATE")
+        if existing is not None:
+            # Never guess from recency, activity or a single running worker.
+            matches=[k for k in existing if db.execute("SELECT 1 FROM reports WHERE id=?",(k,)).fetchone()]
+            if len(matches)!=1:
+                return {}
+            tid=matches[0]
         old=db.execute("SELECT data FROM reports WHERE id=?",(tid,)).fetchone()
-        row=json.loads(old[0]) if old else dict.fromkeys(COUNTS,0)
+        row=json.loads(old[0]) if old else dict.fromkeys((*COUNTS,"retries","escalated","timeout","denied"),0)
         if row.get("done"):
             return {}
         if name=="UserPromptSubmit":
@@ -150,7 +201,7 @@ def record(state,event,now=None):
     if row.get("done") and values.get("turn_notice",True):
         s=summarize(row)
         share="unavailable" if s["token_share"] is None else str(s["token_share"])+"%"
-        return {"systemMessage":f'Accelerator · {s["calls"]} local calls ({s["success"]} successful, {s["failed"]} failed, {s["cancelled"]} cancelled) · {s["exact"]} exact · {max(s["requests"],s["completed"])} host requests · local token share {share}'}
+        return {"systemMessage":f'Accelerator · {s["calls"]} local calls ({s["success"]} successful, {s["failed"]} failed, {s.get("timeout",0)} timed out, {s["cancelled"]} cancelled, {s.get("denied",0)} denied, {s["other"]} other, {s["unclassified"]} unknown) · {s["exact"]} exact · {max(s["requests"],s["completed"])} host requests · local token share {share}'}
     return {}
 
 

@@ -176,10 +176,23 @@ class History(Home):
             self.event(i,False)
         self.assertEqual(route(),"local")
         self.event(5,False)
+        self.assertEqual(route(),"local")
+        for i in range(6,12):
+            self.event(i)
+        self.assertEqual(route(),"local")
+        for i in range(12,18):
+            outcomes.feedback(self.state,"a",self.event(i),"rejected","incorrect")
         self.assertEqual(route(),"primary")
         self.assertEqual(route(context=16384),"local")
         self.assertEqual(route("critical"),"primary")
         self.assertEqual(route("exact"),"deterministic")
+        from contextlib import closing
+        with closing(sqlite3.connect(self.state/"statistics.sqlite3")) as db,db:
+            db.execute("UPDATE events SET at=at-8*86400")
+        self.assertEqual(route(),"local")
+        for i in range(18,24):
+            outcomes.feedback(self.state,"a",self.event(i),"corrected","implementation")
+        self.assertEqual(route(),"primary")
         outcomes.reset(self.state)
         self.assertEqual(route(),"local")
         hw.return_value={"ram_free_mib":1024}
@@ -236,6 +249,12 @@ class Maintenance(Home):
         with patch.object(updates,"VERSION","2.5.0-rc.1"):
             self.assertFalse(updates.choose([rc],True)["available"])
             self.assertTrue(updates.choose([release("2.5.0")])["available"])
+        for previous in ("2.5.0-rc.2","2.5.0-rc.3","2.5.0"):
+            with patch.object(updates,"VERSION",previous):
+                for previews in (False,True):
+                    pick=updates.choose([release("2.5.0-rc.2"),release("2.5.0")],previews)
+                    self.assertEqual(pick["latest"],"2.5.0")
+                    self.assertEqual(pick["available"],previous!="2.5.0")
 
     @patch.object(updates,"WINDOWS",True)
     def test_review_state_and_schedule(self):

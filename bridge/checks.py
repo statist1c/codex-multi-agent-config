@@ -238,11 +238,13 @@ def inspect(worker, cwd, args, stop, deadline):
     if op == "profile":
         profile = args.get("profile")
         if profile not in worker.profiles.get(str(cwd), []) or profile not in profiles.PROFILES:
-            raise ValueError("Profile not approved for this project root")
+            from control import Denied
+            raise Denied("Profile not approved for this project root")
         if profile in profiles.WRITERS:
             from changes import staging, scan
             if not worker.projects[cwd]:
-                raise ValueError("This profile requires a writable project")
+                from control import Denied
+                raise Denied("This profile requires a writable project")
             with staging() as stage:
                 if stage.is_relative_to(cwd):
                     raise ValueError("Workspace contains staging directory")

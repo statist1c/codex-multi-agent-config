@@ -72,7 +72,7 @@ def catalog(worker):
                 for k in ("cwd", "path", "other", "query", "field")}}, ["operation", "cwd"]))
     return [
         *optional,
-        tool(DELEGATE, "Sandboxed local work. For writes specify expected_files. Auto/Local-First source_files selects no-shell inference. Verify results.",
+        tool(DELEGATE, "Sandbox work. Writes require expected_files. Read-only source_files selects no-shell inference.",
              {"task": {"type": "string", "minLength": 1, "maxLength": 65536},
               "cwd": {"type": "string"}, "model": {"type": "string", "default": worker.model},
               "sandbox": {"type": "string", "enum": modes, "default": "read-only"},
@@ -149,16 +149,15 @@ class Server:
                           "complexity":{"type":"string","enum":["exact","routine","critical"]},
                           "override":{"type":"string","enum":["auto","primary","local"]}},
                          ["cwd","category","complexity"])
-            feedback = tool("record_local_outcome", "Record one reviewed result and optionally a separate escalation.",
+            feedback = tool("record_local_outcome", "Optional review or escalation by ID. No automatic acceptance.",
                           {**optional, "delegation_id":{"type":"string","maxLength":32},
                            "outcome":{"type":"string","enum":["accepted","corrected","rejected","escalated"]},
                            "reason":{"type":"string","enum":outcomes.REASONS}},
                           ["cwd","delegation_id","outcome"])
             self.tools = {spec["name"]: spec for spec in (*catalog(schema), dashboard, action, status, launch, route, feedback)}
             props = self.tools[DELEGATE]["inputSchema"]["properties"]
-            safe = tool(READ, "First choice before shell for exact queries or routine drafts. Read only. Supply operation for literal search (query) or logs (path, query, field). "
-                        "Or supply task for local summaries, translations or code drafts with up to 6 source_files "
-                        "(relative, optional #L10-L40). Omit files for opt-in retrieval or use operation=context with query. No shell. Absolute cwd.",
+            safe = tool(READ, "Read only. Absolute cwd. Use operation for exact data, or pass the exact task with up to 6 relative source_files "
+                        "(optional #L10-L40) for a complete routine job. Omit for retrieval. No shell.",
                         {**{k:props[k] for k in ("cwd","task","category","source_files")},
                          **{k:{"type":"string","maxLength":1024} for k in ("path","query","field","other")},
                          "operation":{"type":"string","enum":list(SAFE_OPS)}}, ["cwd"])
@@ -253,18 +252,24 @@ class Server:
                     return tool_result(result)
                 if (args.get("operation") == "tests" or args.get("verify") == "tests") and (
                         "unittest" not in worker.profiles.get(str(Path(cwd)), [])):
-                    raise ValueError("Approve unittest for this exact project root first")
+                    raise control.Denied("Approve unittest for this exact project root first")
         if name == "inspect_workspace":
             data = worker.inspect(args, stop)
             return tool_result(data, data.get("passed") is False)
         if name == DELEGATE:
             data = worker.execute(args, stop)
-            if worker.values.get("mode") in ("auto","local-first") and data["status"] in ("success","verified"):
-                # The full measurements remain in local statistics. Keep exceptions and file evidence intact.
-                data["metrics"]={k:v for k,v in data["metrics"].items() if k in (
-                    "route","device","seconds","verified","verification","context","reasoning","retries",
-                    "input_tokens","output_tokens","cached_input_tokens","cache_hit","tests","statistics_error",
-                    "aux_device","retrieval_s","retrieval_warning","partial_index")}
+            if data.get("metrics",{}).get("denied"):
+                data["status"]="rejected"
+            if self.controller:
+                # Keep warnings and file evidence here. Detailed counters stay in statistics.
+                data["metrics"]={k:v for k,v in data.get("metrics",{}).items() if k in (
+                    "route","seconds","verified","verification","retries","input_tokens","output_tokens",
+                    "tests","statistics_error","retrieval_warning","partial_index","report_truncated",
+                    "context_warning","residency_warning","withheld","check_unavailable","failed_commands",
+                    "command_review","no_tracked_diff","partial_publication","exhausted","cache_hit",
+                    "exit_code","retry_seconds","empty_report","verification_seconds")
+                    and v is not None and (k not in ("cache_hit","retries") or v)}
+                data.pop("model",None)
             # A worker can recover after a shell error. Preserve the final report and
             # flag it for review without suggesting an automatic retry of edits.
             return tool_result(data, data["status"] not in ("success", "needs_review", "verified", "partial"))
@@ -285,7 +290,7 @@ class Server:
             totals = {k: totals[k] for k in ("delegations", "summary") if k in totals}
         return tool_result({"running": running, "statistics": totals})
 
-    def dispatch(self, key, name, args, modern, stop):
+    def dispatch(self, key, name, args, modern, stop, meta=None):
         try:
             if name in WORK:
                 from runtime import worker_slot
@@ -293,8 +298,14 @@ class Server:
                     result = self.call(name, args, stop)
             else:
                 result = self.call(name, args, stop)
-        except (InterruptedError, TimeoutError):
-            result = tool_result({"error": "Operation cancelled or timed out"}, True)
+        except InterruptedError:
+            result = tool_result({"error":"Operation cancelled","status":"cancelled"},True)
+        except TimeoutError:
+            result = tool_result({"error":"Operation timed out","status":"timeout"},True)
+        except control.Denied as exc:
+            result=tool_result({"error":str(exc),"status":"rejected"},True)
+        except PermissionError:
+            result=tool_result({"error":"Permission denied","status":"rejected"},True)
         except json.JSONDecodeError:
             result = tool_result({"error":"Unreadable settings or service response. Check diagnostics."}, True)
         except BlockingIOError:
@@ -303,6 +314,17 @@ class Server:
             result = tool_result({"error": str(exc)}, True)
         except Exception:
             result = tool_result({"error": "Local service failure. Run diagnostics."}, True)
+        if self.controller and name in WORK and result.get("isError"):
+            try:
+                reports.capture_error(self.controller.state,meta,name,result)
+            except Exception:
+                pass  # An unavailable optional report must never change a worker outcome.
+        # Structured MCP clients already receive this result. Avoid serializing the
+        # whole response twice. Preserve text for errors, app hooks and older clients.
+        if (name in (READ,DELEGATE,"inspect_workspace","get_accelerator_status","record_local_outcome")
+                and (modern or self.legacy in LEGACY[:2]) and not result.get("isError")
+                and "structuredContent" in result):
+            result["content"]=[]
         with self.lock:
             del self.pending[key]
             if key in self.silent:
@@ -372,7 +394,7 @@ class Server:
                 return self.send(key, tool_result({"error": "Busy"}, True), modern=modern)
             stop = threading.Event()
             self.pending[key] = (stop, time.monotonic(), name)
-            threading.Thread(target=self.dispatch, args=(key, name, args, modern, stop)).start()
+            threading.Thread(target=self.dispatch, args=(key, name, args, modern, stop, params.get("_meta"))).start()
 
     def serve(self):
         try:

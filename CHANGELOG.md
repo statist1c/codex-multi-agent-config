@@ -1,3 +1,10 @@
+# Codex Local Accelerator 2.5.0 · Stable
+
+- Maximum Savings and Local-First can use direct, bounded read-only inference. Honor the configured timeout and allow limited read-only correction when reasoning exhausts the output budget.
+- Reduce duplicate MCP output and optional review traffic. Exclude stale and unreviewed operational failures from quality routing.
+- Recover attributable MCP errors when a post-tool hook is missing. Separate timeouts, cancellations, access denials and review decisions. Preserve unknown measurements.
+- See [setup, recommended settings and monitoring](docs/stable-25.md). Actual subscription savings remain unproven. Feature development is frozen.
+
 # Codex Local Accelerator 2.5.0-rc.2 · Release candidate
 
 - Verify active plugin selection and adapter compatibility during setup and repair. Expose host settings, a dashboard launch button and global and thread app entries on supporting clients.

@@ -25,6 +25,22 @@ class Fixture(unittest.TestCase):
         control.save(self.state,control.load(self.state)[1],action,changes)
 
 
+class Responses(Fixture):
+    def test_wire_result_preserves_legacy_and_errors(self):
+        server=bridge.Server(self.ui.worker()[0],self.ui)
+        for protocol,failed,expect_text in (("2025-11-25",False,False),("2025-03-26",False,True),
+                                             ("2025-11-25",True,True)):
+            server.legacy=protocol
+            server.pending[17]=None
+            data={"summary":"evidence","status":"failed" if failed else "success"}
+            with patch.object(server,"call",return_value=bridge.tool_result(data,failed)),patch.object(server,"send") as send:
+                server.dispatch(17,bridge.READ,{},False,None)
+            result=send.call_args.args[1]
+            self.assertEqual(result["structuredContent"],data)
+            self.assertEqual(bool(result["content"]),expect_text)
+            self.assertEqual(result["isError"],failed)
+
+
 class Extension(Fixture):
     def test_native_layout_and_scope(self):
         result=native.read({"theme":"dark"})
@@ -80,6 +96,19 @@ class Telemetry(Fixture):
         raw=(self.state/"turns.sqlite3").read_bytes()
         for private in [b"hidden-",b"secret-source"]:
             self.assertNotIn(private,raw)
+
+    def test_corrections_and_escalation(self):
+        self.event("UserPromptSubmit")
+        self.event("PreModelRequest")
+        self.event("PostModelRequest",usage=dict(input_tokens=86,output_tokens=9,cached_input_tokens=80))
+        self.event("PostToolUse",tool_id="a",tool=reports.PREFIX+"local_read",
+                   response=dict(structured_content=dict(delegation_id="id",status="failed",
+                       metrics=dict(retries=1,input_tokens=20,output_tokens=7,seconds=.1))))
+        self.event("PostToolUse",tool_id="b",tool=reports.PREFIX+"record_local_outcome",
+                   response=dict(recorded=True,outcome="escalated"))
+        self.event("Stop",1100)
+        s,=reports.recent(self.state)
+        self.assertEqual((s["requests"],s["uncached"],s["failed"],s["retries"],s["escalated"]),(1,6,1,1,1))
 
     def test_interrupt_and_missing_usage(self):
         self.event("UserPromptSubmit")

@@ -63,6 +63,8 @@ def tool_event(row,event):
         row["unclassified"]+=1
         return
     data=response.get("structuredContent") or response.get("structured_content")
+    if data is None and "content" not in response:
+        data=response
     if data is None and response.get("content"):
         try:
             data=json.loads(response["content"][0]["text"])
@@ -71,11 +73,13 @@ def tool_event(row,event):
     if not isinstance(data,dict):
         row["unclassified"]+=1
     elif name=="record_local_outcome":
-        if data.get("recorded") is True and data.get("outcome") in ("accepted","corrected","rejected"):
-            row[data["outcome"]]+=1
+        if data.get("recorded") is True and data.get("outcome") in ("accepted","corrected","rejected","escalated"):
+            label=data["outcome"]
+            row[label]=row.get(label,0)+1
     elif "delegation_id" in data and isinstance(data.get("metrics"),dict):
         metrics=data["metrics"]
         row["calls"]+=1
+        row["retries"]=row.get("retries",0)+(number(metrics.get("retries")) or 0)
         status=data.get("status")
         group=("success" if status in ("success","verified") else "cancelled" if status=="cancelled"
                else "failed" if status in ("timeout","failed") else "other")
@@ -98,6 +102,8 @@ def tool_event(row,event):
 
 def summarize(row):
     r={k:v for k,v in row.items() if k not in ("seen","start","pending")}
+    r["uncached"]=(r["in_tokens"]-r["cached"] if r["completed"] and not r["missing_cached"]
+                   and not r["missing_cloud"] and r["in_tokens"]>=r["cached"] else None)
     total=r["local_in"]+r["local_out"]
     both=total+r["in_tokens"]+r["out_tokens"]
     missing=(r["missing_cloud"] or r["missing_local"] or r["unclassified"] or r.get("incomplete")
@@ -122,7 +128,7 @@ def record(state,event,now=None):
         db.execute("CREATE TABLE IF NOT EXISTS reports(id TEXT PRIMARY KEY, at INTEGER, data TEXT)")
         db.execute("BEGIN IMMEDIATE")
         old=db.execute("SELECT data FROM reports WHERE id=?",(tid,)).fetchone()
-        row=json.loads(old[0]) if old else dict.fromkeys(COUNTS,0)
+        row=json.loads(old[0]) if old else dict.fromkeys((*COUNTS,"retries","escalated"),0)
         if row.get("done"):
             return {}
         if name=="UserPromptSubmit":

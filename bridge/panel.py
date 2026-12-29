@@ -32,11 +32,13 @@ from worker import Worker
 
 RESOURCE = dict(uri="ui://accelerator/dashboard-v2.html", name="Local Accelerator",
                 mimeType="text/html;profile=mcp-app")
-POLICY = {"local-first":"Before shell, use local_read for searches and log totals, or task + source_files for tests, code, summaries and translations. Verify once.","smart": "Use deterministic tools for exact work and local inference for substantial routine work.",
-          "auto": "Use local_read for exact data and bounded routine work. Verify.",
-          "cloud": "Cloud Only. Deterministic local checks allowed, local inference disabled.",
-          "hybrid": "Prefer the primary model. Use local fallback when requested or constrained.",
-          "max": "Prefer local processing for all suitable routine work. Verify the result."}
+POLICY = {
+    "local-first":"Use local_read for substantial routine work. Pass requirements verbatim with source_files. Verify concise evidence once.",
+    "smart":"Delegate substantial routine work with local_read when it reduces primary reading.",
+    "auto":"Use local_read for useful routine work and exact data.",
+    "cloud":"No local inference. Authorized deterministic checks only.",
+    "hybrid":"Prefer primary. Local fallback available on request or when constrained.",
+    "max":"Delegate whole suitable tasks first. Pass exact requirements and files to local_read. Verify without repeating work."}
 STARTED = int(time.time())
 TABS = ("Overview","Projects","Activity","Settings","Statistics","Hardware","Models","Benchmarks","Maintenance")
 

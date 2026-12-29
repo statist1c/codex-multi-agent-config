@@ -176,10 +176,23 @@ class History(Home):
             self.event(i,False)
         self.assertEqual(route(),"local")
         self.event(5,False)
+        self.assertEqual(route(),"local")
+        for i in range(6,12):
+            self.event(i)
+        self.assertEqual(route(),"local")
+        for i in range(12,18):
+            outcomes.feedback(self.state,"a",self.event(i),"rejected","incorrect")
         self.assertEqual(route(),"primary")
         self.assertEqual(route(context=16384),"local")
         self.assertEqual(route("critical"),"primary")
         self.assertEqual(route("exact"),"deterministic")
+        from contextlib import closing
+        with closing(sqlite3.connect(self.state/"statistics.sqlite3")) as db,db:
+            db.execute("UPDATE events SET at=at-8*86400")
+        self.assertEqual(route(),"local")
+        for i in range(18,24):
+            outcomes.feedback(self.state,"a",self.event(i),"corrected","implementation")
+        self.assertEqual(route(),"primary")
         outcomes.reset(self.state)
         self.assertEqual(route(),"local")
         hw.return_value={"ram_free_mib":1024}

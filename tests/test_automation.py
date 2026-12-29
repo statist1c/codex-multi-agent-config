@@ -223,6 +223,45 @@ class LocalFirst(unittest.TestCase):
                 generate.assert_called_once()
             self.assertNotIn(b"private",(state/"statistics.sqlite3").read_bytes())
 
+    def test_scoped_bounded_modes_and_corrections(self):
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve()
+            project=root/"scratch"
+            state=root/"home"/"bridge"
+            project.mkdir()
+            state.mkdir(parents=True)
+            args=dict(cwd=str(project),task="brief",source_files=[],category="tests")
+            for mode in ("auto","smart","max","hybrid","local-first","cloud"):
+                with self.subTest(mode=mode):
+                    prefs=dict(workspace=str(project),mode="smart",tools=True,corrections=1,
+                               project_settings={str(project):dict(mode=mode,reasoning="medium")})
+                    w=Worker(state,prefs).for_request(args)
+                    self.assertEqual(w.values["mode"],mode)
+                    with patch.object(w,"turn",side_effect=AssertionError),patch.object(w.api,"verify"),patch.object(
+                        w.api,"residency",return_value=dict(resident=True,loaded_context=32768)),patch.object(
+                        w.api,"generate") as gen,patch("worker.hardware",return_value={}):
+                        gen.side_effect=[dict(response="",done_reason="length",eval_count=1024),
+                                         dict(response="ok",eval_count=3)]
+                        result=w.execute(args,threading.Event())
+                        if mode=="cloud":
+                            gen.assert_not_called()
+                            self.assertEqual(result["status"],"failed")
+                            continue
+                        self.assertEqual(result["status"],"success",result)
+                        self.assertEqual(result["metrics"]["output_tokens"],1027)
+                        self.assertEqual(result["metrics"]["retries"],1)
+                        self.assertEqual(gen.call_count,2)
+                        self.assertEqual(gen.call_args.args[0]["think"],"medium")
+                        self.assertEqual(gen.call_args.args[0]["options"]["num_predict"],4096)
+                        gen.side_effect=[dict(response="bad"),dict(response="ok")]
+                        result=w.execute(dict(args,verify="exact",target="ok"),threading.Event())
+                        self.assertEqual(result["status"],"verified")
+                        gen.reset_mock()
+                        w.tools=False
+                        self.assertEqual(w.execute(args,threading.Event())["status"],"failed")
+                        gen.assert_not_called()
+
     def test_log_ids_differ_from_lines(self):
         import checks,threading,time
         with tempfile.TemporaryDirectory() as d:

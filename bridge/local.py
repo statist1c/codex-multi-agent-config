@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import ctypes
 import http.client
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,43 @@ def model_id(value):
     return value
 
 
+# Estimate GPT-style pieces, not bytes. No prompt or project data in the cache.
+# The optional vocabulary is the local model's own metadata, not another inference.
+@lru_cache(maxsize=1)
+def vocabulary(port,model,digest):
+    info=Ollama(f"http://127.0.0.1:{port}").request("show",{"model":model,"verbose":True})
+    meta=info.get("model_info",{})
+    tokens=meta.get("tokenizer.ggml.tokens")
+    if meta.get("tokenizer.ggml.pre")=="gpt-4o" and isinstance(tokens,list) and len(tokens)<=250000:
+        words=(t.removeprefix("Ġ") for t in tokens if isinstance(t,str) and len(t)<=32)
+        return frozenset(word for word in words if word.isascii())
+    return None
+
+
+PIECES=re.compile(r" ?[A-Z]?[a-z]+| ?[A-Z]+|[0-9]{1,3}|[ \t]+(?=[ \t])|\r?\n| ?[^\w\s]+|_+|.",re.S)
+
+
+def estimate(text,vocab=None):
+    """Approximation with template headroom reserved separately by the caller."""
+    count=0
+    for match in PIECES.finditer(text):
+        piece=match[0]
+        if not piece.isascii():
+            count+=sum(1 if c.isascii() else 2 if ord(c)<65536 else 3 for c in piece)
+        elif piece.isspace():
+            count+=(len(piece)+7)//8
+        elif piece.isdigit():
+            count+=1
+        else:
+            word=piece.lstrip(" ")
+            if vocab and word in vocab:
+                count+=1
+            else:
+                width=4 if word.isalpha() else 2
+                count+=max(1,(len(word)+width-1)//width)
+    return (count*11+9)//10
+
+
 class Ollama:
     def __init__(self, host=DEFAULT_HOST):
         if not re.fullmatch(r"(?:http://)?(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?/?", host):
@@ -54,7 +92,11 @@ class Ollama:
             reply = connection.getresponse()
             if reply.status != 200:
                 raise ValueError(f"Ollama {route} returned HTTP {reply.status}")
-            data = json.loads(reply.read(8 * 1024 * 1024))
+            limit=(16 if route=="show" and payload and payload.get("verbose") else 8)<<20
+            body=reply.read(limit+1)
+            if len(body)>limit:
+                raise ValueError("Ollama metadata exceeds the safety limit")
+            data=json.loads(body)
             if not isinstance(data, dict) or data.get("error"):
                 raise ValueError("Invalid Ollama response")
             return data
@@ -97,6 +139,13 @@ class Ollama:
                 limits["model_mib"] = sizes[model] >> 20
             if model in digests:
                 limits["model_digest"] = digests[model]
+            meta=info.get("model_info",{})
+            if isinstance(meta,dict):
+                if meta.get("tokenizer.ggml.pre")=="gpt-4o":
+                    limits["tokenizer"]="gpt-4o"
+                maximum=meta.get(str(meta.get("general.architecture"))+".context_length")
+                if type(maximum) is int and maximum>0:
+                    limits["model_context"]=maximum
             size = info.get("serving_context_length")
             if type(size) is int and size > 0:
                 limits["server_context"] = size
@@ -138,16 +187,27 @@ class Ollama:
             conn.request("POST", "/api/generate", json.dumps(data), {"Content-Type": "application/json"})
             thread.start()
             reply = conn.getresponse()
-            result = json.loads(reply.read(65536))
+            body=reply.read((2<<20)+1)
+            if len(body)>2<<20:
+                raise ValueError("Incomplete generation. Ollama response exceeds 2 MiB.")
+            result=json.loads(body)
             if reply.status != 200 or not result.get("done"):
-                raise ValueError("Ollama could not allocate the requested context")
+                message=str(result.get("error","")).lower()
+                if "context" in message or "too long" in message:
+                    raise ValueError("Insufficient context. Narrow the task or supply line ranges.")
+                if "memory" in message:
+                    raise ValueError("Insufficient free memory for the local model")
+                if reply.status==404:
+                    raise ValueError("Local model unavailable")
+                raise ValueError("Incomplete local generation" if "prompt" in data else
+                                 "Ollama could not allocate the requested context")
             return result
         except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
             if cancel.is_set():
                 raise InterruptedError() from exc
             if time.monotonic() >= deadline:
                 raise TimeoutError() from exc
-            raise ValueError("Ollama context preload failed") from exc
+            raise ValueError("Ollama generation failed" if "prompt" in data else "Ollama context preload failed") from exc
         finally:
             done.set()
             conn.close()

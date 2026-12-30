@@ -1,6 +1,8 @@
 """Fixed, non-model operations. No arbitrary commands, globs or regular expressions."""
 
 import re
+from collections import deque
+import heapq
 import profiles
 import csv
 import io
@@ -26,61 +28,203 @@ def blocked(name):
     return name in SKIP or name.startswith(".env") or name.endswith((".key", ".pem", ".pfx")) or name == "auth.json"
 
 
+FILE_LIMIT = 16 << 20
+TEXT_LIMIT = 1 << 20
+MAX_FILES = 16
+GENERATED = {"build","target","dist","out","vendor","coverage","obj","bin","generated","__pycache__"}
+CONFIG = {".json",".jsonl",".jsonc",".properties",".yaml",".yml",".toml",".ini",".cfg",".conf",".config",".xml"}
+FORMATS = CONFIG | set((".py .pyi .md .txt .js .ts .java .kt .cs .ps1 .log .csv .c .h .cpp .rs .go .xml "
+                        ".css .html .sh .tsx .jsx .mjs .cjs .gradle .kts .qml .mk .cmake .cc .cxx .hpp .ino "
+                        ".s .asm .ld .dts .dtsi .proto .sql .rst .bat .cmd .swift .dart .rb .vue .scss").split())
+PLAIN = {"dockerfile","makefile","gnumakefile","cmakelists.txt","readme","license","licence","notice",
+         "changelog","authors","contributing","copying","kconfig","jenkinsfile","procfile","gemfile"}
+PRIVATE = re.compile(r"(?:^|[._-])(?:secrets?|credentials?|passwords?|keystore|auth|tokens?|private[-_]?key|"
+                     r"id_rsa|id_ed25519|service[-_]?account|signing|google-services|(?:key|local)\.properties)(?:[._-]|$)",re.I)
+SECRET = re.compile(r"-----BEGIN [\w ]*PRIVATE KEY|(?:gh[pousr]_|github_pat_|sk-)[\w-]{16,}|AKIA[A-Z0-9]{16}"
+                    r"|://[^/:\s]+:[^/\s]+@|(?:password|passwd|api[_-]?key|secret|access[_-]?token|"
+                    r"auth[_-]?token|client[_-]?secret|private[_-]?key|token)['\"]?\s*[:=]\s*['\"][^'\"]+",re.I)
+CONFIG_SECRET = re.compile(r"(?:password|passwd|api[_-]?key|secret|token|private[_-]?key|authorization|access[_-]?key|connection[_-]?string)"
+                           r"['\"]?\s*[:=]\s*\S",re.I)
+
+
 def source(cwd, name, limit=LIMIT):
     rel = Path(name)
-    if rel.anchor or not rel.parts or any(blocked(p) for p in rel.parts):
-        raise ValueError("Expected a relative project file")
+    if rel.anchor or not rel.parts or ".." in rel.parts:
+        raise ValueError("Invalid path. Use a relative project file.")
+    if any(blocked(p) for p in rel.parts):
+        raise ValueError("Restricted file path")
     path = plain(cwd / rel)
     meta = path.stat()
-    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or meta.st_size > limit:
-        raise ValueError("Expected a single, bounded regular file")
+    if not stat.S_ISREG(meta.st_mode):
+        raise ValueError("Invalid file type. Select a regular file.")
+    if meta.st_nlink != 1:
+        raise ValueError("Hard-linked files are not permitted")
+    if meta.st_size > limit:
+        raise ValueError(f"Input too large. File exceeds {limit} bytes.")
     return path
 
 
+def development(rel):
+    if rel.anchor or ".." in rel.parts or not rel.parts:
+        raise ValueError("Invalid source path")
+    if any(blocked(p) or p.startswith(".") or PRIVATE.search(p) or p.lower() in GENERATED for p in rel.parts):
+        raise ValueError("Restricted source path")
+    if (rel.suffix.lower() not in FORMATS and rel.name.lower() not in PLAIN
+            and not rel.name.lower().startswith("dockerfile.")):
+        raise ValueError("Unsupported file format. Select development text.")
+
+
+def lines(cwd,rel,before,stop,deadline,limit=FILE_LIMIT):
+    """Callers must exhaust this iterator before exposing any evidence."""
+    config=rel.suffix.lower() in CONFIG or rel.suffix.lower() in (".gradle",".kts") or not rel.suffix
+    total=0
+    def opener(path,flags):
+        return os.open(path,flags|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0))
+    with open(cwd/rel,"rb",opener=opener) as stream:
+        opened=os.fstat(stream.fileno())
+        if not os.path.samestat(before,opened) or opened.st_nlink!=1:
+            raise ValueError("File identity changed")
+        while True:
+            checkpoint(stop,deadline)
+            raw=stream.readline(TEXT_LIMIT+1)
+            if not raw:
+                break
+            if len(raw)>TEXT_LIMIT:
+                raise ValueError("Input too large. A line exceeds 1 MiB.")
+            text=raw.decode("utf-8" if total else "utf-8-sig")
+            total+=len(raw)
+            if total>limit or total>before.st_size:
+                raise ValueError("File grew during read")
+            if re.search(rb"[\x00-\x08\x0e-\x1f]",raw):
+                raise ValueError("Unsupported binary file")
+            if SECRET.search(text) or config and CONFIG_SECRET.search(text):
+                raise ValueError("Restricted file. Possible credentials.")
+            yield text
+        after=source(cwd,rel,limit).stat()
+        if (total!=before.st_size or not os.path.samestat(before,after)
+                or before.st_mtime_ns!=after.st_mtime_ns or before.st_ctime_ns!=after.st_ctime_ns):
+            raise ValueError("Source changed during read")
+
+
+def failure(error):
+    """Stable public reasons for failures without recording paths or exception text."""
+    if isinstance(error,InterruptedError):
+        return "cancelled"
+    if isinstance(error,TimeoutError):
+        return "timeout"
+    if isinstance(error,PermissionError):
+        return "permission_denied"
+    if isinstance(error,(FileNotFoundError,NotADirectoryError)):
+        return "invalid_path"
+    if isinstance(error,UnicodeError):
+        return "unsupported_format"
+    message=str(error).lower()
+    for kind,terms in (
+        ("permission_denied",("restricted","permission","not approved","disabled","outside trusted")),
+        ("input_too_large",("too large","exceeds the safety","at most 16","oversized")),
+        ("invalid_file_type",("file type",)),
+        ("unsafe_link",("hard-linked","linked paths")),
+        ("invalid_path",("path","relative project","directory","scope","source range")),
+        ("unsupported_format",("format","binary","utf-8")),
+        ("missing_evidence",("missing evidence","no matching indexed","empty source")),
+        ("resource_pressure",(" ram","vram","memory","cpu spill","busy","slot")),
+        ("insufficient_context",("context","output budget")),
+        ("incomplete_generation",("generation","report","output limit","bounded response")),
+        ("model_unavailable",("model","ollama")),
+        ("verification_failure",("verification","failed a check")),
+        ("changed",("changed","grew","replaced"))):
+        if any(term in message for term in terms):
+            return kind
+    return "operation_failed"
+
+
 def checkpoint(stop, deadline):
-    if stop.is_set():
+    if stop is not None and stop.is_set():
         raise InterruptedError()
     if time.monotonic() >= deadline:
         raise TimeoutError()
 
 
-def search(cwd, query, stop, deadline):
-    if not query or len(query) > 256:
-        raise ValueError("Provide a short literal query")
-    hits, scanned, skipped, seen = [], 0, 0, 0
-    stack = [cwd]
+def search(cwd, query, stop, deadline, offset=0, ignore_case=False, surrounding=0):
+    if not query or len(query)>256 or not 0<=offset<=100000 or not 0<=surrounding<=2:
+        raise ValueError("Use a short literal query and valid search bounds")
+    hits, scanned, skipped, seen, matched, excluded = [], 0, 0, 0, 0, 0
+    needle=query.casefold() if ignore_case else query
+    stack=[cwd]
+    def finish(cut=False,more=False):
+        result=dict(hits=hits,skipped=skipped,excluded=excluded,truncated=cut or more,
+                    incomplete=bool(skipped or cut or more))
+        if more:
+            if offset+len(hits)<=100000:
+                result["next_offset"]=offset+len(hits)
+            else:
+                result["limit"]="Page limit reached. Narrow cwd."
+        if cut:
+            result["limit"]="Scan budget reached. Narrow cwd."
+        return result
+
     while stack:
-        with os.scandir(plain(stack.pop())) as entries:
+        paths=[]
+        try:
+            listing=os.scandir(plain(stack.pop()))
+        except (OSError,ValueError):
+            skipped+=1
+            continue
+        with listing as entries:
             for entry in entries:
-                checkpoint(stop, deadline)
-                seen += 1
-                if seen > 5000 or scanned >= LIMIT:
-                    return dict(hits=hits, truncated=True, skipped=skipped)
-                if blocked(entry.name):
+                checkpoint(stop,deadline)
+                seen+=1
+                if seen>50000:
+                    return finish(True)
+                if (blocked(entry.name) or entry.name.startswith(".") or PRIVATE.search(entry.name)
+                        or entry.name.lower() in GENERATED or entry.name.lower().endswith((".min.js",".min.css",".map",".class",".pyc",".jar",".apk",".zip",".exe",".dll",".so",".o"))):
+                    excluded+=1
                     continue
-                try:
-                    path = plain(Path(entry.path))
-                    if path.is_dir():
-                        stack.append(path)
-                        continue
-                    rel = str(path.relative_to(cwd))
-                    path = source(cwd, rel, 1024 * 1024)
-                    with path.open("rb") as stream:
-                        data = stream.read(1024 * 1024 + 1)
-                    if len(data) > 1024 * 1024:
-                        raise ValueError("Input grew")
-                    scanned += len(data)
-                    if b"\x00" in data:
-                        skipped += 1
-                        continue
-                    for i, line in enumerate(data.decode("utf-8-sig").splitlines(), 1):
-                        if query in line:
-                            hits.append([rel[:240], i, line[:120]])
-                            if len(hits) >= 10:
-                                return dict(hits=hits, truncated=True, skipped=skipped)
-                except (OSError, ValueError):
-                    skipped += 1
-    return dict(hits=hits, skipped=skipped, truncated=False)
+                paths.append(Path(entry.path))
+        for path in sorted(paths):
+            checkpoint(stop,deadline)
+            try:
+                path=plain(path)
+                if path.is_dir():
+                    stack.append(path)
+                    continue
+                rel=path.relative_to(cwd)
+                before=source(cwd,rel,FILE_LIMIT).stat()
+                if scanned+before.st_size>LIMIT:
+                    return finish(True)
+                scanned+=before.st_size
+                count=0
+                page=[]
+                previous=deque(maxlen=surrounding)
+                for i,text in enumerate(lines(cwd,rel,before,stop,deadline),1):
+                    if len(hits)+len(page)>20:
+                        continue  # Still validate the rest of the file.
+                    text=text.rstrip("\r\n")
+                    for hit in page[-surrounding:] if surrounding else ():
+                        if i-hit[1]<=surrounding:
+                            hit[3].append([i,text[:120]])
+                    pos=(text.casefold() if ignore_case else text).find(needle)
+                    if pos>=0:
+                        count+=1
+                        if matched+count>offset:
+                            start=max(0,pos-60)
+                            hit=[rel.as_posix(),i,("…" if start else "")+text[start:start+320]]
+                            if surrounding:
+                                hit.append(list(previous))
+                            page.append(hit)
+                    if surrounding:
+                        previous.append([i,text[:120]])
+                matched+=count
+                for hit in page:
+                    if len(hits)>=20 or hits and len(json.dumps([*hits,hit],ensure_ascii=False).encode())>8192:
+                        return finish(more=True)
+                    hits.append(hit)
+            except (InterruptedError,TimeoutError):
+                raise
+            except (OSError,ValueError):
+                skipped+=1
+    checkpoint(stop,deadline)
+    return finish()
 
 
 def summarize(path, query, field, stop, deadline):
@@ -254,7 +398,7 @@ def inspect(worker, cwd, args, stop, deadline):
     if op in ("git", "tests"):
         return sandbox_check(worker, cwd, op, stop, deadline)
     if op == "search":
-        return search(cwd, query, stop, deadline)
+        return search(cwd,query,stop,deadline,args.get("offset",0),args.get("ignore_case",False),args.get("surrounding",0))
     path = source(cwd, args.get("path", ""), LIMIT if op in ("compare", "logs", "summary") else 1048576)
     if op in ("logs", "summary"):
         return summarize(path, query, field, stop, deadline)
@@ -308,44 +452,115 @@ def command_evidence(worker, query):
     return {"passed":result.returncode == 0 and not unknown, "unconfirmed_flags":unknown,
             "check":"Help listing only. No target command executed."}
 
-def bounded_files(cwd, names):
-    """Read only explicitly named, distinct, small project texts. Never truncate evidence."""
-    from changes import relative
-    if not isinstance(names,list) or len(names)>6:
-        raise ValueError("Supply at most six short text files")
-    remaining=32768
-    result={}
-    for name in names:
-        if not isinstance(name,str):
-            raise ValueError("Invalid source name")
-        section=re.fullmatch(r"(.+)#L([1-9]\d{0,6})-L([1-9]\d{0,6})",name)
-        rel=relative(section[1] if section else name)
-        if any(p.startswith(".") or p.lower() in {"credentials","secrets","build","target","dist"}
-               for p in rel.parts) or rel.suffix.lower() not in {
-                ".py",".md",".txt",".js",".ts",".java",".kt",".cs",".ps1",".log",".csv",
-                ".c",".h",".cpp",".rs",".go",".xml",".css",".html",".sh",".tsx",".jsx"}:
-            raise ValueError("Use ordinary text, source or log files")
-        key=rel.as_posix() + (name[len(section[1]):] if section else "")
-        if key in result:
+def excerpts(texts,task,budget,stop,deadline,cost):
+    """Select whole line groups fairly. Never shorten an explicitly requested range."""
+    fixed={k:v for k,v in texts.items() if re.search(r"#L\d+-L\d+$",k)}
+    remaining=budget-sum(cost(k)+cost(v)+8 for k,v in fixed.items())
+    if len(fixed)==len(texts) or remaining<128*(len(texts)-len(fixed)):
+        raise ValueError("Insufficient context for required evidence. Narrow the requested ranges.")
+    per=remaining//(len(texts)-len(fixed))
+    result=dict(fixed)
+    for name,value in texts.items():
+        if name in fixed:
             continue
-        limit=1048576 if section else remaining
-        path=source(cwd,rel,limit)
-        before=path.stat()
-        with path.open("rb") as stream:
-            data=stream.read(limit+1)
-        after=source(cwd,rel,limit).stat()
-        if (len(data)>limit or b"\0" in data or not os.path.samestat(before,after)
-                or before.st_mtime_ns!=after.st_mtime_ns):
-            raise ValueError("Changed, invalid or oversized evidence")
-        text=data.decode("utf-8-sig")
-        if section:
-            first,last=map(int,section.groups()[1:])
-            lines=text.splitlines(keepends=True)
-            if not first<=last<=len(lines):
-                raise ValueError("Source range outside file")
-            text="".join(lines[first-1:last])
-        remaining-=len(text.encode())
-        if remaining<0:
-            raise ValueError("Split evidence into smaller ranges")
-        result[key]=text
+        if cost(name)+cost(value)+8<=per:
+            result[name]=value
+            continue
+        result.update(select(name,io.StringIO(value),task,per,stop,deadline,cost))
+    return result
+
+
+def select(name,stream,task,limit,stop,deadline,cost=None):
+    terms=set(re.findall(r"[\w$]{4,}",task.casefold())[:128])-{"with","from","this","that","file","code","function"}
+    best=[]
+    block=[]
+    size=0
+    def offer(first,last):
+        if not block:
+            return
+        body="".join(block)
+        words=set(re.findall(r"[\w$]{4,}",body.casefold()))
+        score=4*len(terms & words)+(first==1)
+        item=(score,-first,last,body)
+        if len(best)<min(512,limit//128+1):
+            heapq.heappush(best,item)
+        elif item>best[0]:
+            heapq.heapreplace(best,item)
+    first=1
+    i=0
+    for i,line in enumerate(stream,1):
+        checkpoint(stop,deadline)
+        n=len(line.encode())
+        if size+n>min(2048,limit) or len(block)>=24:
+            offer(first,i-1)
+            first,block,size=i,[],0
+        if n>min(8192,limit):
+            first=i+1
+            continue
+        block.append(line)
+        size+=n
+    offer(first,i)
+    chosen={}
+    for _,neg,last,body in sorted(best,reverse=True):
+        key=f"{name}#L{-neg}-L{last}"
+        n=cost(body)+cost(key)+8 if cost else len(body.encode())
+        if n<=limit and len(chosen)<16:
+            chosen[key]=body
+            limit-=n
+    if not chosen:
+        raise ValueError("Input too large for line excerpts. Supply smaller source sections.")
+    return chosen
+
+
+def bounded_files(cwd,names,stop=None,deadline=float("inf"),*,task="",metrics=None):
+    """Validate all paths and identities before using evidence. No implicit execution."""
+    from changes import relative
+    if not isinstance(names,list) or len(names)>MAX_FILES:
+        raise ValueError(f"Input too large. Supply at most {MAX_FILES} files or ranges.")
+    plans={}
+    total=0
+    for name in names:
+        checkpoint(stop,deadline)
+        if not isinstance(name,str) or not name.isprintable() or "\x00" in name:
+            raise ValueError("Invalid source path")
+        section=re.fullmatch(r"(.+)#L([1-9]\d{0,7})-L([1-9]\d{0,7})",name)
+        raw=section[1] if section else name
+        development(Path(raw))
+        rel=relative(raw)
+        key=rel.as_posix()+(name[len(section[1]):] if section else "")
+        if key in plans:
+            continue
+        before=source(cwd,rel,FILE_LIMIT).stat()
+        total+=before.st_size
+        if total>LIMIT:
+            raise ValueError("Input too large. Batch scan exceeds 64 MiB.")
+        plans[key]=rel,before,section
+    result={}
+    remaining=TEXT_LIMIT
+    # Allocate the streaming cap across the batch. Small companions do not
+    # force excerpts of a file that would fit in the aggregate memory limit.
+    oversized=total>TEXT_LIMIT
+    count=sum(1 for *_,section in plans.values() if not section)
+    for key,(rel,before,section) in plans.items():
+        stream=lines(cwd,rel,before,stop,deadline)
+        if not section and oversized and before.st_size>TEXT_LIMIT//len(plans) and metrics is not None:
+            picked=select(key,stream,task,32768//count,stop,deadline)
+            remaining-=sum(len(v.encode()) for v in picked.values())
+            if remaining<0:
+                raise ValueError("Input too large. Selected text exceeds 1 MiB.")
+            result.update(picked)
+            metrics["incomplete_evidence"]=True
+            continue
+        first,last=map(int,section.groups()[1:]) if section else (1,0)
+        parts=[]
+        i=0
+        for i,line in enumerate(stream,1):
+            if not section or first<=i<=last:
+                remaining-=len(line.encode())
+                if remaining<0:
+                    raise ValueError("Input too large. Selected text exceeds 1 MiB.")
+                parts.append(line)
+        if section and not first<=last<=i:
+            raise ValueError("Invalid source range. Check line numbers.")
+        result[key]="".join(parts)
     return result

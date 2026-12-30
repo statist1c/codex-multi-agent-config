@@ -139,7 +139,8 @@ def recommend(worker, category, complexity, context, reasoning, override="auto")
     judged=[]
     for status,raw,decision,reason in rows:
         item=json.loads(raw)
-        if status in ("timeout","failed","cancelled") or item.get("check_unavailable"):
+        if (status in ("timeout","failed","cancelled","partial") or item.get("check_unavailable")
+                or item.get("incomplete_evidence") or item.get("inference_started") is False):
             continue
         if reason in ("timeout","security","context","evidence"):
             continue

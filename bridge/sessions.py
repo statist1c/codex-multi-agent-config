@@ -134,13 +134,13 @@ class Session:
                 db.close()
 
     def save(self, report):
-        if not self.version or self.version != snapshot(self.root, self.stop, self.deadline):
+        if len(report)>4096 or not self.version or self.version != snapshot(self.root, self.stop, self.deadline):
             return
         db = open_cache(self.db)
         try:
             with db:
                 db.execute("INSERT OR REPLACE INTO reports VALUES (?,?,?,?,?,?)",
-                           (self.key, self.version, self.task, int(time.time()), report[:4096], self.workspace))
+                           (self.key, self.version, self.task, int(time.time()), report, self.workspace))
                 db.execute("DELETE FROM reports WHERE rowid NOT IN "
                            "(SELECT rowid FROM reports ORDER BY at DESC, rowid DESC LIMIT 8)")
         finally:

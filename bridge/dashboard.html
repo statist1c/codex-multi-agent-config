@@ -790,19 +790,19 @@ function maintenance(s){
 function reports(s){
  const a=section('Task reports · all projects');
  node(a,'p',s.settings.turn_reports?'Observed events only. Host omissions remain unknown. Local counters from trusted hooks. Review the plugin in Codex Settings → Hooks or /hooks.':'Recording off. Previously collected reports remain local.','muted');
- node(a,'small','Token share = local input and output / all measured local and host input and output. Cached input counted once. Time share = one local call duration / elapsed turn. Unknown or overlapping samples are omitted. Host counts reflect Codex model events. Savings require an equivalent cloud-only comparison. Subscription impact is unknown.');
+ node(a,'small','Total share includes cached input once. Uncached share removes measured cached input on both sides and includes both outputs. A separate cloud-only adjustment is shown when local cache data differs or is missing. Shares describe workload, not subscription savings. A dash means unknown. Counts reflect observed events only.');
  if(!s.turns?.length)node(a,'p','No completed turns recorded yet.');
  const fmt=v=>v==null?'—':v+'%';
  for(const item of s.turns||[]){
   const d=node(a,'details');
-  node(d,'summary',new Date(item.at).toLocaleString()+(item.interrupted?' · Interrupted':'')+' · '+item.calls+' local calls · '+item.exact+' exact · '+fmt(item.token_share)+' local token share');
+  node(d,'summary',new Date(item.at).toLocaleString()+(item.interrupted?' · Interrupted':'')+' · '+item.calls+' local calls · '+item.exact+' exact · '+fmt(item.token_share)+' local token share · '+fmt(item.uncached_share)+' uncached share');
   const g=grid(d);
-  for(const k of ['success','failed','timeout','cancelled','denied','other','accepted','rejected','corrected','retries','escalated','unclassified'])cell(g,({denied:'Access denied',rejected:'Review rejected',timeout:'Timed out',unclassified:'Unknown'})[k]||k,item[k]);
+  for(const k of ['success','failed','timeout','cancelled','denied','other','accepted','rejected','corrected','retries','escalated','unclassified'])cell(g,({corrected:'Reported corrections',escalated:'Reported escalations',denied:'Access denied',rejected:'Review rejected',timeout:'Timed out',unclassified:'Unknown'})[k]||k,item[k]);
   for(const [key,label] of Object.entries({inference_started:'Inference started',completed_inference:'Completed inference',failed_inference:'Failed inference',no_inference:'No inference',input_rejected:'Input rejected',partial:'Partial results',exact_failed:'Failed checks',exact_incomplete:'Incomplete checks'}))cell(g,label,item[key]);
-  cell(g,'Host uncached input',item.uncached);
-  cell(g,'Host requests observed',Math.max(item.requests,item.completed));
-  cell(g,'Local input / output',item.missing_local?'Incomplete':item.local_in+' / '+item.local_out);
-  cell(g,'Host input / cached / output',item.missing_cloud||!item.completed||item.completed!==item.requests?'Unavailable':item.in_tokens+' / '+(item.missing_cached?'—':item.cached)+' / '+item.out_tokens);
+  for(const [key,label] of Object.entries({primary_requests:'Primary-model requests',deterministic:'Deterministic operations',in_tokens:'Total cloud input',cached:'Cached cloud input',uncached:'Uncached cloud input',out_tokens:'Cloud output',total_local_in:'Local input',local_cached:'Cached local input',total_local_out:'Local output'}))cell(g,label,item[key]??'—');
+  cell(g,'Local share · total tokens',fmt(item.token_share));
+  cell(g,'Local share · uncached processing',fmt(item.uncached_share));
+  if(item.cloud_adjusted_share!=null&&item.cloud_adjusted_share!==item.uncached_share)cell(g,'Local share · excluding only cloud cache',fmt(item.cloud_adjusted_share));
   cell(g,'Local work · ms',item.missing_time?null:item.local_ms);cell(g,'Elapsed · ms',item.elapsed);cell(g,'Local time share',fmt(item.time_share))
  }
 }
@@ -852,6 +852,6 @@ if(embedded){
   if(x.method==='ui/notifications/tool-result'&&!state&&!busy){try{const data=receive(x.params);if(!data.settings||dirty||busy||reviewing)return;if(!state&&tabs.includes(data.landing))tab=destination||data.landing;generation++;state=data;render();note('')}catch(e){note(e.message,true)}}
   else if(!x.method)pending.get(x.id)?.(x)
  });
- rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.5.4'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(init=>{navigate(init?.hostContext?.['openai/deepLink']?.url);parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')}).catch(e=>note(e.message+' Reopen the panel. '+fallback,true))
+ rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.5.5'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(init=>{navigate(init?.hostContext?.['openai/deepLink']?.url);parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')}).catch(e=>note(e.message+' Reopen the panel. '+fallback,true))
 }else run()
 </script></body></html>

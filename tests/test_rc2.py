@@ -185,6 +185,62 @@ class Telemetry(Fixture):
         self.assertEqual(row["token_share"],0)
 
 
+    def test_uncached_shares_and_observed_counts(self):
+        self.event("UserPromptSubmit")
+        for _ in range(2):
+            self.event("PreModelRequest")
+            self.event("PostModelRequest",usage=dict(input_tokens=50,cached_input_tokens=40,output_tokens=5))
+        for uid in ("a","a","b"):
+            self.event("PostToolUse",tool_id=uid,tool=reports.PREFIX+"local_read",
+                       response=dict(status="success",delegation_id="one",
+                            metrics=dict(inference_started=True,input_tokens=20,output_tokens=10,cached_input_tokens=10)))
+        for uid,passed in (("x",True),("y",False)):
+            self.event("PostToolUse",tool_id=uid,tool=reports.PREFIX+"inspect_workspace",response=dict(passed=passed))
+        for label in ("escalated","corrected"):
+            for _ in range(2):
+                self.event("PostToolUse",tool_id=label,tool=reports.PREFIX+"record_local_outcome",
+                           response=dict(recorded=True,outcome=label))
+        self.assertEqual(self.event("Stop",1000)["systemMessage"],
+                         "Accelerator: Savings not yet measurable · 1 local task completed.")
+        row,=reports.recent(self.state)
+        self.assertEqual((row["primary_requests"],row["completed_inference"],row["deterministic"]),(2,1,2))
+        self.assertEqual((row["corrected"],row["escalated"],row["exact_failed"]),(1,1,1))
+        self.assertEqual((row["total_local_in"],row["total_local_out"],row["local_cached"]),(20,10,10))
+        self.assertEqual((row["token_share"],row["cloud_adjusted_share"],row["uncached_share"]),(21.4,50,40))
+
+    def test_missing_and_invalid_cache_never_imply_uncached(self):
+        for i,usage in enumerate((dict(input_tokens=20,output_tokens=2),
+                                  dict(input_tokens=10,cached_input_tokens=15,output_tokens=1),
+                                  dict(input_tokens=20,cached_input_tokens=0))):
+            def log(event,**kwargs):
+                reports.record(self.state,dict(event=event,session="s",turn=str(i),**kwargs),now=100+i)
+            log("UserPromptSubmit")
+            for item in (usage,dict(input_tokens=20,cached_input_tokens=0,output_tokens=1)):
+                log("PreModelRequest")
+                log("PostModelRequest",usage=item)
+            log("Stop")
+            row=reports.recent(self.state)[0]
+            self.assertIsNone(row["uncached_share"])
+            if i<2:
+                self.assertIsNone(row["uncached"])
+                self.assertIsNone(row["cached"])
+            else:
+                self.assertEqual(row["uncached"],40)
+                self.assertIsNone(row["out_tokens"])
+                self.assertIsNone(row["token_share"])
+
+    def test_duplicated_unpaired_events_are_not_model_counts(self):
+        self.event("UserPromptSubmit")
+        for _ in range(2):
+            self.event("PreModelRequest")
+        for _ in range(2):
+            self.event("PostModelRequest",usage=dict(input_tokens=20,cached_input_tokens=10,output_tokens=2))
+        self.event("Stop")
+        row,=reports.recent(self.state)
+        self.assertIsNone(row["primary_requests"])
+        self.assertIsNone(row["token_share"])
+        self.assertIsNone(row["uncached"])
+
     def test_notice_keeps_share_distinct_from_savings(self):
         self.event("UserPromptSubmit")
         for i in range(38):
@@ -195,10 +251,13 @@ class Telemetry(Fixture):
                        response=dict(status="success",delegation_id=str(i),
                                      metrics=dict(inference_started=True,input_tokens=20,output_tokens=9)))
         msg=self.event("Stop",1000)["systemMessage"]
-        self.assertEqual(msg,"Accelerator: Savings not yet measurable · 0.3% local token share · 4 local tasks completed.")
+        self.assertEqual(msg,"Accelerator: Savings not yet measurable · 4 local tasks completed.")
         row,=reports.recent(self.state)
         self.assertEqual((row["in_tokens"],row["cached"],row["uncached"],row["out_tokens"]),(37810,34200,3610,190))
         self.assertEqual((row["requests"],row["completed_inference"]),(38,4))
+        self.assertEqual(row["token_share"],.3)
+        self.assertEqual(row["cloud_adjusted_share"],3)
+        self.assertIsNone(row["uncached_share"])
 
     def test_distinct_rejections_partial_calls_and_measurements(self):
         self.event("UserPromptSubmit")

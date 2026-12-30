@@ -8,16 +8,18 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "bridge"))
 from workloads import CASES, correct, prompt
+import reports
 
 
 MEASUREMENTS = ("seconds", "five_hour_points", "weekly_points", "tests_passed", "tests_failed",
                 "tests_skipped", "local_seconds", "local_input_tokens", "local_output_tokens",
-                "local_retries", "delegations", "escalations", "repeated_cloud_investigations")
+                "local_retries", "delegations", "escalations", "repeated_cloud_investigations",
+                "cloud_input_tokens", "cached_cloud_input_tokens", "cloud_output_tokens", "completed_inference")
 
 
 def template():
     return {**dict.fromkeys(MEASUREMENTS), "meter_isolated_exact_no_reset": False,
-            "acceptance_passed": None, "quality_review": None,
+            "acceptance_passed": None, "quality_review": None, "matched_cloud_only": False,
             "answers": {case: None for case in CASES}}
 
 
@@ -42,6 +44,8 @@ def score(lane):
     if lane.get("everyday"):
         summary.pop("correct")
         summary.pop("checks")
+    incoming,cached=summary["cloud_input_tokens"],summary["cached_cloud_input_tokens"]
+    summary["uncached_cloud_input"]=(incoming-cached if None not in (incoming,cached) and cached<=incoming else None)
     return summary
 
 
@@ -49,8 +53,24 @@ def compare(runs):
     a, b = score(runs["astra"]), score(runs["smart"])
     delta = {key: round(a[key] - b[key], 4) if None not in (a[key], b[key]) else None
              for key in ("seconds", "five_hour_points", "weekly_points")}
-    return {"astra": a, "smart": b, "astra_minus_smart": delta,
-            **({"max": score(runs["max"])} if "max" in runs else {})}
+    result={"astra":a,"smart":b,"astra_minus_smart":delta}
+    if "max" in runs:
+        result["max"]=score(runs["max"])
+    for name in ("smart","max"):
+        if name not in result:
+            continue
+        lane=result[name]
+        # Only a reviewer can match the workload, starting context and outcome.
+        matched=(runs[name].get("matched_cloud_only") is True
+                 and a["acceptance_passed"] is True and lane["acceptance_passed"] is True
+                 and a["local_input_tokens"]==a["local_output_tokens"]==0
+                 and a["completed_inference"] in (None,0)
+                 and a["quality_review"] is not False and lane["quality_review"] is not False
+                 and a.get("correct")==lane.get("correct") and a.get("correct") in (None,len(CASES)))
+        change=reports.reduction(a["uncached_cloud_input"],lane["uncached_cloud_input"]) if matched else None
+        lane["uncached_cloud_input_reduction_percent"]=round(change,4) if change is not None else None
+        lane["notice"]=reports.completion(lane["completed_inference"],change)
+    return result
 
 
 if __name__ == "__main__":

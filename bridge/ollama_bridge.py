@@ -313,7 +313,7 @@ class Server:
             if self.controller:
                 # Keep warnings and file evidence here. Detailed counters stay in statistics.
                 data["metrics"]={k:v for k,v in data.get("metrics",{}).items() if k in (
-                    "route","seconds","inference_started","failure_kind","input_rejected","skipped_sources","incomplete_evidence","verified","verification","retries","input_tokens","output_tokens",
+                    "route","seconds","inference_started","failure_kind","input_rejected","skipped_sources","incomplete_evidence","verified","verification","retries","input_tokens","output_tokens","cached_input_tokens",
                     "tests","statistics_error","retrieval_warning","partial_index","report_truncated",
                     "context_warning","residency_warning","withheld","check_unavailable","failed_commands",
                     "command_review","no_tracked_diff","partial_publication","exhausted","cache_hit",

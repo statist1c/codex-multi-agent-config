@@ -244,6 +244,45 @@ class Inputs(unittest.TestCase):
         path.write_text(text,encoding="utf-8")
         return name
 
+    def test_runtime_header_ranges_and_schema(self):
+        src=("function load(token){\n"
+             "  fetch('/action',{headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'}});\n"
+             "  const h={Authorization: \"Bearer \" + auth.accessToken};\n"
+             "  return h;\n}\n")
+        page=self.fixture("view.html",src)
+        result=self.run_task("Inspect all three sections",source_files=[
+            page+"#L1-L2",page+"#L3-L3",page+"#L4-L5"])
+        self.assertEqual(result["status"],"success")
+        self.assertEqual(result["metrics"]["source_count"],3)
+        self.gen.assert_called_once()
+        docs={"usage.md":"Example header\nAuthorization: 'Bearer ' + token\n",
+              "schema.json":'{"properties":{"token":{"type":"string"},"password":{"type":"string"}}}',
+              "config.json":'{"api_key":"${SERVICE_KEY}","token":"${TOKEN}"}',
+              "mock.ts":"const headers = {'Authorization': 'Bearer ' + token};",
+              "auth.py":'token = os.getenv("ACCESS_TOKEN")'}
+        evidence=checks.bounded_files(self.root,[self.fixture(k,v) for k,v in docs.items()])
+        self.assertEqual({k:v.replace("\r\n","\n") for k,v in evidence.items()},docs)
+
+    def test_runtime_header_does_not_exempt_literals(self):
+        for i,text in enumerate((
+                "Authorization:'Bearer fixture-literal'",
+                "Authorization:'Bearer '+token+'fixture-literal'",
+                "Authorization:'Bearer '+token || 'fixture-literal'",
+                "Authorization:'Bearer '+token, password:'fixture-literal'",
+                "Authorization:'Bearer '+token}\nconst token='fixture-literal'",
+                "Authorization:'Bearer '+token, next:'sk-"+"a"*20+"'",
+                "Authorization:'Bearer '+token, next:'https://demo:fixture@example.invalid'")):
+            name=self.fixture(f"case{i}.js","// safe range\n"+text)
+            with self.assertRaises(checks.SourceIssue):
+                checks.bounded_files(self.root,[name+"#L1-L1"])
+        for text in ('{"token":"${TOKEN}more"}','{"api_key":"${KEY:-fallback}"}',
+                     '{"token":{"type":"string","default":"literal"}}',
+                     '{"token":"${TOKEN}","password":"literal"}',
+                     '{"Authorization":"Bearer fixture-literal"}'):
+            with self.assertRaises(checks.SourceIssue):
+                checks.bounded_files(self.root,[self.fixture("config.json",text)])
+        self.gen.assert_not_called()
+
     def test_explicit_workflow_and_implementation_sources(self):
         names=[self.fixture("apps/sys_monitor/main.js","export class Main {}\n"*360)+"#L205-L350",
                self.fixture("apps/sys_monitor/app.json",'{"name":"Sample"}'),

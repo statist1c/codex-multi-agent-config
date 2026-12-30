@@ -199,6 +199,23 @@ class Adaptive(Base):
 
 
 class Comparison(unittest.TestCase):
+    def test_matched_cloud_only_comparison(self):
+        import compare
+        baseline=dict(compare.template(),everyday=True,acceptance_passed=True,cloud_input_tokens=200,
+                      cached_cloud_input_tokens=100,local_input_tokens=0,local_output_tokens=0)
+        lane=dict(baseline,cloud_input_tokens=276,cached_cloud_input_tokens=200,completed_inference=8,local_input_tokens=20)
+        def result():
+            return compare.compare(dict(astra=baseline,smart=lane))["smart"]
+        self.assertIsNone(result()["uncached_cloud_input_reduction_percent"])
+        lane["matched_cloud_only"]=True
+        self.assertEqual(result()["notice"],"Accelerator: 24% less uncached cloud input · 8 local tasks completed.")
+        lane.update(cloud_input_tokens=312,completed_inference=2)
+        self.assertEqual(result()["notice"],"Accelerator: 12% more uncached cloud input · 2 local tasks completed.")
+        for invalid in (dict(acceptance_passed=False),dict(cached_cloud_input_tokens=None),
+                        dict(cached_cloud_input_tokens=201),dict(cloud_input_tokens=100),dict(local_input_tokens=12)):
+            self.assertIsNone(compare.compare(dict(astra={**baseline,**invalid},smart=lane))[
+                "smart"]["uncached_cloud_input_reduction_percent"])
+
     def test_manual_comparison_keeps_missing_usage_unknown(self):
         import compare
         baseline = compare.template()

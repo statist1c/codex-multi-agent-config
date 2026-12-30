@@ -1,3 +1,10 @@
+# Codex Local Accelerator 2.5.5 · Stable
+
+- Fix false rejections of runtime bearer headers, simple string schemas and complete JSON variable references. Keep whole-file credential checks and explicit partial coverage.
+- Separate local share of total tokens from uncached processing. Show cloud and local counters, primary requests, deterministic operations, rejected inputs and reported corrections and escalations.
+- Keep routine notices short. Only explicitly matched offline comparisons report a change in uncached cloud input. Subscription savings remain unproven.
+- Preserve the 2.5.4 updater and dashboard fixes, routing, worker and model settings.
+
 # Codex Local Accelerator 2.5.4 · Stable
 
 - Check public release metadata without a second prompt when checks are already enabled. Respect automatic download preferences and keep separate approval for launching Setup.

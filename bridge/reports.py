@@ -95,6 +95,8 @@ def tool_event(row,event):
     deterministic=(name=="inspect_workspace" or metrics.get("route")=="deterministic" or
                    not delegation and name=="local_read" and bool(data.keys() & {
                        "hits","lines","count","equal","passed","trusted","items","chunks","matches","evidence"}))
+    if deterministic:
+        row["deterministic"]=row.get("deterministic",0)+1
     if not delegation and not status and not error and data.get("passed") is not False:
         if deterministic:
             row["exact"]+=1
@@ -135,8 +137,17 @@ def tool_event(row,event):
     if started is False:
         return
     incoming,outgoing=number(metrics.get("input_tokens")),number(metrics.get("output_tokens"))
+    cached=number(metrics.get("cached_input_tokens"))
+    if cached is None or incoming is None or cached>incoming:
+        row["missing_local_cache"]=True
+    else:
+        row["local_cached"]=row.get("local_cached",0)+cached
     if incoming is None or outgoing is None:
         row["missing_local"]+=1
+        if incoming is None:
+            row["missing_local_in"]=True
+        if outgoing is None:
+            row["missing_local_out"]=True
     row["local_in"]+=incoming or 0
     row["local_out"]+=outgoing or 0
 
@@ -166,21 +177,63 @@ def capture_error(state,meta,name,result):
 
 def summarize(row):
     r={k:v for k,v in row.items() if k not in ("seen","start","pending")}
-    r["uncached"]=(r["in_tokens"]-r["cached"] if r["completed"] and r["completed"]==r["requests"] and not r["missing_cached"]
-                   and not r["missing_cloud"] and r["in_tokens"]>=r["cached"] else None)
-    total=r["local_in"]+r["local_out"]
-    both=total+r["in_tokens"]+r["out_tokens"]
-    missing=(r["missing_cloud"] or r["missing_local"] or r["unclassified"] or r.get("incomplete")
-             or not r["completed"] or r["requests"]!=r["completed"] or r["cached"]>r["in_tokens"])
-    r["token_share"]=round(100*total/both,1) if both and not missing else None
+    paired=bool(r["completed"] and r["completed"]==r["requests"] and not r.get("unpaired"))
+    r["primary_requests"]=r["requests"] if paired else None
+    # Old rows only have aggregate missing flags. Never infer which field was absent.
+    cloud_legacy=r["missing_cloud"] and not (r.get("missing_in_tokens") or r.get("missing_out_tokens"))
+    local_legacy=r["missing_local"] and not (r.get("missing_local_in") or r.get("missing_local_out"))
+    for field in ("in_tokens","out_tokens","cached"):
+        if not paired or r.get("missing_"+field) or (field!="cached" and cloud_legacy):
+            r[field]=None
+    if r.get("invalid_cache") or (r["cached"] is not None and r["in_tokens"] is not None and r["cached"]>r["in_tokens"]):
+        r["cached"]=None
+    r["uncached"]=r["in_tokens"]-r["cached"] if None not in (r["in_tokens"],r["cached"]) else None
+    # Retain observed subtotals for diagnostics while hiding incomplete totals.
+    for field in ("local_in","local_out"):
+        missing=local_legacy or r.get("missing_"+field) or r["unclassified"] or r.get("incomplete")
+        r["total_"+field]=None if missing else r[field]
+    if r.get("missing_local_cache") or r["total_local_in"] is None:
+        r["local_cached"]=None
+    r["token_share"]=r["cloud_adjusted_share"]=r["uncached_share"]=None
+    if None not in (r["total_local_in"],r["total_local_out"],r["in_tokens"],r["out_tokens"]):
+        local=r["local_in"]+r["local_out"]
+        def share(part,cloud):
+            return round(100*part/(part+cloud),1) if part+cloud else None
+        r["token_share"]=share(local,r["in_tokens"]+r["out_tokens"])
+        if r["uncached"] is not None:
+            cloud=r["uncached"]+r["out_tokens"]
+            r["cloud_adjusted_share"]=share(local,cloud)
+            cached=r.get("local_cached")
+            if cached is not None and 0<=cached<=r["local_in"]:
+                r["uncached_share"]=share(local-cached,cloud)
     ms=r.get("elapsed")
     r["time_share"]=(round(100*r["local_ms"]/ms,1) if ms and not r.get("missing_time")
                      and not r["unclassified"] and not r.get("incomplete") and r["local_ms"]<=ms and r["calls"]<=1 else None)
     return r
 
 
+def reduction(before,after):
+    """Signed percent decrease for one explicitly matched metric."""
+    if not number(before) or number(after) is None:
+        return None
+    return 100*(before-after)/before
+
+
+def completion(complete,change=None):
+    if change is None:
+        label="Savings not yet measurable"
+    elif not change:
+        label="Unchanged uncached cloud input"
+    else:
+        amount=f"{abs(change):.1f}".removesuffix(".0") if abs(change)>=.1 else "<0.1"
+        label=amount+"% "+("less" if change>0 else "more")+" uncached cloud input"
+    if complete:
+        label+=f" · {complete} local task"+("s" if complete!=1 else "")+" completed"
+    return "Accelerator: "+label+"."
+
+
 def notice(s):
-    """No equivalent cloud-only counterfactual is recorded by the current hooks."""
+    """Hooks lack a workload match. Only offline comparisons supply a change."""
     prefix="Accelerator: "
     complete=s.get("completed_inference",0)
     known=not (s["unclassified"] or s.get("incomplete") or s.get("interrupted") or s.get("elapsed") is None)
@@ -191,13 +244,10 @@ def notice(s):
             return prefix+"Input rejected. No local inference."
         if s["calls"]==s.get("denied",0)==s.get("no_inference"):
             return prefix+"Access denied. No local inference."
-    parts=["Savings not yet measurable"]
-    if s["token_share"] is not None and s["local_in"]+s["local_out"]>0:
-        share=s["token_share"]
-        parts.append((f"{share:g}%" if share else "<0.1%")+" local token share")
     if complete:
-        parts.append(f"{complete} local task"+("s" if complete!=1 else "")+" completed")
-    elif s.get("partial"):
+        return completion(complete)
+    parts=["Savings not yet measurable"]
+    if s.get("partial"):
         parts.append("partial results")
     elif s["exact"] and not s["calls"]:
         parts.append("local checks only")
@@ -223,21 +273,31 @@ def record(state,event,now=None,*,existing=None):
                 return {}
             tid=matches[0]
         old=db.execute("SELECT data FROM reports WHERE id=?",(tid,)).fetchone()
-        row=json.loads(old[0]) if old else dict.fromkeys((*COUNTS,"retries","escalated","timeout","denied"),0)
+        row=json.loads(old[0]) if old else dict.fromkeys((*COUNTS,"retries","escalated","timeout","denied",
+                                                        "deterministic","local_cached"),0)
         if row.get("done"):
             return {}
         if name=="UserPromptSubmit":
             row.setdefault("start",now)
         elif name=="PreModelRequest":
+            if row["requests"]!=row["completed"]:
+                row["unpaired"]=True
             row["requests"]+=1
         elif name=="PostModelRequest":
+            if row["requests"]!=row["completed"]+1:
+                row["unpaired"]=True
             row["completed"]+=1
             usage=event.get("usage")
             if not isinstance(usage,dict):
                 usage={}
+            incoming,cached=number(usage.get("input_tokens")),number(usage.get("cached_input_tokens"))
+            if incoming is not None and cached is not None and cached>incoming:
+                row["invalid_cache"]=True
             for dest,field in (("in_tokens","input_tokens"),("out_tokens","output_tokens"),("cached","cached_input_tokens")):
                 v=number(usage.get(field))
                 if v is None:
+                    if dest!="cached":
+                        row["missing_"+dest]=True
                     row["missing_cached" if dest=="cached" else "missing_cloud"]+=1
                 row[dest]+=v or 0
         elif name=="PostToolUse":

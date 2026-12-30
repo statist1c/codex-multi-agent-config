@@ -1,8 +1,8 @@
 {
-  "product": "2.5.4",
-  "bridge": "2.5.4",
-  "plugin": "2.5.4",
-  "installer": "2.5.4",
+  "product": "2.5.5",
+  "bridge": "2.5.5",
+  "plugin": "2.5.5",
+  "installer": "2.5.5",
   "protocol": 1,
   "settings": 2,
   "statistics": 2,

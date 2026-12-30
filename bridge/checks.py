@@ -59,12 +59,31 @@ class SourceIssue(ValueError):
         super().__init__(message)
 
 
-def sensitive(text,config):
+# In script source only, the scheme is a constant and the value is a variable.
+# Require the complete expression. Never exempt the rest of the line or file.
+AUTH_REFERENCE=re.compile(
+    r"""(?P<q>['"])Bearer (?P=q)\s*\+\s*(?:[A-Za-z_$][\w$]*\.)*(?:token|accessToken|access_token)\s*(?=[,};)]|$)""")
+SCHEMA_TYPE=re.compile(r'\{\s*"type"\s*:\s*"string"\s*\}\s*(?=[,}]|$)')
+
+
+def sensitive(text,config,*,script=False,structured=False):
     if SECRET.search(text):
         return True
     for match in CONFIG_SECRET.finditer(text):
         if REFERENCE.fullmatch(text,match.end()):
             continue
+        if (script and not config and match[0].lower().startswith("authorization")
+                and (match.start()==0 or text[match.start()-1] in " \t,{\"'")
+                and AUTH_REFERENCE.match(text,match.end())):
+            continue
+        if structured:
+            # JSON object members may have another member or closing braces after a lookup.
+            if SCHEMA_TYPE.match(text,match.end()):
+                continue
+            if text.startswith('"$',match.end()):
+                end=text.find('"',match.end()+1)
+                if end>0 and REFERENCE.fullmatch(text,match.end(),end+1) and text[end+1:].lstrip().startswith((",", "}", "]")):
+                    continue
         if config or text[match.end()] in ("'",'"',chr(96)):
             return True
     return False
@@ -116,6 +135,8 @@ def lines(cwd,rel,before,stop,deadline,limit=FILE_LIMIT):
     """Callers must exhaust this iterator before exposing any evidence."""
     config=rel.suffix.lower() in CONFIG or rel.suffix.lower()==".gradle" or not rel.suffix
     kotlin=rel.suffix.lower()==".kts"
+    script=rel.suffix.lower() in (".html",".js",".ts",".mjs",".cjs",".jsx",".tsx",".vue",".md",".rst")
+    structured=rel.suffix.lower() in (".json",".jsonl",".jsonc")
     workflow=tuple(p.lower() for p in rel.parts[:2])==(".github","workflows") and rel.suffix.lower() in (".yml",".yaml")
     total=0
     def opener(path,flags):
@@ -144,7 +165,7 @@ def lines(cwd,rel,before,stop,deadline,limit=FILE_LIMIT):
                 text_to_check=text
             if workflow and re.fullmatch(r"\s*id-token:\s*(?:read|write|none)\s*",text):
                 text_to_check=""
-            if sensitive(text_to_check,config or kotlin):
+            if sensitive(text_to_check,config or kotlin,script=script,structured=structured):
                 raise SourceIssue("sensitive_content","Possible credential material. Supply a sanitized file.")
             yield text
         after=source(cwd,rel,limit).stat()

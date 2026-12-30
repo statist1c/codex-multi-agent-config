@@ -105,12 +105,19 @@ def tool_event(row,event):
     metrics=data.get("metrics")
     if not isinstance(metrics,dict):
         metrics={}
+    started=metrics.get("inference_started")
+    if started is True:
+        row["inference_started"]=row.get("inference_started",0)+1
+    elif started is False:
+        row["no_inference"]=row.get("no_inference",0)+1
     row["retries"]=row.get("retries",0)+(number(metrics.get("retries")) or 0)
     sec=metrics.get("seconds")
     if type(sec) in (float,int) and 0<=sec<=86400:
         row["local_ms"]+=round(sec*1000)
     else:
         row["missing_time"]=True
+    if started is False:
+        return
     incoming,outgoing=number(metrics.get("input_tokens")),number(metrics.get("output_tokens"))
     if incoming is None or outgoing is None:
         row["missing_local"]+=1

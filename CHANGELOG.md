@@ -1,3 +1,10 @@
+# Codex Local Accelerator 2.5.2 · Stable
+
+- Correct source budgeting for bounded reads. Use up to 16 development files, streamed ranges and explicit partial coverage when only excerpts fit.
+- Add bounded literal search continuation, optional case folding and nearby lines. Report skipped files and scan limits.
+- Detect missing evidence and separate preflight failures from observed inference. Reserve room for complete answers and use existing read-only corrections for length-limited responses.
+- Keep the existing worker, configured context, permission checks, confirmation dialogs and installer recovery paths. [Limits and verification](docs/stable-25.md#bounded-reads-and-search)
+
 # Codex Local Accelerator 2.5.1 · Stable
 
 - Review changes in the themed dashboard, supported Codex confirmation forms, Windows tray menus and uninstall wizard. Cancel keeps pending dashboard edits.

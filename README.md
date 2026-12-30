@@ -1,6 +1,6 @@
 # Codex Local Accelerator · Smart Hybrid
 
-**[2.5.1 stable](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.1)** · [Recommended settings, installation and recovery](docs/stable-25.md) · [Code signing](docs/signing.md) · [Privacy](docs/signing.md#privacy-policy)
+**[2.5.2 stable](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.2)** · [Recommended settings, installation and recovery](docs/stable-25.md) · [Code signing](docs/signing.md) · [Privacy](docs/signing.md#privacy-policy)
 
 **Actual Codex subscription savings remain unproven.** Monitor real project work in Statistics. Feature development is frozen after 2.5.0. Further changes will focus on demonstrated inefficiencies, bug fixes and real-world usage statistics.
 
@@ -13,11 +13,11 @@ writing unit tests to a local Ollama model through MCP. If you already use
 GPT-6.3 Astra (`gpt-6.3-astra`), the installer keeps that selection, your
 ChatGPT login and existing MCP servers. No WSL or paid API key is required.
 
-[Confirmation guide](docs/stable-25.md#reviewing-changes) · Review permissions and maintenance actions in the dashboard or through Codex. The guide lists the remaining Windows prompts.
+[Bounded reads and search](docs/stable-25.md#bounded-reads-and-search) · [Confirmation guide](docs/stable-25.md#reviewing-changes) · Review permissions and maintenance actions in the dashboard or through Codex. The guide lists the remaining Windows prompts.
 
 ## Windows 11 · install the unified release
 
-[Download Setup 2.5.1 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.5.1/CodexLocalAccelerator-Setup-2.5.1-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.1) · [Installation, Linux and recovery](docs/stable-25.md)
+[Download Setup 2.5.2 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.5.2/CodexLocalAccelerator-Setup-2.5.2-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.2) · [Installation, Linux and recovery](docs/stable-25.md)
 
 1. Use a current Codex Desktop or CLI with `codex plugin`, [Python 3.11+](https://www.python.org/downloads/windows/) on PATH and [Ollama](https://ollama.com/download/windows). Keep your existing Codex login. Git is optional for Setup.
 2. Check the EXE against `SHA256SUMS.txt` with `Get-FileHash`. This community release is **unsigned**. Review the release source before running it. Leave Windows protections on.
@@ -361,7 +361,7 @@ and optional **relative** file paths. It never calls a model.
 
 | Operation | Inputs and scope |
 | --- | --- |
-| `search` | Literal `query` under cwd. Up to 10 hits, 5,000 entries, 1 MiB per file, about 64 MiB total. Check skipped and truncated counts. |
+| `search` | Literal query under cwd. Optional ignore_case, surrounding (0–2) and offset. Follow next_offset. Up to 20 hits per page, 50,000 entries, 16 MiB per file and 64 MiB scanned. Check skipped, excluded and incomplete. |
 | `compare` | `path` and `other`, byte equality and first differing offset |
 | `summary`, `logs` | `path`, optional literal `query` and optional integer `field` in whitespace-delimited key=value logs. Counts, first/last matching line and sum. Check numeric row count. |
 | `json`, `csv`, `xml` | `path` and `field` as dotted JSON key/index, CSV column or XML tag. Count and small sample. XML declarations containing `<!` are rejected. |
@@ -373,8 +373,7 @@ File limit is 64 MiB for comparisons and streaming log summaries (64 Ki
 characters per line), 1 MiB for structured extraction and syntax. Use UTF-8.
 Search omits selected sensitive and generated directories, not every secret.
 Git and tests require a CLI supporting `codex sandbox --include-managed-config -P :read-only`.
-They run with a filtered environment, at most 60 seconds for direct inspection
-and **no unsandboxed fallback**. Tests execute repository code. Use only
+They run with a filtered environment and **no unsandboxed fallback**. Git checks retain a 60-second ceiling. Approved tests and searches use the configured timeout. Tests execute repository code. Use only
 trusted projects. Tests needing dependencies, writes or builds may require
 a separate explicitly authorized worker task.
 

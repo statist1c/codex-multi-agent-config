@@ -31,13 +31,16 @@ VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
 DELEGATE = "delegate_ollama_agent"
 READ = "local_read"
 WORK = (DELEGATE, "inspect_workspace", READ)
+SEARCH_OPTIONS={"offset":{"type":"integer","minimum":0,"maximum":100000},
+                "ignore_case":{"type":"boolean"},"surrounding":{"type":"integer","minimum":0,"maximum":2}}
 SAFE_OPS = ("search", "logs", "summary", "compare", "syntax", "json", "csv", "xml", "context")
 
 
 def read_request(args):
     # This boundary must stay independent of host approval hints and model input.
     if "operation" in args:
-        if args["operation"] not in SAFE_OPS or args.keys() - {"cwd","operation","path","other","query","field"}:
+        if args["operation"] not in SAFE_OPS or args.keys() - {"cwd","operation","path","other","query","field"} - (
+                SEARCH_OPTIONS.keys() if args["operation"]=="search" else set()):
             raise ValueError("Expected one read operation")
         return "inspect_workspace", args
     if not args.get("task") or args.keys() - {"cwd","task","source_files","category"}:
@@ -69,7 +72,7 @@ def catalog(worker):
             {"operation": {"type": "string", "enum": checks.OPS},
              "profile": {"type": "string", "enum": list(profiles.PROFILES)},
              "evidence_id": {"type": "string", "maxLength": 32},
-             "offset": {"type": "integer", "minimum": 0, "maximum": 100000},
+             **SEARCH_OPTIONS,
              **{k: {"type": "string", "maxLength": 1024}
                 for k in ("cwd", "path", "other", "query", "field")}}, ["operation", "cwd"]))
     return [
@@ -78,7 +81,7 @@ def catalog(worker):
              {"task": {"type": "string", "minLength": 1, "maxLength": 65536},
               "cwd": {"type": "string"}, "model": {"type": "string", "default": worker.model},
               "sandbox": {"type": "string", "enum": modes, "default": "read-only"},
-              "source_files": {"type":"array","items":{"type":"string","maxLength":240},"minItems":0,"maxItems":6},
+              "source_files": {"type":"array","items":{"type":"string","maxLength":240},"minItems":0,"maxItems":checks.MAX_FILES},
               "expected_files": {"type": "array", "items": {"type": "string", "maxLength": 240},
                                  "minItems": 1, "maxItems": 64},
               "category": {"type": "string", "enum": CATEGORIES},
@@ -158,9 +161,9 @@ class Server:
                           ["cwd","delegation_id","outcome"])
             self.tools = {spec["name"]: spec for spec in (*catalog(schema), dashboard, action, status, launch, route, feedback)}
             props = self.tools[DELEGATE]["inputSchema"]["properties"]
-            safe = tool(READ, "Read only. Absolute cwd. Use operation for exact data, or pass the exact task with up to 6 relative source_files "
-                        "(optional #L10-L40) for a complete routine job. Omit for retrieval. No shell.",
-                        {**{k:props[k] for k in ("cwd","task","category","source_files")},
+            safe = tool(READ, "No shell. Absolute cwd. Exact operation (search: ignore_case, surrounding, offset) or task "
+                        "with up to 16 relative source_files (#L10-L40). Omit for retrieval, [] for self-contained.",
+                        {**SEARCH_OPTIONS,**{k:props[k] for k in ("cwd","task","category","source_files")},
                          **{k:{"type":"string","maxLength":1024} for k in ("path","query","field","other")},
                          "operation":{"type":"string","enum":list(SAFE_OPS)}}, ["cwd"])
             safe["annotations"] = {"readOnlyHint":True,"openWorldHint":False}
@@ -305,7 +308,7 @@ class Server:
             if self.controller:
                 # Keep warnings and file evidence here. Detailed counters stay in statistics.
                 data["metrics"]={k:v for k,v in data.get("metrics",{}).items() if k in (
-                    "route","seconds","verified","verification","retries","input_tokens","output_tokens",
+                    "route","seconds","inference_started","failure_kind","incomplete_evidence","verified","verification","retries","input_tokens","output_tokens",
                     "tests","statistics_error","retrieval_warning","partial_index","report_truncated",
                     "context_warning","residency_warning","withheld","check_unavailable","failed_commands",
                     "command_review","no_tracked_diff","partial_publication","exhausted","cache_hit",
@@ -356,10 +359,21 @@ class Server:
             result = tool_result({"error":"Unreadable settings or service response. Check diagnostics."}, True)
         except BlockingIOError:
             result = tool_result({"error":"Another operation is running. Wait for it to finish."}, True)
+        except (FileNotFoundError,NotADirectoryError):
+            result=tool_result({"error":"Invalid path. Check the selected file and cwd.","failure_kind":"invalid_path"},True)
+        except UnicodeError:
+            result=tool_result({"error":"Use valid UTF-8 text.","failure_kind":"unsupported_format"},True)
         except ValueError as exc:
-            result = tool_result({"error": str(exc)}, True)
+            result = tool_result({"error": str(exc),"failure_kind":checks.failure(exc)}, True)
         except Exception:
             result = tool_result({"error": "Local service failure. Run diagnostics."}, True)
+        if name in WORK and result.get("isError") and "error" in result.get("structuredContent",{}):
+            data=result["structuredContent"]
+            data.setdefault("failure_kind",{"rejected":"permission_denied","timeout":"timeout",
+                                            "cancelled":"cancelled"}.get(data.get("status"),checks.failure(data["error"])))
+            if name=="inspect_workspace" or "operation" in args or data.get("status")=="rejected":
+                data["metrics"]={"inference_started":False}
+            result=tool_result(data,True)
         if self.controller and name in WORK and result.get("isError"):
             try:
                 reports.capture_error(self.controller.state,meta,name,result)

@@ -22,7 +22,9 @@ class Approval(unittest.TestCase):
             (root/"a.py").write_bytes(b"line\n"*10000)
             key="a.py#L1-L2"
             self.assertEqual(checks.bounded_files(root,[key]),{key:"line\nline\n"})
-            for value in ("a.py","a.py#L1-L9000","a.py#L9-L8","a.py#L1-L10001","../"+key):
+            for value,count in (("a.py",10000),("a.py#L1-L9000",9000)):
+                self.assertEqual(checks.bounded_files(root,[value])[value],"line\n"*count)
+            for value in ("a.py#L9-L8","a.py#L1-L10001","../"+key):
                 self.assertRaises(ValueError,checks.bounded_files,root,[value])
 
 

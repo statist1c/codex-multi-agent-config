@@ -198,7 +198,7 @@ class LocalFirst(unittest.TestCase):
             for value in ("../escape.txt",str(file),".env","auth.json","secret.pem",".ssh/id.txt"):
                 self.assertRaises(ValueError,checks.bounded_files,root,[value])
             file.write_bytes(b"a"*32769)
-            self.assertRaises(ValueError,checks.bounded_files,root,[file.name])
+            self.assertEqual(len(checks.bounded_files(root,[file.name])[file.name]),32769)
             file.write_bytes(b"abc")
             os.link(file,root/"other.txt")
             self.assertRaises(ValueError,checks.bounded_files,root,[file.name])
@@ -253,7 +253,7 @@ class LocalFirst(unittest.TestCase):
                         self.assertEqual(result["metrics"]["retries"],1)
                         self.assertEqual(gen.call_count,2)
                         self.assertEqual(gen.call_args.args[0]["think"],"medium")
-                        self.assertEqual(gen.call_args.args[0]["options"]["num_predict"],4096)
+                        self.assertEqual(gen.call_args.args[0]["options"]["num_predict"],8192)
                         gen.side_effect=[dict(response="bad"),dict(response="ok")]
                         result=w.execute(dict(args,verify="exact",target="ok"),threading.Event())
                         self.assertEqual(result["status"],"verified")

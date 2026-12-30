@@ -1,3 +1,10 @@
+# Codex Local Accelerator 2.5.3 · Stable
+
+- Fix false rejections for explicitly named workflow YAML, authentication and signing implementations, and ordinary code in generated and vendor directories.
+- Keep credential and path safeguards. Mixed batches report skipped input positions and partial coverage. Distinguish rejected input from denied access.
+- Shorten completion notices and keep diagnostic counters in Statistics and Activity. Local token share measures workload distribution. Actual subscription savings remain unproven.
+- [Source selection](docs/stable-25.md#explicit-source-selection-in-253) · [Reading reports](docs/stable-25.md#reading-reports)
+
 # Codex Local Accelerator 2.5.2 · Stable
 
 - Correct source budgeting for bounded reads. Use up to 16 development files, streamed ranges and explicit partial coverage when only excerpts fit.

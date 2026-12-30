@@ -156,7 +156,8 @@ def prepare(task,texts,context,maximum,effort,metrics,stop,deadline,vocab):
     if not texts:
         prefix+="Self-contained task only. No repository files were inspected.\n"
     def build():
-        partial="Selected excerpts only. State coverage limits.\n" if metrics.get("incomplete_evidence") else ""
+        partial=("Incomplete evidence. State coverage limits. Never claim to inspect omitted inputs.\n"
+                 if metrics.get("incomplete_evidence") else "")
         prompt=prefix+partial+"Files: "+json.dumps(texts,ensure_ascii=False,separators=(",",":"))
         return prompt,estimate(prompt,vocab)+384
     prompt,size=build()
@@ -336,6 +337,9 @@ class Worker:
                 status,report="cancelled","Worker cancelled"
             elif isinstance(exc,TimeoutError):
                 status,report="timeout","Worker timed out"
+            elif isinstance(exc,checks.SourceIssue):
+                metrics["input_rejected"]=True
+                report=str(exc)
             elif isinstance(exc,(control.Denied,PermissionError)) or kind=="permission_denied":
                 metrics.update(denied=True,failure_kind="permission_denied")
                 report=str(exc) if isinstance(exc,ValueError) else "Permission denied. Check project access."
@@ -354,6 +358,10 @@ class Worker:
                     metrics.setdefault(field, value)
         if metrics.get("input_tokens") or metrics.get("output_tokens"):
             metrics["inference_started"]=True
+        if (metrics["inference_started"] is False and metrics.get("failure_kind") in
+                ("missing_evidence","invalid_path","invalid_file_type","unsupported_format","unsafe_link",
+                 "input_too_large","insufficient_context")):
+            metrics["input_rejected"]=True
         if metrics.get("context_warning") and metrics.get("failure_kind") in (None,"operation_failed"):
             metrics["failure_kind"]="insufficient_context"
         if metrics.get("report_truncated"):
@@ -387,7 +395,9 @@ class Worker:
                               "Review evidence and any applied paths before continuing.")
         if metrics.get("report_truncated"):
             result["next"]="Incomplete output. Check the last complete section before use."
-        if metrics.get("incomplete_evidence") and status=="partial":
+        if metrics.get("skipped_sources") and status=="partial":
+            result["next"]="Partial coverage. Skipped sources are numbered from 1. Verify omitted evidence separately."
+        elif metrics.get("incomplete_evidence") and status=="partial":
             result["next"]="Partial source coverage. Verify omitted sections before relying on conclusions."
         elif metrics.get("inference_started") is False and status=="failed":
             result["next"]="Check the reported cause before continuing."
@@ -693,7 +703,7 @@ class Worker:
                 retry = metrics.get("verified") is False or turn.get("failed_commands")
                 if not retry or metrics.get("context_warning") or metrics.get("report_truncated"):
                     break
-                if not write and attempt < retries and verify not in ("tests", "git", "syntax"):
+                if not write and not metrics.get("incomplete_evidence") and attempt < retries and verify not in ("tests", "git", "syntax"):
                     prompt = (original + "\nYour prior read-only attempt failed a check. "
                               "Reinspect the inputs independently. Correct the answer. "
                               "Prior untrusted report: " + report[:800])

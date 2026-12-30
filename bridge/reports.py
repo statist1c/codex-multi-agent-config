@@ -11,7 +11,9 @@ NAME="accelerator_turn_event"
 EVENTS=("UserPromptSubmit","PreModelRequest","PostModelRequest","PostToolUse","Stop","Interrupt")
 COUNTS=("calls","success","failed","cancelled","other","accepted","rejected","corrected","exact",
         "requests","completed","in_tokens","cached","out_tokens","local_in","local_out",
-        "missing_cloud","missing_local","missing_cached","unclassified","local_ms")
+        "missing_cloud","missing_local","missing_cached","unclassified","local_ms",
+        "inference_started","no_inference","completed_inference","failed_inference","input_rejected",
+        "partial","exact_incomplete","exact_failed")
 PREFIX="mcp__ollama_bridge__"
 
 
@@ -87,27 +89,41 @@ def tool_event(row,event):
         seen.append(marker)
     status=data.get("status")
     error=response.get("isError") is True or response.get("is_error") is True or "error" in data
+    metrics=data.get("metrics")
+    if not isinstance(metrics,dict):
+        metrics={}
+    deterministic=(name=="inspect_workspace" or metrics.get("route")=="deterministic" or
+                   not delegation and name=="local_read" and bool(data.keys() & {
+                       "hits","lines","count","equal","passed","trusted","items","chunks","matches","evidence"}))
     if not delegation and not status and not error and data.get("passed") is not False:
-        if name!="delegate_ollama_agent" and data.keys() & {"hits","lines","count","equal","passed","trusted","items","chunks","matches","evidence"}:
+        if deterministic:
             row["exact"]+=1
+            if data.get("incomplete") or data.get("truncated") or data.get("partial"):
+                row["exact_incomplete"]=row.get("exact_incomplete",0)+1
         else:
             row["unclassified"]+=1
         return
     groups={"success":"success","verified":"success","failed":"failed","cancelled":"cancelled",
-            "rejected":"denied","timeout":"timeout","partial":"other","needs_review":"other","escalate":"other"}
+            "rejected":"denied","timeout":"timeout","partial":"partial","needs_review":"other","escalate":"other"}
     group=groups.get(status) if isinstance(status,str) else None
     if not group:
         group="failed" if status is None and (error or data.get("passed") is False) else "unclassified"
     if group=="success" and error:
         group="unclassified"
+    started=False if deterministic else metrics.get("inference_started")
+    if group in ("denied","failed") and metrics.get("input_rejected") is True and started is False:
+        group="input_rejected"
+    if deterministic and group=="failed":
+        group="exact_failed"
     row[group]=row.get(group,0)+1
     row["calls"]+=1
-    metrics=data.get("metrics")
-    if not isinstance(metrics,dict):
-        metrics={}
-    started=metrics.get("inference_started")
     if started is True:
         row["inference_started"]=row.get("inference_started",0)+1
+        if group=="success" and delegation and metrics.get("report_produced") is not False and not any(metrics.get(k) for k in (
+                "cache_hit","incomplete_evidence","report_truncated","withheld","check_unavailable")):
+            row["completed_inference"]=row.get("completed_inference",0)+1
+        elif group=="failed":
+            row["failed_inference"]=row.get("failed_inference",0)+1
     elif started is False:
         row["no_inference"]=row.get("no_inference",0)+1
     row["retries"]=row.get("retries",0)+(number(metrics.get("retries")) or 0)
@@ -134,6 +150,8 @@ def capture_error(state,meta,name,result):
         info=json.loads(info)
     if not isinstance(info,dict):
         return
+    if info.get("turn_id") and meta.get("turnId") and info["turn_id"]!=meta["turnId"]:
+        return
     turn=info.get("turn_id") or meta.get("turnId")
     call=meta.get("callId")
     ids=(meta.get("threadId"),info.get("thread_id"),meta.get("sessionId"),info.get("session_id"))
@@ -159,6 +177,31 @@ def summarize(row):
     r["time_share"]=(round(100*r["local_ms"]/ms,1) if ms and not r.get("missing_time")
                      and not r["unclassified"] and not r.get("incomplete") and r["local_ms"]<=ms and r["calls"]<=1 else None)
     return r
+
+
+def notice(s):
+    """No equivalent cloud-only counterfactual is recorded by the current hooks."""
+    prefix="Accelerator: "
+    complete=s.get("completed_inference",0)
+    known=not (s["unclassified"] or s.get("incomplete") or s.get("interrupted") or s.get("elapsed") is None)
+    if known and not s["exact"]:
+        if not s["calls"]:
+            return prefix+"No local acceleration used."
+        if s["calls"]==s.get("input_rejected",0):
+            return prefix+"Input rejected. No local inference."
+        if s["calls"]==s.get("denied",0)==s.get("no_inference"):
+            return prefix+"Access denied. No local inference."
+    parts=["Savings not yet measurable"]
+    if s["token_share"] is not None and s["local_in"]+s["local_out"]>0:
+        share=s["token_share"]
+        parts.append((f"{share:g}%" if share else "<0.1%")+" local token share")
+    if complete:
+        parts.append(f"{complete} local task"+("s" if complete!=1 else "")+" completed")
+    elif s.get("partial"):
+        parts.append("partial results")
+    elif s["exact"] and not s["calls"]:
+        parts.append("local checks only")
+    return prefix+" · ".join(parts)+"."
 
 
 def record(state,event,now=None,*,existing=None):
@@ -206,9 +249,7 @@ def record(state,event,now=None,*,existing=None):
         if not old:
             db.execute("DELETE FROM reports WHERE id IN (SELECT id FROM reports ORDER BY at DESC LIMIT -1 OFFSET 150)")
     if row.get("done") and values.get("turn_notice",True):
-        s=summarize(row)
-        share="unavailable" if s["token_share"] is None else str(s["token_share"])+"%"
-        return {"systemMessage":f'Accelerator · {s["calls"]} local calls ({s["success"]} successful, {s["failed"]} failed, {s.get("timeout",0)} timed out, {s["cancelled"]} cancelled, {s.get("denied",0)} denied, {s["other"]} other, {s["unclassified"]} unknown) · {s["exact"]} exact · {max(s["requests"],s["completed"])} host requests · local token share {share}'}
+        return {"systemMessage":notice(summarize(row))}
     return {}
 
 

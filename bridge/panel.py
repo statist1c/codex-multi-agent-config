@@ -115,6 +115,8 @@ class Panel:
         self.landing = None
         self.refresh_after = 0
         self.ui_key = secrets.token_urlsafe(32)
+        self.active=set()
+        self.requests_lock=threading.Lock()
 
     def worker(self):
         values, revision = control.load(self.state)
@@ -187,11 +189,13 @@ class Panel:
             raise ValueError("Unknown panel tab")
         period,project=request.get("period","all"),request.get("project")
         state=self.state
+        with self.requests_lock:
+            pending=request.get("waiting") in self.active
         if request.get("revision")!=revision or (tab=="Projects" and
                 w.values.get("discovery",True) and time.monotonic()>=self.refresh_after):
-            return dict(snapshot=self.snapshot(cwd,period,project))
+            return dict(snapshot=self.snapshot(cwd,period,project),pending_action=pending)
         updates.schedule(state)
-        data=dict(updates=updates.status(state))
+        data=dict(updates=updates.status(state),pending_action=pending)
         if tab=="Activity":
             data.update(timeline=outcomes.timeline(state))
         elif tab=="Statistics":
@@ -331,7 +335,7 @@ class Panel:
         return (("enabled" if enabled else "disabled")+" · "+("read and write" if write else "read only")
                 +f" · saved sandboxed tests ({mode}) · {granted}")
 
-    def permission(self, w, action, changes):
+    def permission(self, w, action, changes, update=None):
         path=changes.get("path","")
         if not isinstance(path,str) or (path and not path.isprintable()):
             raise ValueError("Invalid directory")
@@ -402,7 +406,7 @@ class Panel:
                 raise ValueError("Recovery changed. Refresh first.")
             return f"{changes['direction']} file changes in {root}?\n"+"\n".join(record["expected"])
         if action.startswith("update-"):
-            status=updates.status(self.state)
+            status=update or updates.status(self.state)
             options=status["options"]
             info=status["result"]
             if action=="update-options":
@@ -410,6 +414,8 @@ class Panel:
             if action=="update-download":
                 return "Check GitHub and download the latest compatible installer for review? Current offer · "+str(info.get("latest","unknown"))
             if action=="update-check":
+                if options["check"]:
+                    return None
                 return "Check GitHub for updates?" + (" Download compatible updates for review." if options["download"] else "")
             if action=="update-cancel":
                 return "Cancel the current GitHub update check or download?"
@@ -431,7 +437,28 @@ class Panel:
                 "reset":"Reset routing history? Statistics remain intact."}.get(action,
                  "Confirm "+action.replace("-"," ")+" for the local accelerator?")
 
-    def perform(self, request, cwd=None, embedded=False, authorize=None):
+    def perform(self, request, cwd=None, embedded=False, authorize=None, stop=None):
+        # A request ID tracks outstanding work. It carries no authority.
+        key=request.get("operation")
+        if not isinstance(key,str) or not key or len(key)>80:
+            return self._perform(request,cwd,embedded,authorize,stop)
+        with self.requests_lock:
+            if key in self.active:
+                raise ValueError("Operation already in progress. Refresh first.")
+            self.active.add(key)
+        try:
+            return self._perform(request,cwd,embedded,authorize,stop)
+        finally:
+            with self.requests_lock:
+                self.active.discard(key)
+
+    def _perform(self, request, cwd, embedded, authorize, stop):
+        def current():
+            if stop is not None and stop.is_set():
+                raise InterruptedError()
+            if "expires" in request and time.time()*1000>=request["expires"]:
+                raise ValueError("Request expired. Refresh before retrying.")
+
         action = request.get("action", "refresh")
         changes = request.get("changes", {})
         w, revision = self.worker()
@@ -481,8 +508,13 @@ class Panel:
                 # A panel token travels in UI-only metadata. It never authorizes increased access.
                 if embedded and not secrets.compare_digest(str(request.get("ui","")).encode(),self.ui_key.encode()):
                     raise ValueError("Use the interactive panel to make changes")
-                if action=="update-options" and request.get("options")!=updates.state_info(self.state)[0] and (embedded or authorize):
+                current()
+                update=updates.status(self.state) if action.startswith("update-") else None
+                if update and (action=="update-options" or "options" in request) and request.get("options")!=update["options"] and (embedded or authorize):
                     raise ValueError("Update preferences changed. Reload before saving.")
+                if action in ("update-download","update-install") and "offer" in request:
+                    if request["offer"]!=[update["result"].get(k) for k in ("latest","sha","size")]:
+                        raise ValueError("Release changed. Refresh first.")
                 if action=="recover" and embedded:
                     raise ValueError("Use the authenticated browser dashboard for recovery")
 
@@ -491,10 +523,11 @@ class Panel:
                         authorize(prompt,revision)
                     elif embedded:
                         self.confirm_preferences(prompt)
+                    current()
                     w.current()
                     return True
 
-                prompt=self.permission(w,action,changes)
+                prompt=self.permission(w,action,changes,update)
                 if prompt:
                     review(prompt)
                 if action in ("install-aux","remove-aux"):
@@ -549,8 +582,10 @@ class Panel:
                     result=dict(path=str(root),identity=projects.identity(root),repositories=projects.repositories(root,self.state)
                                 if not existing else [],**profiles.detect(root))
                 elif action.startswith("update-"):
-                    result = updates.command(self.state, action, changes, expected_options=request.get("options"),
-                                             confirm=review if embedded and authorize else None)
+                    result = updates.command(self.state, action, changes, expected_options=update["options"],
+                                             confirm=review if embedded else None, current=current, offer=update["result"])
+                    return dict(partial=True,updates=updates.status(self.state),result=result,
+                                tasks=activity(self.state,"task"),slots=activity(self.state))
                 elif action=="retention":
                     from local import integer
                     import sqlite3,contextlib

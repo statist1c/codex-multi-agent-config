@@ -38,7 +38,7 @@ dialog{max-width:min(650px,86vw);width:100%;max-height:80vh;background:var(--dar
 dialog::backdrop{background:#071d24aa}dialog .path{font-weight:bold;white-space:pre-wrap}dialog h2{margin-bottom:14px}
 </style></head>
 <body><main><header><svg class="symbol" width="48" height="48" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#087968"/><path d="M12 18l14 14-14 14M29 18l14 14-14 14" stroke="white" fill="none" stroke-width="6"/><path stroke="#baff89" stroke-width="5" d="M40 47h13"/></svg><div><h1>Codex Local Accelerator</h1><small>Smart Hybrid 2.5 · Local controls</small></div><div id="badge" class="end"></div></header>
-<nav></nav><div id="feedback" aria-live="polite">Connecting to the local bridge…</div><div id="sync" class="muted" role="status"></div><div id="pending" class="warn"></div><div id="view"></div>
+<nav></nav><div id="feedback" aria-live="polite">Connecting to the local bridge…</div><div id="sync" class="muted" role="status"></div><button id="recover" hidden>Refresh status</button><div id="pending" class="warn"></div><div id="view"></div>
 <footer>Local inference via Ollama · Tool results shared with your primary model may enter the cloud conversation.</footer>
 </main><script>
 'use strict';
@@ -46,13 +46,30 @@ const $=s=>document.querySelector(s), embedded=window.parent!==window, token=loc
 if(!embedded) history.replaceState(null,'','/');
 let state, tab='Overview', busy=false, period='all', project=null, seq=0;
 const pending=new Map(), tabs=['Overview','Projects','Activity','Settings','Statistics','Hardware','Models','Benchmarks','Maintenance'];
-function rpc(method,params){
+const fallback='Open the private browser dashboard from Start → Codex Local Accelerator → Maintenance.';
+let waiting=null,cancelling=false,updateDraft=null;
+function timeoutFor(action){
+ if(['poll','remember-tab','ui/initialize'].includes(action))return 10000;
+ if(action==='update-check'&&state?.updates.options.check)return 15000;
+ if(['refresh','discover','diagnostics','usage','hardware','logs','models','model-info','recommendation'].includes(action))return 30000;
+ if(['run-suite','benchmark','benchmark-index','rebuild-index','index','load','install-aux','update-download'].includes(action))
+  return Math.max(650000,((state?.settings.timeout||0)+60)*1000);
+ return action==='update-install'?150000:90000
+}
+function uncertain(msg){return Object.assign(Error(msg+' Refresh status before retrying. '+fallback),{uncertain:true})}
+function rpc(method,params,limit=timeoutFor(method)){
  return new Promise((resolve,reject)=>{
   const id=++seq;
-  const timer=setTimeout(()=>{pending.delete(id);reject(Error('Host timeout. Refresh before retrying.'))},650000);
-  pending.set(id,x=>{clearTimeout(timer);pending.delete(id);x.error?reject(Error(x.error.message)):resolve(x.result)});
-  parent.postMessage({jsonrpc:'2.0',id,method,params},'*');
- });
+  function finish(x){
+   clearTimeout(timer);pending.delete(id);
+   if(x.error)reject(uncertain(x.error.message||'Host request failed.'));
+   else resolve(x.result)
+  }
+  const timer=setTimeout(()=>finish({error:{message:'Host timeout.'}}),limit);
+  pending.set(id,finish);
+  try{parent.postMessage({jsonrpc:'2.0',id,method,params},'*')}
+  catch{finish({error:{message:'Host disconnected.'}})}
+ })
 }
 function note(msg,error=false){$('#feedback').className=error?'error':'';$('#feedback').textContent=msg||''}
 function message(value){
@@ -66,8 +83,10 @@ function message(value){
  return String(value??'')
 }
 function receive(result){
+ if(result?.resultType==='input_required'||result?.inputRequests)throw Error('The host did not complete its confirmation. '+fallback);
+ if(result?.isError)throw Error(message(result.structuredContent||result.content?.[0]?.text)||'Request declined.');
  const data=result?._meta?.dashboard;
- if(!data)throw Error(message(result?.content?.[0]?.text)||'No UI data. Reopen the panel.');
+ if(!data)throw uncertain('Missing dashboard response.');
  return data
 }
 let dirty=false,generation=0,polling=false,remember=Promise.resolve();
@@ -82,15 +101,21 @@ $('#view').addEventListener('input',e=>{
  changed()
 });
 async function send(request){
- if(embedded)return receive(await rpc('tools/call',{name:'accelerator_panel_action',arguments:{request:JSON.stringify(request),...(state?.cwd?{cwd:state.cwd}:{})}}));
- const r=await fetch('/action',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(request)});
- if(!r.ok)throw Error('Access expired. Reopen the panel.');
- const data=await r.json();
+ const limit=timeoutFor(request.action);
+ if(embedded)return receive(await rpc('tools/call',{name:'accelerator_panel_action',arguments:{request:JSON.stringify(request),...(state?.cwd?{cwd:state.cwd}:{})}},limit));
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),limit);
+ let data;
+ try{
+  const r=await fetch('/action',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(request),signal:controller.signal});
+  if(!r.ok)throw Error();
+  data=await r.json()
+ }catch{throw uncertain('Browser session unavailable or expired.')}
+ finally{clearTimeout(timer)}
  if(data.failure)throw Error(message(data.failure));
  return data
 }
 let reviewing=false;
-function review({message:scope,ticket}){
+function review({message:scope,ticket},limit){
  if(reviewing)return Promise.resolve(null);
  reviewing=true;generation++;
  return new Promise((resolve,reject)=>{
@@ -124,7 +149,7 @@ function review({message:scope,ticket}){
      if(receipt.contentWindow.location.href==='about:blank')return;
      const data=JSON.parse(receipt.contentDocument.body.textContent);
      if(data.failure)finish(null,Error(message(data.failure)));else finish(data)
-    }catch{finish(null,Error('Unable to verify the result. Refresh before retrying.'))}
+    }catch{finish(null,uncertain('Unable to verify the result.'))}
    }
   }
   form.onsubmit=e=>{
@@ -132,35 +157,66 @@ function review({message:scope,ticket}){
    submitted=true;
    if(!ticket){e.preventDefault();finish(true);return}
    yes.disabled=back.disabled=true;yes.textContent='Working…';
-   timer=setTimeout(()=>finish(null,Error('No receipt. Refresh before retrying.')),650000)
+   timer=setTimeout(()=>finish(null,uncertain('No receipt.')),limit)
   };
   d.showModal()
  })
 }
 async function switchTab(t){
- if(busy||reviewing||t===tab)return;
+ if(reviewing||t===tab)return;
+ if(dirty&&tab==='Maintenance')dirty=false;
  if(dirty&&!await review({message:'Discard unapplied changes in '+tab+' and open '+t+'?'}))return;
- generation++;tab=t;note('');render();
+ generation++;tab=t;if(!busy&&!waiting)note('');render();
  const request={action:'remember-tab',tab,ui:state.ui};
  remember=remember.then(()=>send(request)).catch(()=>note('Tab preference could not be saved.',true));
- if(t==='Projects'&&state.settings.discovery)run('discover');
+ if(t==='Projects'&&state.settings.discovery&&!busy&&!waiting)run('discover');
  else poll()
 }
+function controls(){
+ const locked=!!(busy||waiting||cancelling);
+ for(const e of document.querySelectorAll('#view button,#view input,#view select,#view textarea')){
+  if(e.dataset.locked){e.disabled=false;delete e.dataset.locked}
+  if(!locked||e.disabled||e.matches('#update-cancel,.cancel-task')||e.textContent==='Refresh')continue;
+  e.disabled=true;e.dataset.locked='1'
+ }
+ if(tab==='Maintenance'&&$('#update-progress'))drawUpdates(state);
+ $('#recover').hidden=!waiting
+}
+$('#recover').onclick=()=>state?poll():run();
 async function run(action='refresh',changes={}){
- if(busy||reviewing)return;
+ const cancel=['update-cancel','cancel'].includes(action);
+ if(reviewing||cancelling)return;
+ if((busy||waiting)&&!cancel){
+  if(action==='refresh')await poll();
+  return
+ }
  if(dirty&&action==='refresh'&&!await review({message:'Reload saved settings and discard unsaved changes in '+tab+'?'}))return;
- const request={action,changes,period,project,revision:state?.revision,ui:state?.ui};
- if(action==='update-options')request.options=state.updates.options;
+ const origin=tab,operation=crypto.getRandomValues(new Uint32Array(4)).join('-');
+ const request={action,changes,period,project,revision:state?.revision,ui:state?.ui,operation};
+ if(action.startsWith('update-'))request.options=action==='update-options'&&updateDraft?updateDraft.base:state.updates.options;
+ if(['update-download','update-install'].includes(action))request.offer=['latest','sha','size'].map(k=>state.updates.result[k]);
  if(['detect','detect-many'].includes(action))request.review_only=true;
- generation++;busy=true;
- const unlocked=[...document.querySelectorAll('button:enabled,input:enabled,select:enabled,textarea:enabled')];
- unlocked.forEach(e=>e.disabled=true);note('Working…');
+ if(embedded||action==='update-install')request.expires=Date.now()+timeoutFor(action);
+ generation++;
+ if(cancel)cancelling=true;else busy=action;
+ controls();
+ note(action==='update-check'?'Checking for updates…':action==='update-install'?'Verifying installer for approval…':'Waiting for '+action.replaceAll('-',' ')+'…');
  try{
   let reply=await send(request);
   if(!embedded&&reply.confirmation){
-   reply=await review(reply.confirmation);
+   reply=await review(reply.confirmation,timeoutFor(action));
    if(!reply){note('Cancelled');return}
   }
+  generation++;
+  if(reply.partial){
+   state={...state,...reply};
+   if(action==='update-options'){updateDraft=null;if(tab==='Maintenance')render()}
+   notice(state);
+   if(tab==='Maintenance')drawUpdates(state);
+   note(action==='update-check'||action==='update-download'?'':message(reply.result));
+   return
+  }
+  if(origin!==tab||cancel){note(message(reply.result));return}
   const data=reply.review?{...state,result:reply.review}:reply;
   if(!state&&tabs.includes(data.landing))tab=destination||data.landing;
   if(action==='recommendation'){data.recommendation=data.result;data.result='Review measured candidate below'}
@@ -168,12 +224,19 @@ async function run(action='refresh',changes={}){
   if(action==='hardware'){
    data.sample=data.result;data.result='Device counters sampled at '+new Date().toLocaleTimeString()
   }
+  if(action==='refresh'&&tab==='Maintenance')updateDraft=null;
   state=data;render();note(['detect','detect-many'].includes(action)?'Review the selected access scope.':message(data.result));
  }catch(e){
+  if(e.uncertain&&state){waiting=operation;generation++}
   const msg=message(e.message);note(msg,true);
   const target=$('#review-error')||$('#feedback');target.textContent=msg;target.scrollIntoView({block:'center'})
  }
- finally{busy=false;unlocked.forEach(e=>e.disabled=false)}
+ finally{
+  if(cancel)cancelling=false;else busy=false;
+  controls();
+  if(!state)$('#recover').hidden=false;
+  if(waiting||cancel||origin!==tab||action==='update-install'||state?.updates.busy)schedulePoll(100)
+ }
 }
 function node(parent,tag,text='',cls=''){
  const e=document.createElement(tag);e.className=cls;e.textContent=text;parent.append(e);return e
@@ -201,7 +264,7 @@ function render(){
  node($('#view'),'div').id='notice';notice(s);
  if(s.interrupted)node($('#view'),'p',s.interrupted+' interrupted publications. Inspect staging files and publication records before editing.','warn');
  if(s.error)node($('#view'),'p','Last error · '+s.error,'warn');
- ({Overview:overview,Projects:projects,Activity:activity,Settings:settings,Statistics:stats,Hardware:hardware,Models:models,Benchmarks:benchmarks,Maintenance:maintenance})[tab](s)
+ ({Overview:overview,Projects:projects,Activity:activity,Settings:settings,Statistics:stats,Hardware:hardware,Models:models,Benchmarks:benchmarks,Maintenance:maintenance})[tab](s);controls()
 }
 let activityType='',activityProject='';
 function activity(s){
@@ -226,7 +289,7 @@ function drawActivity(t){
   node(live,'p',item.delegation_id,'path');
   const g=grid(live);
   for(const k of ['category','route','model','device','aux_device','indexed_chunks','retrieval_s','tokens_per_second','reasoning','context','loaded_context','preload_ms','input_tokens','output_tokens'])cell(g,k.replaceAll('_',' '),item[k]);
-  if(item.cancelling)node(live,'p','Cancellation requested');else button(live,'Cancel task',()=>run('cancel',{id:item.delegation_id}),'danger')
+  if(item.cancelling)node(live,'p','Cancellation requested');else button(live,'Cancel task',()=>run('cancel',{id:item.delegation_id}),'danger cancel-task')
  }
  if(!t.active.length)node(live,'p','No active local tasks');
  for(const item of t.recent){
@@ -263,14 +326,19 @@ function persisted(s){
  for(const [k,v] of Object.entries(s.settings).sort())cell(box,k.replaceAll('_',' '),v===''?'Automatic':v);
 }
 async function poll(){
- if(!state||busy||polling||document.hidden||$('dialog[open]'))return;
+ if(!state||polling||document.hidden||$('dialog[open]'))return;
  const at=generation;polling=true;
  try{
-  const patch=await send({action:'poll',tab,period,project,revision:state.revision,ui:state.ui});
-  if(at!==generation||busy)return;
+  const patch=await send({action:'poll',waiting,tab,period,project,revision:state.revision,ui:state.ui});
+  if(at!==generation)return;
+  if(waiting&&patch.pending_action===false){
+   waiting=null;
+   note('Status refreshed. Check the outcome before repeating the action.',true)
+  }
   const next=patch.snapshot;
   if(next){
-   if(dirty||$('#view input:focus,#view textarea:focus,#view select:focus')){
+   if(busy||dirty||$('#view input:focus,#view textarea:focus,#view select:focus')){
+    state.updates=next.updates;notice(state);
     persisted(next);componentInfo(next);
     $('#pending').textContent='Saved data changed. Your edits are still here. Review persisted values and reload before applying conflicting changes.';
    }else{
@@ -288,25 +356,33 @@ async function poll(){
    }
    if(tab==='Maintenance'){
     if(JSON.stringify(state.updates.options)!==JSON.stringify(prior.updates.options)){
-     if(!dirty)render();
+     if(!dirty&&!busy)render();
      else $('#pending').textContent='Update preferences changed elsewhere. Reload before saving.'
     }
     drawUpdates(state)
    }
    if(tab==='Hardware')hardwareCells(state);
-   if(tab==='Settings'&&!dirty&&['routing','tray','tray_login','login','shortcuts','installation'].some(k=>state[k]!==prior[k]))render();
-   if((tab==='Overview'||tab==='Statistics'&&!dirty)&&!$('#view input:focus,#view select:focus')){
+   if(tab==='Settings'&&!busy&&!dirty&&['routing','tray','tray_login','login','shortcuts','installation'].some(k=>state[k]!==prior[k]))render();
+   if(!busy&&(tab==='Overview'||tab==='Statistics'&&!dirty)&&!$('#view input:focus,#view select:focus')){
     const open=[...document.querySelectorAll('details')].map(d=>d.open);
     render();document.querySelectorAll('details').forEach((d,i)=>d.open=!!open[i])
    }
    componentInfo(state);notice(state)
   }
-  $('#sync').textContent='Refreshed locally · '+new Date().toLocaleTimeString()
+  if(state.updates.result.phase==='Cancelled'&&$('#feedback').textContent==='Cancellation requested')note('Cancelled');
+  controls();$('#sync').textContent='Refreshed locally · '+new Date().toLocaleTimeString()
  }catch(e){$('#sync').textContent='Refresh unavailable · '+message(e.message)}
  finally{polling=false}
 }
-async function pulse(){await poll();setTimeout(pulse,state?.updates.busy?1000:1000*(state?.settings.refresh||5))}
-setTimeout(pulse,2500);
+let pollTimer;
+function schedulePoll(ms){
+ clearTimeout(pollTimer);
+ pollTimer=setTimeout(async()=>{
+  await poll();
+  schedulePoll(state?.updates.busy||waiting?1000:1000*(state?.settings.refresh||5))
+ },ms)
+}
+schedulePoll(2500);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()});
 function performanceControls(s,parent){
  const names={'local-first':'Local-First',smart:'Smart Hybrid','cloud-first':'Cloud First','cloud-only':'Cloud Only',auto:'Intelligent Auto',balanced:'Balanced',savings:'Maximum Savings',quality:'Maximum Quality',gaming:'Gaming',battery:'Battery Saver',custom:'Custom'};
@@ -667,19 +743,21 @@ function hardware(s){
 function drawUpdates(s){
  const u=s.updates,t=u.result,g=$('#update-progress');g.replaceChildren();
  cell(g,'Installed product',s.installed?.product);
- cell(g,'Compatible release',t.latest||(t.checked?'None found':'Not checked'));
+ cell(g,'Compatible release',t.latest||(t.phase==='Up to date'?'None found':'Unknown'));
  cell(g,'Channel',u.options.experimental?'Preview + stable':'Stable');
  cell(g,'Last check',t.checked?new Date(t.checked*1000).toLocaleString():'Pending');
- cell(g,'Status',t.status||'No release check yet');
- if(t.size)cell(g,'Download',(t.received||0)+' / '+t.size+' bytes',100*(t.received||0)/t.size);
+ cell(g,'Status',t.phase||t.status||'No release check yet');
+ if(['Failed','Interrupted'].includes(t.phase))node(g,'p',t.status,'warn');
+ if(t.available&&t.size&&['Downloading','Verifying'].includes(t.phase))cell(g,'Download',(t.received||0)+' / '+t.size+' bytes',100*(t.received||0)/t.size);
  if(u.last?.action)cell(g,'Last maintenance',[u.last.action,u.last.version,u.last.result,u.last.at?new Date(u.last.at*1000).toLocaleString():''].join(' · '));
  cell(g,'Previous setup',u.previous||'None');
  $('#verification').textContent=t.verification||'';
  $('#release-notes').textContent=t.notes||'No release notes retrieved.';
  const idle=!s.tasks&&!s.slots&&!u.busy&&!s.restart;
- const allowed={check:!u.busy,download:u.can_download,cancel:u.busy,install:u.can_install&&idle,repair:idle,rollback:idle&&u.previous};
+ const locked=busy||waiting||cancelling;
+ const allowed={check:!u.busy,download:u.can_download,cancel:u.cancellable&&!cancelling,install:u.can_install&&idle,repair:idle,rollback:idle&&u.previous,save:!u.busy};
  for(const [k,on] of Object.entries(allowed)){
-  const b=$('#update-'+k);if(b)b.disabled=!on
+  const b=$('#update-'+k);if(b)b.disabled=!on||!!locked&&k!=='cancel'
  }
 }
 function maintenance(s){
@@ -689,14 +767,17 @@ function maintenance(s){
   if(embedded)node(box,'p','Open the browser dashboard to review and recover.');
   else for(const direction of ['resume','rollback'])button(box,direction,()=>run('recover',{id:item.id,digest:item.digest,direction}))
  }
- const a=section('Updates and maintenance'),g=grid(a),u=s.updates,v=u.options;
+ const a=section('Updates and maintenance'),g=grid(a),u=s.updates,v=updateDraft?.values||u.options;
  g.id='update-progress';
  node(a,'p','','warn').id='verification';
  const h=grid(a),opts={};for(const [k,l] of Object.entries({check:'Automatic checks',download:'Automatic downloads',experimental:'Include previews',notify:'Notify on updates'}))opts[k]=check(h,l,v[k]);
  const hours=number(h,'Check interval · hours',v.interval);
  node(a,'p','Checks run while the panel is open. Downloads are verified locally. Automatic installation is off. Review the installer and reopen Codex after maintenance.','muted');
- const x=row(a);button(x,'Save Preferences',()=>run('update-options',{interval:+hours.value,...Object.fromEntries(Object.entries(opts).map(([k,i])=>[k,i.checked]))}));
- button(x,'Refresh',()=>run());sep(a);
+ const values=()=>({interval:+hours.value,...Object.fromEntries(Object.entries(opts).map(([k,i])=>[k,i.checked]))});
+ h.oninput=()=>{updateDraft={base:updateDraft?.base||u.options,values:values()}};
+ if(updateDraft)changed();
+ const x=row(a);button(x,'Save Preferences',()=>run('update-options',values())).id='update-save';
+ button(x,'Refresh',()=>dirty?run():poll());sep(a);
  const y=row(a);for(const [k,l] of [['check','Check for Updates'],['download','Download Update'],['cancel','Cancel Update'],['install','Update Now'],['repair','Repair Installation'],['rollback','Rollback']]){
   if(['install','repair','rollback'].includes(k)&&(!s.windows||!u.maintenance))continue;
   if(k==='rollback'&&!u.previous)continue;
@@ -753,13 +834,24 @@ function navigate(path){
  if(t){destination=t;if(state&&tab!==t&&!dirty&&!busy&&!reviewing){generation++;tab=t;render()}}
 }
 if(embedded){
+ setTimeout(()=>{
+  if(!state&&!busy){
+   note('No initial dashboard response. Reopen this panel. '+fallback,true);
+   $('#recover').hidden=false
+  }
+ },15000);
  window.addEventListener('message',e=>{
   if(e.source!==parent||e.data?.jsonrpc!=='2.0')return;
   if(e.source!==window.parent)return;const x=e.data;
   if(x.method==='openai/notifications/navigate'){navigate(x.params?.url);return}
-  if(x.method==='ui/notifications/tool-result'){try{const data=receive(x.params);if(!data.settings||dirty||busy||reviewing)return;if(!state&&tabs.includes(data.landing))tab=destination||data.landing;generation++;state=data;render();note('')}catch(e){note(e.message,true)}}
+  if(x.method==='ui/notifications/tool-cancelled'||x.method==='ui/resource-teardown'){
+   for(const finish of pending.values())finish({error:{message:'Host request cancelled or disconnected.'}});
+   if(x.method==='ui/resource-teardown')parent.postMessage({jsonrpc:'2.0',id:x.id,result:{}},'*');
+   return
+  }
+  if(x.method==='ui/notifications/tool-result'&&!state&&!busy){try{const data=receive(x.params);if(!data.settings||dirty||busy||reviewing)return;if(!state&&tabs.includes(data.landing))tab=destination||data.landing;generation++;state=data;render();note('')}catch(e){note(e.message,true)}}
   else if(!x.method)pending.get(x.id)?.(x)
  });
- rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.5.3'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(init=>{navigate(init?.hostContext?.['openai/deepLink']?.url);parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')}).catch(e=>note(e.message,true))
+ rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.5.4'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(init=>{navigate(init?.hostContext?.['openai/deepLink']?.url);parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')}).catch(e=>note(e.message+' Reopen the panel. '+fallback,true))
 }else run()
 </script></body></html>

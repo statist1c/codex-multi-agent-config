@@ -1,6 +1,6 @@
-# Codex Local Accelerator 2.5.3
+# Codex Local Accelerator 2.5.4
 
-[Official release](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.3) · [SHA-256 checksums](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.5.3/SHA256SUMS.txt) · [Signing and privacy](signing.md)
+[Official release](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.4) · [SHA-256 checksums](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.5.4/SHA256SUMS.txt) · [Signing and privacy](signing.md)
 
 **Actual Codex subscription savings remain unproven.** Use normal project work to monitor useful results, uncached input, output, primary requests, errors and corrections. Compare similar tasks over time. Token share, local processing time and delegation counts cannot be converted into a subscription percentage. Small tasks can cost more to coordinate than to solve directly.
 
@@ -10,7 +10,7 @@
 - **Embedded dashboard and plugin preferences** · On compatible hosts Codex presents the [MCP confirmation form](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation). Select **Confirm** and submit it, or cancel. Codex controls the wording and appearance of host buttons. The bridge checks the one-use decision against the operation, scope and revision. A panel token or an app-supplied confirmation flag cannot approve a change.
 - **Local browser security** · Use a current browser such as Edge. Review tickets expire after three minutes and are consumed once. The existing private loopback session also requires a same-origin, user-activated form navigation. A browser without the required Fetch Metadata headers cannot complete a protected change. Reopen the dashboard in a supported browser. Keep the session link private. These checks protect the browser flow and cannot establish the identity of arbitrary local programs.
 - **Windows tray and Setup** · Use the tray submenu for disruptive actions. Permanent data deletion has its own review page inside Uninstall. Cancel returns to the choices. Normal uninstall keeps settings and statistics.
-- **External confirmations** · Windows retains one default-No prompt for protected embedded or plugin changes when the host lacks confirmation forms. Use the private browser dashboard on other platforms or for a long review. Launching a downloaded installer from the browser or a host without forms retains a separate native check because web requests cannot safely authorize running an unsigned program. Compatible hosts handle that review after verification. Review the version, signature status and SHA-256. Opening Setup and applying changes in the wizard are separate decisions.
+- **External confirmations** · Windows retains one default-No prompt for protected plugin preference changes when the host lacks confirmation forms. Use the private browser dashboard on other platforms or for a long review. Launching a downloaded installer from the browser retains a separate native check because web requests cannot safely authorize running an unsigned program. Compatible hosts handle that review after verification. Review the version, signature status and SHA-256. Opening Setup and applying changes in the wizard are separate decisions.
 - **Other windows** · Codex approvals, UAC, SmartScreen and other operating system protections are unchanged. Standalone shortcuts and failures before a dashboard or installer window opens can still show status or error messages. These messages grant no access.
 
 ## Recommended global settings
@@ -53,12 +53,20 @@ The previous 32 KiB aggregate gate rejected an ordinary JavaScript batch before 
 
 The recent quality signal uses up to 24 matching events over seven days. It excludes timeouts, unreviewed operational failures and missing feedback. Older statistics remain stored. A routine success needs no extra model turn to record acceptance.
 
+## Checking for updates
+
+Open **Maintenance → Check for Updates**. With **Automatic checks** enabled, the bridge can already read public GitHub release information. If checks are disabled, a one-time check needs approval. **Automatic downloads** permits staging a compatible package for review. Otherwise choose **Download Update** and approve it. A check never opens Setup. **Update Now** rechecks the release, SHA-256 and Windows signature before asking to launch the installer.
+
+The panel shows the current phase and any failure. A cancellation request can take until the current network read or verification finishes. **Ready to install** means the staged package was verified. **Installer opened** means setup still needs to finish. Reopen Codex afterwards to verify the installed version.
+
+If Desktop cannot show a confirmation form, use the private browser dashboard. On Windows choose **Start → Codex Local Accelerator**, then **Maintenance**. Use this path to upgrade a stuck 2.5.3 panel. If the host times out, select **Refresh status** and inspect the result and any open installer before repeating an action. A timeout does not establish that the operation was cancelled. Close an outstanding confirmation without approving it before switching to the browser.
+
 ## Install, update and recover
 
 1. Use the same Windows account as Codex with Python 3.11+ including pythonw, Codex CLI and Ollama. Finish ongoing work. Back up your Codex home privately, keep the previous installer, exit the tray and close Codex normally.
-2. Open **Start → Codex Local Accelerator → Maintenance** and check for updates. Existing 2.5.0 through 2.5.2 installations can discover 2.5.3 on the stable channel. Download and review the verified package. Unsigned updates require manual approval. For manual installation, download Setup and SHA256SUMS.txt from the release. Compare `Get-FileHash -Algorithm SHA256 .\CodexLocalAccelerator-Setup-2.5.3-x64.exe` with its exact entry. Stop on mismatch. The checksum verifies file integrity. It cannot authenticate the publisher. Keep Windows protections enabled.
-3. Choose **Update Now** or run the verified installer. Retain the current settings. Restart Codex and open a fresh conversation. Confirm the plugin and bridge report 2.5.3. If an old client cached its catalogue, exit all Codex instances normally, run Setup with `/repair` and reopen. Keep unrelated plugin caches intact.
-4. For rollback to a previous unified installation, finish jobs and close the tray, dashboard and Codex. Run the installed 2.5.3 `Maintenance.exe /previous`. Reopen Codex and check settings, grants and statistics. Standard uninstall keeps settings and statistics. Setup and Uninstall use the same binary under different filenames. Keep their original names.
+2. Open **Start → Codex Local Accelerator → Maintenance** and check for updates. Existing 2.5.0 through 2.5.3 installations can discover 2.5.4 on the stable channel. Download and review the verified package. Unsigned updates require manual approval. For manual installation, download Setup and SHA256SUMS.txt from the release. Compare `Get-FileHash -Algorithm SHA256 .\CodexLocalAccelerator-Setup-2.5.4-x64.exe` with its exact entry. Stop on mismatch. The checksum verifies file integrity. It cannot authenticate the publisher. Keep Windows protections enabled.
+3. Choose **Update Now** or run the verified installer. Retain the current settings. Restart Codex and open a fresh conversation. Confirm the plugin and bridge report 2.5.4. If an old client cached its catalogue, exit all Codex instances normally, run Setup with `/repair` and reopen. Keep unrelated plugin caches intact.
+4. For rollback to a previous unified installation, finish jobs and close the tray, dashboard and Codex. Run the installed 2.5.4 `Maintenance.exe /previous`. Reopen Codex and check settings, grants and statistics. Standard uninstall keeps settings and statistics. Setup and Uninstall use the same binary under different filenames. Keep their original names.
 5. The plugin package requires the matching installed bridge. The portable ZIP contains the distribution sources. For Linux, extract the archive to a trusted location, install Python 3.11+ with a `python` command, Codex CLI and Ollama, then run `sh install-unified.sh`. Update with the verified Linux archive. Use `python unified.py repair` or `python unified.py uninstall` for maintenance.
 
 ## Reading reports

@@ -1,3 +1,10 @@
+# Codex Local Accelerator 2.5.4 · Stable
+
+- Check public release metadata without a second prompt when checks are already enabled. Respect automatic download preferences and keep separate approval for launching Setup.
+- Keep navigation and update status available during work. Bound host waits, discard late replies and show the private browser fallback when embedded confirmation is unavailable.
+- Return only maintenance data after update actions. Clear obsolete progress, preserve failures and stop when a release changes during review.
+- Keep 2.5.3 source handling, reporting, routing and local inference unchanged.
+
 # Codex Local Accelerator 2.5.3 · Stable
 
 - Fix false rejections for explicitly named workflow YAML, authentication and signing implementations, and ordinary code in generated and vendor directories.

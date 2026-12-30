@@ -1,6 +1,6 @@
 # Codex Local Accelerator · Smart Hybrid
 
-**[2.5.3 stable](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.3)** · [Recommended settings, installation and recovery](docs/stable-25.md) · [Code signing](docs/signing.md) · [Privacy](docs/signing.md#privacy-policy)
+**[2.5.4 stable](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.4)** · [Recommended settings, installation and recovery](docs/stable-25.md) · [Code signing](docs/signing.md) · [Privacy](docs/signing.md#privacy-policy)
 
 **Actual Codex subscription savings remain unproven.** Monitor real project work in Statistics. Feature development is frozen after 2.5.0. Further changes will focus on demonstrated inefficiencies, bug fixes and real-world usage statistics.
 
@@ -17,7 +17,7 @@ ChatGPT login and existing MCP servers. No WSL or paid API key is required.
 
 ## Windows 11 · install the unified release
 
-[Download Setup 2.5.3 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.5.3/CodexLocalAccelerator-Setup-2.5.3-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.3) · [Installation, Linux and recovery](docs/stable-25.md)
+[Download Setup 2.5.4 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.5.4/CodexLocalAccelerator-Setup-2.5.4-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.4) · [Installation, Linux and recovery](docs/stable-25.md)
 
 1. Use a current Codex Desktop or CLI with `codex plugin`, [Python 3.11+](https://www.python.org/downloads/windows/) on PATH and [Ollama](https://ollama.com/download/windows). Keep your existing Codex login. Git is optional for Setup.
 2. Check the EXE against `SHA256SUMS.txt` with `Get-FileHash`. This community release is **unsigned**. Review the release source before running it. Leave Windows protections on.

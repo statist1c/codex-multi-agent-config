@@ -103,21 +103,33 @@ def product(state):
 
 
 def status(state):
-    settings, result = state_info(state)
     installed = product(state)
     last=json.loads(read(state/"maintenance.json") or b"{}")
-    busy = False
     try:
         with lease(state/"update.lock"):
-            pass
+            settings,result=state_info(state)
+            busy=False
     except BlockingIOError:
-        busy = True
-    if not busy and result.get("status") in ("Checking","Downloading","Verifying"):
-        result = dict(status="Interrupted. Check for updates again.")
+        settings,result=state_info(state)
+        busy=True
+    status=result.get("status")
+    active=status in ("Checking","Downloading","Verifying")
+    failed=status and status not in ("Available","No compatible newer release","Ready for review","Cancelled") and not active
+    if active and not busy:
+        result=dict(status="Interrupted. Check for updates again.",checked=result.get("checked"))
+        phase="Interrupted"
+    elif failed or status=="Cancelled":
+        phase="Cancelled" if status=="Cancelled" else "Failed"
+        if not result.get("offer_checked"):
+            result={k:v for k,v in result.items() if k in ("checked","status")}
+    elif active:
+        phase=status
+    else:
+        phase="Not checked" if not status else "Up to date"
     available = bool(result.get("available") and result.get("latest")
                      and version(result["latest"]) > version(VERSION)
                      and (settings["experimental"] or "-" not in result["latest"]))
-    result["available"] = available
+    result["available"]=available
     staged = state/"updates"/("setup.exe" if WINDOWS else "linux.tar.gz")
     ready = False
     if available and result.get("status")=="Ready for review":
@@ -129,11 +141,21 @@ def status(state):
             pass
         if not ready:
             result["status"]="Staged file changed or missing. Download again."
-            result.pop("verification",None)
-    if not available and result.get("latest") and not busy:
-        result["status"]="No compatible newer release"
+            phase="Failed"
+    if ready:
+        phase="Ready to install" if WINDOWS else "Ready for manual installation"
+    elif phase=="Up to date":
+        if available:
+            phase="Update available"
+        else:
+            result["status"]="No compatible newer release"
+    if not available:
+        for key in ("received","size","sha","url","notes","verified_mtime","verification"):
+            result.pop(key,None)
+    elif not ready:
         result.pop("verification",None)
-    return dict(busy=busy,can_download=available and not busy and not ready,
+    result["phase"]=phase
+    return dict(busy=busy,cancellable=busy and active,can_download=available and not busy and not ready,
                 can_install=WINDOWS and bool(installed) and ready and not busy,
                 options=settings, result=result, last=last, maintenance=bool(installed), previous=installed.get("previous") or ("Direct bridge" if installed.get("legacy") else None),
                 auto_install=False, signing_available=bool(PUBLISHER_THUMBPRINT))
@@ -167,24 +189,39 @@ def verify(path, info):
     return "Valid Authenticode signature. Publisher approval required."
 
 
-def check(state, download=False, *, automatic=False):
+def check(state, download=False, *, automatic=False, expected=None, started=None, offer=None):
     with lease(state/"update.lock"):
         settings,last=state_info(state)
+        if expected is not None and settings!=expected:
+            raise ValueError("Update preferences changed. Refresh first.")
         if automatic and not due(settings,last):
             return
         info=dict(checked=int(time.time()),status="Checking")
         flag=state/"cancel-update"
         flag.unlink(missing_ok=True)
         def save():
-            replace(state/CHANNEL,encode(info))
+            # A Windows reader can briefly block atomic replacement during polling.
+            for delay in (.01,.03,.09,None):
+                try:
+                    replace(state/CHANNEL,encode(info))
+                    return
+                except PermissionError as exc:
+                    if delay is None or getattr(exc,"winerror",None) not in (5,32):
+                        raise
+                    time.sleep(delay)
         def progress(n):
             if flag.exists():
                 raise ValueError("Cancelled")
             info.update(received=n,status="Downloading")
             save()
         save()
+        if started:
+            started.set()
         try:
             info.update(choose(json.loads(fetch(API,3<<20)),settings["experimental"]))
+            if offer and any(info.get(k)!=offer.get(k) for k in ("latest","sha","url","size")):
+                raise ValueError("Release changed. Check again before downloading.")
+            info["offer_checked"]=True
             if flag.exists():
                 raise ValueError("Cancelled")
             info["status"]="Available" if info["available"] else "No compatible newer release"
@@ -204,6 +241,7 @@ def check(state, download=False, *, automatic=False):
                     raise ValueError("Insufficient staging space")
                 folder=control.safe_dir(state/"updates")
                 path=folder/("setup.exe" if WINDOWS else "linux.tar.gz")
+                progress(0)
                 data=fetch(info["url"],info["size"],progress)
                 if len(data)!=info["size"] or digest(data)!=info["sha"]:
                     raise ValueError("Download truncated or incorrect SHA-256")
@@ -231,19 +269,29 @@ def due(settings,last):
     return settings["check"] and (elapsed<0 or elapsed>=settings["interval"]*3600)
 
 
-def schedule(state, manual=False, download=False):
+def schedule(state, manual=False, download=False, *, expected=None, offer=None):
     settings,last=state_info(state)
     if not manual and not due(settings,last):
         return
+    # For manual requests acknowledge startup only once Checking is persisted.
+    started=threading.Event()
+    errors=[]
     def run():
         try:
-            check(state,download,automatic=not manual)
-        except BlockingIOError:
-            pass
+            check(state,download,automatic=not manual,expected=expected,started=started,offer=offer)
+        except (ValueError,OSError) as exc:
+            errors.append(exc)
+        finally:
+            started.set()
     threading.Thread(target=run,daemon=True).start()
+    if manual:
+        if not started.wait(2):
+            raise TimeoutError("Update startup not confirmed. Refresh first.")
+        if errors:
+            raise errors[0]
 
 
-def command(state, action, changes, *, expected_options=None, confirm=None):
+def command(state, action, changes, *, expected_options=None, confirm=None, current=None, offer=None):
     if action=="update-options":
         if (not isinstance(changes,dict) or changes.keys()!=DEFAULT.keys() or
                 type(changes["interval"]) is not int or not 1<=changes["interval"]<=720 or
@@ -259,10 +307,14 @@ def command(state, action, changes, *, expected_options=None, confirm=None):
         (state/"cancel-update").touch()
         return "Cancellation requested"
     if action in ("update-check","update-download"):
-        if action=="update-download" and not status(state)["can_download"]:
+        snapshot=status(state)
+        download=action=="update-download"
+        if download and not snapshot["can_download"]:
             raise ValueError("Check for a newer compatible release before downloading.")
-        schedule(state,True,action=="update-download")
-        return "Checking GitHub. Progress appears in Maintenance."
+        if snapshot["busy"]:
+            raise ValueError("An update is already in progress.")
+        schedule(state,True,download,expected=expected_options,offer=(offer or snapshot["result"]) if download else None)
+        return "Update requested"
     if not WINDOWS:
         raise ValueError("Use the Linux maintenance script")
     with lease(state/"update.lock"), worker_slot(state,8,True):
@@ -281,11 +333,18 @@ def command(state, action, changes, *, expected_options=None, confirm=None):
             settings,info=state_info(state)
             if info.get("status")!="Ready for review":
                 raise ValueError("Download and verify first")
-            latest=choose(json.loads(fetch(API,3<<20)),settings["experimental"])
-            if not latest["available"] or any(info.get(k)!=latest[k] for k in ("latest","sha","url","size")):
-                raise ValueError("Release changed. Check again.")
+            if offer and any(info.get(k)!=offer.get(k) for k in ("latest","sha","url","size")):
+                raise ValueError("Staged release changed. Refresh first.")
             exe=state/"updates/setup.exe"
-            message=verify(exe,latest)
+            try:
+                latest=choose(json.loads(fetch(API,3<<20)),settings["experimental"])
+                if not latest["available"] or any(info.get(k)!=latest[k] for k in ("latest","sha","url","size")):
+                    raise ValueError("Release changed. Check again.")
+                message=verify(exe,latest)
+            except (ValueError,OSError,http.client.HTTPException) as exc:
+                reason=str(exc)[:160] if isinstance(exc,ValueError) else "Network or verification failure. Check again."
+                replace(state/CHANNEL,encode(dict(status=reason,checked=int(time.time()))))
+                raise ValueError(reason) from exc
             import ctypes
             question=f"{message}\nOpen GitHub release {latest['latest']}?\nSHA-256 {latest['sha']}"
             question+="\nInstallation folder · "+str(state.parent)
@@ -300,6 +359,8 @@ def command(state, action, changes, *, expected_options=None, confirm=None):
                 raise ValueError("Staged package changed")
         else:
             raise ValueError("Unknown update action")
+        if current:
+            current()
         subprocess.Popen([str(exe),*args],cwd=state,stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     return "Installer opened. Finish setup and reopen Codex to verify activation."

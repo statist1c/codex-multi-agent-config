@@ -223,6 +223,11 @@ class Server:
                     or not isinstance(decision.get("content"),dict) or decision["content"].get("confirm") is not True):
                 raise ValueError("Approval declined")
         elif not supported:
+            if name=="accelerator_panel_action":
+                # Never leave an app RPC waiting for an invisible native window.
+                def unavailable(prompt,revision):
+                    raise ValueError("This host has no embedded confirmation form. Open the private browser dashboard from Start → Codex Local Accelerator to review this change.")
+                return unavailable
             return None
 
         def authorize(prompt,revision):
@@ -269,7 +274,7 @@ class Server:
                 request = json.loads(args.get("request", "{}"))
                 if name=="open_accelerator_dashboard" and request:
                     raise ValueError("Dashboard opens read-only")
-                view = ctl.perform(request, cwd, embedded=True, authorize=authorize)
+                view = ctl.perform(request, cwd, embedded=True, authorize=authorize, stop=stop)
                 view["ui"]=ctl.ui_key
                 result = tool_result({"online": bool(view.get("version")), "panel": "Local Accelerator"})
                 result["_meta"] = {"dashboard": view}

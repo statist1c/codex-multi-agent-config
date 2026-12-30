@@ -40,11 +40,34 @@ PLAIN = {"dockerfile","makefile","gnumakefile","cmakelists.txt","readme","licens
          "changelog","authors","contributing","copying","kconfig","jenkinsfile","procfile","gemfile"}
 PRIVATE = re.compile(r"(?:^|[._-])(?:secrets?|credentials?|passwords?|keystore|auth|tokens?|private[-_]?key|"
                      r"id_rsa|id_ed25519|service[-_]?account|signing|google-services|(?:key|local)\.properties)(?:[._-]|$)",re.I)
+IMPLEMENTATION = FORMATS-CONFIG-{".md",".rst",".csv",".txt",".log",".html",".css",".scss",".bat",".cmd",".sh",".ps1"}
+IMPLEMENTATION_NAMES = re.compile(r"(?:^|[._-])(?:auth|tokens?|signing)(?=[._-]|$)",re.I)
 SECRET = re.compile(r"-----BEGIN [\w ]*PRIVATE KEY|(?:gh[pousr]_|github_pat_|sk-)[\w-]{16,}|AKIA[A-Z0-9]{16}"
-                    r"|://[^/:\s]+:[^/\s]+@|(?:password|passwd|api[_-]?key|secret|access[_-]?token|"
-                    r"auth[_-]?token|client[_-]?secret|private[_-]?key|token)['\"]?\s*[:=]\s*['\"][^'\"]+",re.I)
+                    r"|://[^/:\s]+:[^/\s]+@",re.I)
 CONFIG_SECRET = re.compile(r"(?:password|passwd|api[_-]?key|secret|token|private[_-]?key|authorization|access[_-]?key|connection[_-]?string)"
-                           r"['\"]?\s*[:=]\s*\S",re.I)
+                           r"""['"]?\s*[:=]\s*(?=\S)""",re.I)
+# Only whole variable lookups. A fallback or appended literal is still inspected.
+REFERENCE = re.compile(r"""(?P<q>['"]?)(?:\$\{\{\s*(?:secrets|github|env|vars)\.[\w.-]+\s*\}\}"""
+                       r"""|\$\{[A-Za-z_][\w.]*\}|\$[A-Za-z_]\w*|process\.env\.\w+"""
+                       r"""|(?:System|os)\.getenv\(['"][\w.-]+['"]\))(?P=q)\s*[,;]?\s*$""")
+
+
+class SourceIssue(ValueError):
+    """A per-input policy decision, separate from workspace and OS permissions."""
+    def __init__(self,kind,message):
+        self.kind=kind
+        super().__init__(message)
+
+
+def sensitive(text,config):
+    if SECRET.search(text):
+        return True
+    for match in CONFIG_SECRET.finditer(text):
+        if REFERENCE.fullmatch(text,match.end()):
+            continue
+        if config or text[match.end()] in ("'",'"',chr(96)):
+            return True
+    return False
 
 
 def source(cwd, name, limit=LIMIT):
@@ -65,18 +88,35 @@ def source(cwd, name, limit=LIMIT):
 
 
 def development(rel):
+    """Only explicit bounded reads get these exceptions. Discovery and edits stay separate."""
     if rel.anchor or ".." in rel.parts or not rel.parts:
         raise ValueError("Invalid source path")
-    if any(blocked(p) or p.startswith(".") or PRIVATE.search(p) or p.lower() in GENERATED for p in rel.parts):
-        raise ValueError("Restricted source path")
-    if (rel.suffix.lower() not in FORMATS and rel.name.lower() not in PLAIN
-            and not rel.name.lower().startswith("dockerfile.")):
-        raise ValueError("Unsupported file format. Select development text.")
+    suffix=rel.suffix.lower()
+    parts=[p.lower() for p in rel.parts]
+    workflow=(len(parts)==3 and parts[:2]==[".github","workflows"] and suffix in (".yaml",".yml"))
+    code=suffix in IMPLEMENTATION
+    for i,part in enumerate(parts):
+        if part=="auth.json" or part.startswith(".env") or part.endswith((".key",".pem",".pfx",".p12",".jks")):
+            raise SourceIssue("sensitive_file","Credential or key file. Supply a sanitized example.")
+        if blocked(part) or (part.startswith(".") and not (workflow and i==0)):
+            raise SourceIssue("restricted_location","Protected location. Choose an ordinary project source.")
+        if PRIVATE.search(part):
+            # A token parser is code. A credential store or private key stays excluded.
+            if not code or PRIVATE.search(IMPLEMENTATION_NAMES.sub("",part)):
+                raise SourceIssue("sensitive_file","Credential-related path. Supply a sanitized example.")
+        if part in GENERATED and not code:
+            raise SourceIssue("generated_artifact","Build output. Name the source implementation instead.")
+    if parts[-1].endswith((".min.js",".min.css",".map",".class",".pyc",".jar",".apk",".o",".so",".dll",".exe")):
+        raise SourceIssue("generated_artifact","Compiled or bundled artifact. Name the original source.")
+    if suffix not in FORMATS and parts[-1] not in PLAIN and not parts[-1].startswith("dockerfile."):
+        raise SourceIssue("unsupported_format","Unsupported file format. Select development text.")
 
 
 def lines(cwd,rel,before,stop,deadline,limit=FILE_LIMIT):
     """Callers must exhaust this iterator before exposing any evidence."""
-    config=rel.suffix.lower() in CONFIG or rel.suffix.lower() in (".gradle",".kts") or not rel.suffix
+    config=rel.suffix.lower() in CONFIG or rel.suffix.lower()==".gradle" or not rel.suffix
+    kotlin=rel.suffix.lower()==".kts"
+    workflow=tuple(p.lower() for p in rel.parts[:2])==(".github","workflows") and rel.suffix.lower() in (".yml",".yaml")
     total=0
     def opener(path,flags):
         return os.open(path,flags|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0))
@@ -97,8 +137,15 @@ def lines(cwd,rel,before,stop,deadline,limit=FILE_LIMIT):
                 raise ValueError("File grew during read")
             if re.search(rb"[\x00-\x08\x0e-\x1f]",raw):
                 raise ValueError("Unsupported binary file")
-            if SECRET.search(text) or config and CONFIG_SECRET.search(text):
-                raise ValueError("Restricted file. Possible credentials.")
+            # Kotlin script parameter types such as "token: String" are not values.
+            if kotlin:
+                text_to_check=re.sub(r"(?i)\b(token|password|secret|apiKey)\s*:\s*String\??(?=\s*[,)=])",r"\1",text)
+            else:
+                text_to_check=text
+            if workflow and re.fullmatch(r"\s*id-token:\s*(?:read|write|none)\s*",text):
+                text_to_check=""
+            if sensitive(text_to_check,config or kotlin):
+                raise SourceIssue("sensitive_content","Possible credential material. Supply a sanitized file.")
             yield text
         after=source(cwd,rel,limit).stat()
         if (total!=before.st_size or not os.path.samestat(before,after)
@@ -108,6 +155,8 @@ def lines(cwd,rel,before,stop,deadline,limit=FILE_LIMIT):
 
 def failure(error):
     """Stable public reasons for failures without recording paths or exception text."""
+    if isinstance(error,SourceIssue):
+        return error.kind
     if isinstance(error,InterruptedError):
         return "cancelled"
     if isinstance(error,TimeoutError):
@@ -519,13 +568,25 @@ def bounded_files(cwd,names,stop=None,deadline=float("inf"),*,task="",metrics=No
         raise ValueError(f"Input too large. Supply at most {MAX_FILES} files or ranges.")
     plans={}
     total=0
-    for name in names:
+    skipped=[]
+
+    def skip(index,issue):
+        reason=SourceIssue(issue.kind,f"Source {index} · {issue}")
+        if metrics is None:
+            raise reason
+        skipped.append((index,reason))
+
+    for index,name in enumerate(names,1):
         checkpoint(stop,deadline)
         if not isinstance(name,str) or not name.isprintable() or "\x00" in name:
             raise ValueError("Invalid source path")
         section=re.fullmatch(r"(.+)#L([1-9]\d{0,7})-L([1-9]\d{0,7})",name)
         raw=section[1] if section else name
-        development(Path(raw))
+        try:
+            development(Path(raw))
+        except SourceIssue as exc:
+            skip(index,exc)
+            continue
         rel=relative(raw)
         key=rel.as_posix()+(name[len(section[1]):] if section else "")
         if key in plans:
@@ -534,33 +595,42 @@ def bounded_files(cwd,names,stop=None,deadline=float("inf"),*,task="",metrics=No
         total+=before.st_size
         if total>LIMIT:
             raise ValueError("Input too large. Batch scan exceeds 64 MiB.")
-        plans[key]=rel,before,section
+        plans[key]=index,rel,before,section
     result={}
     remaining=TEXT_LIMIT
-    # Allocate the streaming cap across the batch. Small companions do not
-    # force excerpts of a file that would fit in the aggregate memory limit.
     oversized=total>TEXT_LIMIT
     count=sum(1 for *_,section in plans.values() if not section)
-    for key,(rel,before,section) in plans.items():
+    for key,(index,rel,before,section) in plans.items():
         stream=lines(cwd,rel,before,stop,deadline)
-        if not section and oversized and before.st_size>TEXT_LIMIT//len(plans) and metrics is not None:
-            picked=select(key,stream,task,32768//count,stop,deadline)
-            remaining-=sum(len(v.encode()) for v in picked.values())
-            if remaining<0:
-                raise ValueError("Input too large. Selected text exceeds 1 MiB.")
-            result.update(picked)
-            metrics["incomplete_evidence"]=True
+        try:
+            if not section and oversized and before.st_size>TEXT_LIMIT//len(plans) and metrics is not None:
+                picked=select(key,stream,task,32768//count,stop,deadline)
+                used=sum(len(v.encode()) for v in picked.values())
+                metrics["incomplete_evidence"]=True
+            else:
+                first,last=map(int,section.groups()[1:]) if section else (1,0)
+                parts=[]
+                i=used=0
+                for i,line in enumerate(stream,1):
+                    if not section or first<=i<=last:
+                        used+=len(line.encode())
+                        if used>remaining:
+                            raise ValueError("Input too large. Selected text exceeds 1 MiB.")
+                        parts.append(line)
+                if section and not first<=last<=i:
+                    raise ValueError("Invalid source range. Check line numbers.")
+                picked={key:"".join(parts)}
+        except SourceIssue as exc:
+            # Drop the entire file even when a secret follows the requested range.
+            skip(index,exc)
             continue
-        first,last=map(int,section.groups()[1:]) if section else (1,0)
-        parts=[]
-        i=0
-        for i,line in enumerate(stream,1):
-            if not section or first<=i<=last:
-                remaining-=len(line.encode())
-                if remaining<0:
-                    raise ValueError("Input too large. Selected text exceeds 1 MiB.")
-                parts.append(line)
-        if section and not first<=last<=i:
-            raise ValueError("Invalid source range. Check line numbers.")
-        result[key]="".join(parts)
+        remaining-=used
+        if remaining<0:
+            raise ValueError("Input too large. Selected text exceeds 1 MiB.")
+        result.update(picked)
+    if skipped:
+        metrics["skipped_sources"]=[[n,issue.kind] for n,issue in sorted(skipped)]
+        if not result:
+            raise skipped[0][1]
+        metrics["incomplete_evidence"]=True
     return result

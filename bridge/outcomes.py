@@ -159,6 +159,7 @@ def recommend(worker, category, complexity, context, reasoning, override="auto")
 # The activity view spans stdio processes. Only non-content fields go into the timeline.
 SAFE = {"project","category","model","context","reasoning","device","loaded_context","preload_ms",
         "delegation_id","input_tokens","output_tokens","cached_input_tokens","verified","seconds",
+        "inference_started","failure_kind","skipped_sources","input_rejected","denied",
         "outcome","route","aux_device","retrieval_s","indexed_chunks","tokens_per_second","operation","recommendation","partial_publication","generation_wall_seconds"}
 
 

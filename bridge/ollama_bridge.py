@@ -303,12 +303,12 @@ class Server:
             return tool_result(data, data.get("passed") is False)
         if name == DELEGATE:
             data = worker.execute(args, stop)
-            if data.get("metrics",{}).get("denied"):
+            if data.get("metrics",{}).get("denied") or data.get("metrics",{}).get("input_rejected"):
                 data["status"]="rejected"
             if self.controller:
                 # Keep warnings and file evidence here. Detailed counters stay in statistics.
                 data["metrics"]={k:v for k,v in data.get("metrics",{}).items() if k in (
-                    "route","seconds","inference_started","failure_kind","incomplete_evidence","verified","verification","retries","input_tokens","output_tokens",
+                    "route","seconds","inference_started","failure_kind","input_rejected","skipped_sources","incomplete_evidence","verified","verification","retries","input_tokens","output_tokens",
                     "tests","statistics_error","retrieval_warning","partial_index","report_truncated",
                     "context_warning","residency_warning","withheld","check_unavailable","failed_commands",
                     "command_review","no_tracked_diff","partial_publication","exhausted","cache_hit",
@@ -373,6 +373,8 @@ class Server:
                                             "cancelled":"cancelled"}.get(data.get("status"),checks.failure(data["error"])))
             if name=="inspect_workspace" or "operation" in args or data.get("status")=="rejected":
                 data["metrics"]={"inference_started":False}
+            if name=="inspect_workspace" or "operation" in args:
+                data["metrics"]["route"]="deterministic"
             result=tool_result(data,True)
         if self.controller and name in WORK and result.get("isError"):
             try:

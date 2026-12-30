@@ -1,6 +1,6 @@
-# Codex Local Accelerator 2.5.2
+# Codex Local Accelerator 2.5.3
 
-[Official release](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.2) · [SHA-256 checksums](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.5.2/SHA256SUMS.txt) · [Signing and privacy](signing.md)
+[Official release](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.3) · [SHA-256 checksums](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.5.3/SHA256SUMS.txt) · [Signing and privacy](signing.md)
 
 **Actual Codex subscription savings remain unproven.** Use normal project work to monitor useful results, uncached input, output, primary requests, errors and corrections. Compare similar tasks over time. Token share, local processing time and delegation counts cannot be converted into a subscription percentage. Small tasks can cost more to coordinate than to solve directly.
 
@@ -39,6 +39,14 @@ Local-First and Maximum Savings use `local_read` for direct work without a shell
 - **Generation** estimates tokens for the serialized instructions and evidence, using local tokenizer metadata when available. It reserves template, reasoning and answer space within project and serving limits. Estimates are approximate. The default configured context is unchanged. Complete drafts and structured answers can use a larger output budget. A length-limited read can use the configured correction allowance under the same deadline, up to 16,384 predicted tokens per attempt. Final reports have a 65,536-character safety ceiling. Long reports bypass the smaller session cache. Write publication retains its separate safety checks.
 - **Measurements** distinguish deterministic work from generation. `inference_started` is true with observed execution, false before dispatch or on a cache hit, and unknown when dispatch lacks evidence. `failure_kind` identifies the observed problem. Missing token counts stay unknown. Reasoning length in characters is separate from measured tokens. No additional generation is used to report outcomes.
 
+### Explicit source selection in 2.5.3
+
+A hidden-directory rule blocked legitimate GitHub workflow YAML. You can now name `.github/workflows/tests.yml` directly. Other hidden locations remain restricted. Named implementation files such as `auth/token_parser.py`, `signing.gradle.kts` and `vendor/board/driver.h` are eligible when permitted by project policy. These exceptions apply to explicitly named code. They do not enable recursive discovery, execution or edits.
+
+Whole references to environment variables or workflow secrets can be reviewed as source. Never pass actual credentials. A sensitive assignment anywhere in a file can exclude that entire file, even if it is outside the requested lines. Generated artifacts, unsupported formats, restricted locations and sensitive inputs have separate reasons. Credential detection is conservative and cannot identify every possible secret.
+
+For a mixed batch, review `skipped_sources` in the returned metrics. The input numbers start at 1. Only permitted evidence reaches the model and the result is marked partial. If no eligible inputs remain, the request stops before generation. Invalid paths, unsafe links, actual access denials and changed files stop the request.
+
 ### Reliability findings for 2.5.2
 
 The previous 32 KiB aggregate gate rejected an ordinary JavaScript batch before generation. JSON would have failed the separate extension check. Counting bytes against tokens, the fixed response ceiling and a repeated identical prediction allowance also prevented useful work. A synthetic three-file replay totaling 47,706 bytes reproduced the rejection on 2.5.1 and returned the three expected values in one local attempt with a 32,768-token server. This measures a specific recovery case. Actual Codex subscription savings remain unproven and should be monitored during ordinary work.
@@ -48,12 +56,18 @@ The recent quality signal uses up to 24 matching events over seven days. It excl
 ## Install, update and recover
 
 1. Use the same Windows account as Codex with Python 3.11+ including pythonw, Codex CLI and Ollama. Finish ongoing work. Back up your Codex home privately, keep the previous installer, exit the tray and close Codex normally.
-2. Open **Start → Codex Local Accelerator → Maintenance** and check for updates. Existing 2.5.0 and 2.5.1 installations can discover 2.5.2 on the stable channel. Download and review the verified package. Unsigned updates require manual approval. For manual installation, download Setup and SHA256SUMS.txt from the release. Compare `Get-FileHash -Algorithm SHA256 .\CodexLocalAccelerator-Setup-2.5.2-x64.exe` with its exact entry. Stop on mismatch. The checksum verifies file integrity. It cannot authenticate the publisher. Keep Windows protections enabled.
-3. Choose **Update Now** or run the verified installer. Retain the current settings. Restart Codex and open a fresh conversation. Confirm the plugin and bridge report 2.5.2. If an old client cached its catalogue, exit all Codex instances normally, run Setup with `/repair` and reopen. Keep unrelated plugin caches intact.
-4. For rollback to a previous unified installation, finish jobs and close the tray, dashboard and Codex. Run the installed 2.5.2 `Maintenance.exe /previous`. Reopen Codex and check settings, grants and statistics. Standard uninstall keeps settings and statistics. Setup and Uninstall use the same binary under different filenames. Keep their original names.
+2. Open **Start → Codex Local Accelerator → Maintenance** and check for updates. Existing 2.5.0 through 2.5.2 installations can discover 2.5.3 on the stable channel. Download and review the verified package. Unsigned updates require manual approval. For manual installation, download Setup and SHA256SUMS.txt from the release. Compare `Get-FileHash -Algorithm SHA256 .\CodexLocalAccelerator-Setup-2.5.3-x64.exe` with its exact entry. Stop on mismatch. The checksum verifies file integrity. It cannot authenticate the publisher. Keep Windows protections enabled.
+3. Choose **Update Now** or run the verified installer. Retain the current settings. Restart Codex and open a fresh conversation. Confirm the plugin and bridge report 2.5.3. If an old client cached its catalogue, exit all Codex instances normally, run Setup with `/repair` and reopen. Keep unrelated plugin caches intact.
+4. For rollback to a previous unified installation, finish jobs and close the tray, dashboard and Codex. Run the installed 2.5.3 `Maintenance.exe /previous`. Reopen Codex and check settings, grants and statistics. Standard uninstall keeps settings and statistics. Setup and Uninstall use the same binary under different filenames. Keep their original names.
 5. The plugin package requires the matching installed bridge. The portable ZIP contains the distribution sources. For Linux, extract the archive to a trusted location, install Python 3.11+ with a `python` command, Codex CLI and Ollama, then run `sh install-unified.sh`. Update with the verified Linux archive. Use `python unified.py repair` or `python unified.py uninstall` for maintenance.
 
 ## Reading reports
+
+The short notice shows whether local acceleration was observed. If savings cannot be measured, it can show the local token share and number of completed inference tasks. A completed inference requires observed model execution and a successful result. A cache hit, rejected input, deterministic check, partial answer or result awaiting review does not qualify. Statistics keeps the individual counters and Activity shows input reasons without recording source text or paths. Older turns may lack the newer counters.
+
+Local token share divides reported local input and output by total observed local and cloud input and output. Cloud input already includes cached input. Uncached input is the difference when both are known. Check cloud output and request counts separately. Missing observations can make the share unavailable.
+
+A savings estimate needs the same workload, comparable context and cache state, equivalent results and a measured cloud-only run. The hooks do not establish that match. Earlier paired samples went in opposite directions on uncached input. Account rate-limit snapshots may include other tasks and resets. The accelerator cannot attribute a subscription allowance change to an individual turn. It never repeats a task in the cloud to produce a notice.
 
 A completed worker call is separate from the human or primary review of its answer. A returned answer can later be rejected or corrected. The report separates successful calls, failures, timeouts, cancellations, access denials and other outcomes needing review. It shows review decisions separately.
 

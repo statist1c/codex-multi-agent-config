@@ -231,7 +231,11 @@ function drawActivity(t){
  if(!t.active.length)node(live,'p','No active local tasks');
  for(const item of t.recent){
   if(activityType&&item.kind!==activityType||activityProject&&item.project!==activityProject)continue;
-  const text=[new Date(item.at*1000).toLocaleTimeString(),projectName(item),item.kind,item.operation,item.recommendation,item.category,item.route,item.device,item.aux_device,item.indexed_chunks?item.indexed_chunks+" chunks":"",item.seconds!=null?item.seconds+' s':'',item.verified===true?'Check passed':item.verified===false?'Check failed':'',item.partial_publication?'Partially published':''].filter(Boolean).join(' · ');
+  const outcome=item.input_rejected?'Input rejected':item.denied?'Access denied':item.kind;
+  const reason=item.failure_kind?.replaceAll('_',' ');
+  const skips=item.skipped_sources?.map(([number,kind])=>'Source '+number+' · '+kind.replaceAll('_',' ')).join(', ');
+  const execution=item.inference_started===true?'Inference started':item.inference_started===false&&!item.operation?'No inference':'';
+  const text=[new Date(item.at*1000).toLocaleTimeString(),projectName(item),outcome,reason,skips,execution,item.operation,item.recommendation,item.category,item.route,item.device,item.aux_device,item.indexed_chunks?item.indexed_chunks+" chunks":"",item.seconds!=null?item.seconds+' s':'',item.verified===true?'Check passed':item.verified===false?'Check failed':'',item.partial_publication?'Partially published':''].filter(Boolean).join(' · ');
   node(recent,'p',text)
  }
 }
@@ -705,14 +709,15 @@ function maintenance(s){
 function reports(s){
  const a=section('Task reports · all projects');
  node(a,'p',s.settings.turn_reports?'Observed events only. Host omissions remain unknown. Local counters from trusted hooks. Review the plugin in Codex Settings → Hooks or /hooks.':'Recording off. Previously collected reports remain local.','muted');
- node(a,'small','Token share = local input and output / all measured local and host input and output. Cached input counted once. Time share = one local call duration / elapsed turn. Unknown or overlapping samples are omitted. Host counts reflect Codex model events. Applicable operations and allowance savings are unknown.');
+ node(a,'small','Token share = local input and output / all measured local and host input and output. Cached input counted once. Time share = one local call duration / elapsed turn. Unknown or overlapping samples are omitted. Host counts reflect Codex model events. Savings require an equivalent cloud-only comparison. Subscription impact is unknown.');
  if(!s.turns?.length)node(a,'p','No completed turns recorded yet.');
  const fmt=v=>v==null?'—':v+'%';
  for(const item of s.turns||[]){
   const d=node(a,'details');
-  node(d,'summary',new Date(item.at).toLocaleString()+(item.interrupted?' · Interrupted':'')+' · '+item.calls+' local calls · '+item.exact+' exact · '+fmt(item.token_share)+' local tokens');
+  node(d,'summary',new Date(item.at).toLocaleString()+(item.interrupted?' · Interrupted':'')+' · '+item.calls+' local calls · '+item.exact+' exact · '+fmt(item.token_share)+' local token share');
   const g=grid(d);
   for(const k of ['success','failed','timeout','cancelled','denied','other','accepted','rejected','corrected','retries','escalated','unclassified'])cell(g,({denied:'Access denied',rejected:'Review rejected',timeout:'Timed out',unclassified:'Unknown'})[k]||k,item[k]);
+  for(const [key,label] of Object.entries({inference_started:'Inference started',completed_inference:'Completed inference',failed_inference:'Failed inference',no_inference:'No inference',input_rejected:'Input rejected',partial:'Partial results',exact_failed:'Failed checks',exact_incomplete:'Incomplete checks'}))cell(g,label,item[key]);
   cell(g,'Host uncached input',item.uncached);
   cell(g,'Host requests observed',Math.max(item.requests,item.completed));
   cell(g,'Local input / output',item.missing_local?'Incomplete':item.local_in+' / '+item.local_out);
@@ -755,6 +760,6 @@ if(embedded){
   if(x.method==='ui/notifications/tool-result'){try{const data=receive(x.params);if(!data.settings||dirty||busy||reviewing)return;if(!state&&tabs.includes(data.landing))tab=destination||data.landing;generation++;state=data;render();note('')}catch(e){note(e.message,true)}}
   else if(!x.method)pending.get(x.id)?.(x)
  });
- rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.5.2'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(init=>{navigate(init?.hostContext?.['openai/deepLink']?.url);parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')}).catch(e=>note(e.message,true))
+ rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.5.3'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(init=>{navigate(init?.hostContext?.['openai/deepLink']?.url);parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')}).catch(e=>note(e.message,true))
 }else run()
 </script></body></html>

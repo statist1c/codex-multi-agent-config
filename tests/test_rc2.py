@@ -185,6 +185,71 @@ class Telemetry(Fixture):
         self.assertEqual(row["token_share"],0)
 
 
+    def test_notice_keeps_share_distinct_from_savings(self):
+        self.event("UserPromptSubmit")
+        for i in range(38):
+            self.event("PreModelRequest")
+            self.event("PostModelRequest",usage=dict(input_tokens=995,cached_input_tokens=900,output_tokens=5))
+        for i in range(4):
+            self.event("PostToolUse",tool_id=str(i),tool=reports.PREFIX+"local_read",
+                       response=dict(status="success",delegation_id=str(i),
+                                     metrics=dict(inference_started=True,input_tokens=20,output_tokens=9)))
+        msg=self.event("Stop",1000)["systemMessage"]
+        self.assertEqual(msg,"Accelerator: Savings not yet measurable · 0.3% local token share · 4 local tasks completed.")
+        row,=reports.recent(self.state)
+        self.assertEqual((row["in_tokens"],row["cached"],row["uncached"],row["out_tokens"]),(37810,34200,3610,190))
+        self.assertEqual((row["requests"],row["completed_inference"]),(38,4))
+
+    def test_distinct_rejections_partial_calls_and_measurements(self):
+        self.event("UserPromptSubmit")
+        def log(uid,status,**metrics):
+            self.event("PostToolUse",tool_id=uid,tool=reports.PREFIX+"local_read",
+                       response=dict(status=status,delegation_id=uid,metrics=metrics))
+        log("restricted","rejected",inference_started=False,input_rejected=True)
+        log("access","rejected",inference_started=False)
+        log("length","partial",inference_started=True)
+        log("execution","failed",inference_started=True)
+        log("interrupted","cancelled")
+        log("limit","timeout")
+        log("cache","success",cache_hit=True,inference_started=False)
+        log("unknown","success")
+        self.event("PostToolUse",tool_id="check",tool=reports.PREFIX+"inspect_workspace",response=dict(passed=False))
+        self.event("PostToolUse",tool_id="more",tool=reports.PREFIX+"local_read",response=dict(hits=[],truncated=True))
+        msg=self.event("Stop",1000)["systemMessage"]
+        self.assertEqual(msg,"Accelerator: Savings not yet measurable · partial results.")
+        row,=reports.recent(self.state)
+        self.assertEqual([row[k] for k in ("input_rejected","denied","partial","failed_inference","cancelled",
+                                           "timeout","exact_failed","exact_incomplete","exact")],[1]*9)
+        self.assertEqual((row["completed_inference"],row["inference_started"]),(0,2))
+        self.assertIsNone(row["token_share"])
+
+    def test_cross_turn_and_conflicting_ids(self):
+        self.event("UserPromptSubmit")
+        reports.record(self.state,dict(session="hidden-session",turn="different",event="UserPromptSubmit"),100)
+        meta=dict(threadId="hidden-session",turnId="different",callId="first")
+        meta["x-codex-turn-metadata"]={"turn_id":"hidden-turn"}
+        data=bridge.tool_result(dict(status="rejected",delegation_id="test-id",
+            metrics=dict(input_rejected=True,inference_started=False)),True)
+        reports.capture_error(self.state,meta,"local_read",data)
+        del meta["x-codex-turn-metadata"]
+        reports.capture_error(self.state,meta,"local_read",data)
+        reports.record(self.state,dict(session="hidden-session",turn="different",event="PostToolUse",
+            tool=reports.PREFIX+"local_read",tool_id="duplicate",response=data),400)
+        first=self.event("Stop",1000)
+        second=reports.record(self.state,dict(session="hidden-session",turn="different",event="Stop"),2000)
+        self.assertEqual(first["systemMessage"],"Accelerator: No local acceleration used.")
+        self.assertEqual(second["systemMessage"],"Accelerator: Input rejected. No local inference.")
+        rows=reports.recent(self.state)
+        self.assertEqual([(x["calls"],x["input_rejected"],x["denied"]) for x in rows],[(1,1,0),(0,0,0)])
+
+    def test_notice_deterministic_only_and_unavailable(self):
+        self.event("UserPromptSubmit")
+        self.event("PostToolUse",tool_id="check",tool=reports.PREFIX+"local_read",response=dict(hits=[]))
+        self.assertEqual(self.event("Stop",1000)["systemMessage"],"Accelerator: Savings not yet measurable · local checks only.")
+        terminal=reports.record(self.state,dict(session="hidden-session",turn="missing",event="Stop"),2000)
+        self.assertEqual(terminal["systemMessage"],"Accelerator: Savings not yet measurable.")
+
+
 class Scopes(Fixture):
     def test_scoped_approval(self):
         import projects

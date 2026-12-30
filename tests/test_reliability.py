@@ -99,9 +99,9 @@ class Inputs(unittest.TestCase):
     def test_rejected_input_reasons_and_no_retry(self):
         for name,data,reason in [
             ("bad.xml",b"bad\0","unsupported_format"),("bad.ts",b"\xff","unsupported_format"),
-            ("unknown.odd",b"x","unsupported_format"),("secrets.json",b"{}","permission_denied"),
-            ("local.properties",b"sdk.dir=hidden","permission_denied"),("file.ini",b"api_key=hidden","permission_denied"),
-            ("key.properties",b"alias=x","permission_denied"),("app.json",b'{"password": "do-not-read"}',"permission_denied"),
+            ("unknown.odd",b"x","unsupported_format"),("secrets.json",b"{}","sensitive_file"),
+            ("local.properties",b"sdk.dir=hidden","sensitive_file"),("file.ini",b"api_key=hidden","sensitive_content"),
+            ("key.properties",b"alias=x","sensitive_file"),("app.json",b'{"password": "do-not-read"}',"sensitive_content"),
             ("bad.py",b"","missing_evidence"),("large.log",b"a"*((1<<20)+1),"input_too_large")]:
             with self.subTest(name=name):
                 (self.root/name).write_bytes(data)
@@ -237,3 +237,99 @@ class Inputs(unittest.TestCase):
                                  dict(status="success",metrics={"inference_started":True})]):
             reports.tool_event(row,dict(tool=reports.PREFIX+"local_read",tool_id=str(n),response=data))
         self.assertEqual([row[k] for k in ("exact","failed","success","inference_started","no_inference","missing_local")],[1]*6)
+
+    def fixture(self,name,text):
+        path=self.root/name
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text(text,encoding="utf-8")
+        return name
+
+    def test_explicit_workflow_and_implementation_sources(self):
+        names=[self.fixture("apps/sys_monitor/main.js","export class Main {}\n"*360)+"#L205-L350",
+               self.fixture("apps/sys_monitor/app.json",'{"name":"Sample"}'),
+               self.fixture("package.json",'{"version":"1"}'),
+               self.fixture(".github/workflows/tests.yml","permissions:\n  id-token: write\n"
+                            "env:\n  API_TOKEN: "+chr(36)+"{{ secrets.CI_KEY }}\n"),
+               self.fixture("README.md","Instructions\n"*72)+"#L1-L70"]
+        result=self.run_task("Inspect the supplied files",source_files=names)
+        self.assertEqual(result["status"],"success",result)
+        self.assertEqual(result["metrics"]["source_count"],5)
+        self.assertIn("id-token",self.gen.call_args.args[0]["prompt"])
+        self.assertIn("workflow",self.gen.call_args.args[0]["prompt"])
+        cases={"auth/Token.kt":"fun consume(token: String) = token.length",
+               "src/auth.py":"def authenticate(token): return bool(token)",
+               "signing.gradle.kts":'val storePassword = System.getenv("STORE_PASS")',
+               "scripts/token.kts":"fun parse(token: String): Int = token.length",
+               "generated/auth.js":"export const parse = token => token.length",
+               "vendor/board/token_parser.h":"int read_token(void);",
+               "build/generated/Signing.java":"public class Signing {}",
+               "src/build/schema.ts":"export type Item = number",
+               "board/target/init.c":"void init(void) {}",
+               "gradle.properties":"org.gradle.jvmargs=-Xmx512m"}
+        additional=[self.fixture(k,v) for k,v in cases.items()]
+        self.assertEqual(checks.bounded_files(self.root,additional),cases)
+        self.assertFalse(checks.search(self.root,"read_token",self.stop,self.deadline)["hits"])
+
+    def test_skipped_sources_explicit_partial_no_content_leak(self):
+        good=self.fixture("src/token.js","export const item = 54;")
+        bad=self.fixture("auth.py",'def test(): pass\nTOKEN = "fixture-never-send"\n')
+        result=self.run_task("Summarize available code",source_files=[good,bad+"#L1-L1",".ssh/config","dist/a.map"])
+        self.assertEqual(result["status"],"partial")
+        self.assertEqual(result["metrics"]["skipped_sources"],[
+            [2,"sensitive_content"],[3,"restricted_location"],[4,"generated_artifact"]])
+        self.assertEqual(result["metrics"]["source_count"],1)
+        self.gen.assert_called_once()
+        prompt=self.gen.call_args.args[0]["prompt"]
+        self.assertIn("Incomplete evidence",prompt)
+        self.assertIn("item = 54",prompt)
+        import outcomes
+        item=outcomes.timeline(self.w.state)["recent"][0]
+        self.assertEqual(item["skipped_sources"],result["metrics"]["skipped_sources"])
+        for text in ("fixture-never-send","def test","auth.py",".ssh"):
+            self.assertNotIn(text,repr(item))
+            self.assertNotIn(text,prompt)
+            self.assertNotIn(text,repr(result))
+            self.assertNotIn(text.encode(),(self.w.state/"statistics.sqlite3").read_bytes())
+
+    def test_restricted_paths_and_material_are_not_grants(self):
+        for kind,names in {
+            "restricted_location":[".git/config",".codex/notes.py",".github/private/settings.yml",
+                                   ".github/workflows/.hidden.yml",".github/workflows/foo.py",".ssh/id_rsa"],
+            "sensitive_file":["auth.json","android/key.properties","token.json","credentials.py",".env.local",
+                              "auth/secret.ts","keys/private_key.h","signing.jks","deploy.pem"],
+            "generated_artifact":["vendor/bundle.min.js","build/output.json","dist/app.apk"]}.items():
+            for name in names:
+                result=self.run_task(source_files=[name])
+                self.assertEqual(result["metrics"]["failure_kind"],kind,name)
+                self.assertTrue(result["metrics"]["input_rejected"])
+                self.assertNotIn("denied",result["metrics"])
+        for name,value in (("app.kt",'val apiKey = "sample-value"'),
+                           ("generated/auth.js",'const token = "fixture-not-a-variable"'),
+                           (".github/workflows/ci.yml","token: "+chr(36)+"{{ secrets.ID }}-embedded-value"),
+                           ("signing.gradle.kts",'val storePassword = "sample-pass"'),
+                           ("settings.ini","secret=example"),("vendor/header.h","-----BEGIN "+"PRIVATE KEY-----")):
+            result=self.run_task(source_files=[self.fixture(name,value)])
+            self.assertEqual(result["metrics"]["failure_kind"],"sensitive_content",name)
+        with patch.object(checks,"source",side_effect=PermissionError()):
+            result=self.run_task(source_files=["a.py"])
+            self.assertTrue(result["metrics"]["denied"])
+            self.assertNotIn("input_rejected",result["metrics"])
+        self.gen.assert_not_called()
+
+    def test_actual_bridge_rejected_input_uses_no_inference(self):
+        server=bridge.Server(self.w)
+        result=server.call(bridge.READ,dict(task="Read the file",cwd=str(self.root),source_files=["auth.json"]),self.stop)
+        self.assertTrue(result["isError"])
+        data=result["structuredContent"]
+        self.assertEqual(data["status"],"rejected")
+        self.assertTrue(data["metrics"]["input_rejected"])
+        self.assertEqual(data["metrics"]["failure_kind"],"sensitive_file")
+        self.assertFalse(data["metrics"]["inference_started"])
+        self.gen.assert_not_called()
+
+    def test_empty_skips_and_unsafe_scope_do_not_run(self):
+        self.fixture("allowed.py","pass")
+        for bad in ("../escape.py","/absolute.py"):
+            result=self.run_task(source_files=["allowed.py",bad])
+            self.assertEqual(result["metrics"]["failure_kind"],"invalid_path")
+        self.gen.assert_not_called()

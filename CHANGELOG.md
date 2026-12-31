@@ -1,5 +1,6 @@
 # Codex Local Accelerator 2.6.2 · Stable
 
+- Preserve queue order when multiple workers join during the same clock tick.
 - Keep a scoped edit after a confirmed no-match probe or recovered file read only when an independent content check passes. Preserve raw failure counts. Unresolved errors, security violations and failed required checks still block publication.
 - Separate command requests from descriptive reports. Review eligible withheld text for five minutes through existing evidence, without regenerating or automatically applying it.
 - Generate one explicitly authorized new self-contained HTML file with the existing bounded model call and staged checks. The model receives no project files and runs no commands on this route.

@@ -107,6 +107,18 @@ def _reserve(stack,state,prefix,limit,write,held,cpu):
     raise BlockingIOError()
 
 
+def _ticket(state, prefix, kind):
+    # The admission lease serializes issuance across processes. On coarse clocks
+    # a random suffix alone can put a later reader ahead of a queued writer.
+    start = f"wait-{prefix}-"
+    sequence = time.monotonic_ns()
+    for path in state.glob(start + "*.lock"):
+        stamp = path.name[len(start):].partition("-")[0]
+        if len(stamp) == 20 and stamp.isascii() and stamp.isdecimal():
+            sequence = max(sequence, int(stamp) + 1)
+    return state / f"{start}{sequence:020}-{secrets.token_hex(8)}-{kind}.lock"
+
+
 def _ahead(state,prefix,ticket,kind):
     # A ticket counts only while its owner holds a kernel lock. Ignore crashed
     # processes. Independent CPU readers may pass a waiting inference, never a writer.
@@ -158,7 +170,7 @@ def worker_slot(state, limit, write, held=None, *, prefix="worker", cpu=False, s
                             if end is None:
                                 raise ValueError("Workspace busy, retry when workers finish") from None
                             if ticket is None:
-                                ticket=state/f"wait-{prefix}-{time.monotonic_ns():020}-{secrets.token_hex(8)}-{kind}.lock"
+                                ticket=_ticket(state, prefix, kind)
                                 def cleanup():
                                     with contextlib.suppress(OSError):
                                         ticket.unlink(missing_ok=True)

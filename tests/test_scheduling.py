@@ -101,11 +101,14 @@ class Scheduling(Fixture):
         with worker_slot(self.state,1,False,cpu=True):
             with self.assertRaises(ValueError),worker_slot(self.state,8,True):
                 self.fail()
-            writer=self.pool.submit(job,True)
-            self.queued("write")
-            reader=self.pool.submit(job,False)
-            self.queued("cpu")
-            self.assertEqual(order,[])
+            # A coarse clock must not let a later read win via a smaller random suffix.
+            with patch("runtime.time.monotonic_ns", return_value=42), patch(
+                    "runtime.secrets.token_hex", side_effect=["f"*16, "0"*16]):
+                writer=self.pool.submit(job,True)
+                self.queued("write")
+                reader=self.pool.submit(job,False)
+                self.queued("cpu")
+                self.assertEqual(order,[])
         writer.result(2)
         reader.result(2)
         self.assertEqual(order,[True,False])
@@ -128,7 +131,14 @@ class Scheduling(Fixture):
                 task=self.pool.submit(worker.execute,events,stop)
                 self.queued("model")
                 stop.set()
-                result=task.result(2)
+                # Measure queue withdrawal separately from activity/statistics commits.
+                end=time.monotonic()+2
+                while list(self.state.glob("wait-worker-*-model.lock")):
+                    if time.monotonic()>end:
+                        self.fail("cancelled worker stayed queued")
+                    time.sleep(.01)
+                gen.assert_not_called()
+                result=task.result(6)
                 self.assertEqual(result["status"],"cancelled")
                 self.assertIs(result["metrics"]["inference_started"],False)
                 task=self.pool.submit(worker.execute,events,threading.Event())

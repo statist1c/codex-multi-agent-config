@@ -57,10 +57,10 @@ class Lifecycle(Base):
         self.assertEqual((snapshots[0] / "config.toml").read_bytes(), self.original)
         self.invoke("install", "--mode", "hybrid", "--allow-write", "--workers", "2")
         self.assertTrue((self.home / "agents/worker.toml").exists())
-        self.assertIn(b"Original hybrid", self.agents.read_bytes())
+        self.assertIn(b"When local fallback is requested", self.agents.read_bytes())
         self.invoke("rollback")
         self.assertFalse((self.home / "agents/worker.toml").exists())
-        self.assertIn(b"Smart hybrid", self.agents.read_bytes())
+        self.assertIn(b"delegate the objective first", self.agents.read_bytes())
         self.invoke("rollback")
         self.assertEqual(self.config.read_bytes(), self.original)
         self.assertEqual(self.agents.read_bytes(), "Потребител".encode())
@@ -77,7 +77,7 @@ class Lifecycle(Base):
         self.assertEqual(self.config.read_bytes(), self.original + b"\n# my new comments\n")
         self.assertEqual(self.agents.read_bytes(), "Потребител\n# my new comments\n".encode())
         self.invoke("rollback")
-        self.assertIn(b"Max savings", self.agents.read_bytes())
+        self.assertIn(b"delegate the objective first", self.agents.read_bytes())
 
     def test_invalid_config_and_name_collision(self):
         for bad in (b"[typo", b'[mcp_servers."ollama_bridge"]\ncommand="my-app"\n'):
@@ -132,11 +132,12 @@ class Lifecycle(Base):
             self.assertEqual(result["protocolVersion"], "2025-11-25")
             process.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
             listing = request(2, "tools/list", {})
-            self.assertEqual(len(listing["tools"]), 17)
+            self.assertNotIn("recommend_route",{t["name"] for t in listing["tools"]})
             hidden={t["name"] for t in listing["tools"]
                     if t.get("_meta",{}).get("ui",{}).get("visibility")==["app"]}
-            self.assertEqual(hidden,{"accelerator_panel_action","accelerator_settings_read",
-                                     "accelerator_settings_update","accelerator_turn_event"})
+            self.assertEqual({t["name"] for t in listing["tools"]}-hidden,
+                             {"local_read","inspect_workspace","delegate_ollama_agent",
+                              "open_accelerator_dashboard","open_local_panel"})
             self.assertEqual(result["capabilities"]["extensions"]["openai/settings"]["readTool"],
                              "accelerator_settings_read")
             narrow=next(t for t in listing["tools"] if t["name"]=="local_read")

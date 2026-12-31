@@ -47,14 +47,31 @@ if(!embedded) history.replaceState(null,'','/');
 let state, tab='Overview', busy=false, period='all', project=null, seq=0;
 const pending=new Map(), tabs=['Overview','Projects','Activity','Settings','Statistics','Hardware','Models','Benchmarks','Maintenance'];
 const fallback='Open the private browser dashboard from Start → Codex Local Accelerator → Maintenance.';
-let waiting=null,cancelling=false,updateDraft=null;
+let waiting=null,cancelling=false,updateDraft=null,installReview=null,openedOffer=null;
+const offerOf=t=>[t.latest,t.sha,t.size];
+function continueUpdate(){
+ if(!installReview)return;
+ const u=state.updates,t=u.result,offer=installReview;
+ if(tab!=='Maintenance'||document.hidden||waiting||cancelling||Date.now()>offer.expires){
+  installReview=null;return
+ }
+ if(busy||reviewing||u.busy)return;
+ installReview=null;
+ if(!u.can_install||offer.id!==JSON.stringify(offerOf(t)))return;
+ if(state.tasks||state.slots||state.restart){note('Verified. Finish active work, then select Update to review installation.');return}
+ run('update-install')
+}
 function timeoutFor(action){
  if(['poll','remember-tab','ui/initialize'].includes(action))return 10000;
  if(action==='update-check'&&state?.updates.options.check)return 15000;
  if(['refresh','discover','diagnostics','usage','hardware','logs','models','model-info','recommendation'].includes(action))return 30000;
- if(['run-suite','benchmark','benchmark-index','rebuild-index','index','load','install-aux','update-download'].includes(action))
+ // Embedded approval shares the RPC with execution. An already started job
+ // remains visible through poll, but an unanswered review must expire.
+ if(!embedded&&['run-suite','benchmark','benchmark-index','rebuild-index','index','load','install-aux'].includes(action))
   return Math.max(650000,((state?.settings.timeout||0)+60)*1000);
- return action==='update-install'?150000:90000
+ if(action==='update-download')return 30000;
+ if(action==='update-install')return 90000;
+ return embedded?45000:90000
 }
 function uncertain(msg){return Object.assign(Error(msg+' Refresh status before retrying. '+fallback),{uncertain:true})}
 function rpc(method,params,limit=timeoutFor(method)){
@@ -166,7 +183,7 @@ async function switchTab(t){
  if(reviewing||t===tab)return;
  if(dirty&&tab==='Maintenance')dirty=false;
  if(dirty&&!await review({message:'Discard unapplied changes in '+tab+' and open '+t+'?'}))return;
- generation++;tab=t;if(!busy&&!waiting)note('');render();
+ generation++;installReview=null;tab=t;if(!busy&&!waiting)note('');render();
  const request={action:'remember-tab',tab,ui:state.ui};
  remember=remember.then(()=>send(request)).catch(()=>note('Tab preference could not be saved.',true));
  if(t==='Projects'&&state.settings.discovery&&!busy&&!waiting)run('discover');
@@ -194,13 +211,14 @@ async function run(action='refresh',changes={}){
  const origin=tab,operation=crypto.getRandomValues(new Uint32Array(4)).join('-');
  const request={action,changes,period,project,revision:state?.revision,ui:state?.ui,operation};
  if(action.startsWith('update-'))request.options=action==='update-options'&&updateDraft?updateDraft.base:state.updates.options;
- if(['update-download','update-install'].includes(action))request.offer=['latest','sha','size'].map(k=>state.updates.result[k]);
+ if(['update-download','update-install'].includes(action))request.offer=offerOf(state.updates.result);
  if(['detect','detect-many'].includes(action))request.review_only=true;
+ if(action.startsWith('update-'))installReview=null;
  if(embedded||action==='update-install')request.expires=Date.now()+timeoutFor(action);
  generation++;
  if(cancel)cancelling=true;else busy=action;
  controls();
- note(action==='update-check'?'Checking for updates…':action==='update-install'?'Verifying installer for approval…':'Waiting for '+action.replaceAll('-',' ')+'…');
+ note(action==='update-check'?'Checking for updates…':action==='update-install'?'Verifying installer for approval…':action==='update-download'?'Waiting for download approval… '+(embedded?fallback:''):'Waiting for '+action.replaceAll('-',' ')+'…');
  try{
   let reply=await send(request);
   if(!embedded&&reply.confirmation){
@@ -209,6 +227,9 @@ async function run(action='refresh',changes={}){
   }
   generation++;
   if(reply.partial){
+   if(action==='update-install')openedOffer=JSON.stringify(request.offer);
+   if(action==='update-download'&&origin===tab&&!cancelling&&state.windows&&state.updates.maintenance)
+    installReview={id:JSON.stringify(request.offer),expires:Date.now()+300000};
    state={...state,...reply};
    if(action==='update-options'){updateDraft=null;if(tab==='Maintenance')render()}
    notice(state);
@@ -227,6 +248,7 @@ async function run(action='refresh',changes={}){
   if(action==='refresh'&&tab==='Maintenance')updateDraft=null;
   state=data;render();note(['detect','detect-many'].includes(action)?'Review the selected access scope.':message(data.result));
  }catch(e){
+  if(action.startsWith('update-'))installReview=null;
   if(e.uncertain&&state){waiting=operation;generation++}
   const msg=message(e.message);note(msg,true);
   const target=$('#review-error')||$('#feedback');target.textContent=msg;target.scrollIntoView({block:'center'})
@@ -235,7 +257,7 @@ async function run(action='refresh',changes={}){
   if(cancel)cancelling=false;else busy=false;
   controls();
   if(!state)$('#recover').hidden=false;
-  if(waiting||cancel||origin!==tab||action==='update-install'||state?.updates.busy)schedulePoll(100)
+  if(installReview||waiting||cancel||origin!==tab||action==='update-install'||state?.updates.busy)schedulePoll(100)
  }
 }
 function node(parent,tag,text='',cls=''){
@@ -333,7 +355,7 @@ async function poll(){
   if(at!==generation)return;
   if(waiting&&patch.pending_action===false){
    waiting=null;
-   note('Status refreshed. Check the outcome before repeating the action.',true)
+   note('Status refreshed. Check the outcome before repeating the action. '+(embedded?fallback:''),true)
   }
   const next=patch.snapshot;
   if(next){
@@ -370,8 +392,8 @@ async function poll(){
    componentInfo(state);notice(state)
   }
   if(state.updates.result.phase==='Cancelled'&&$('#feedback').textContent==='Cancellation requested')note('Cancelled');
-  controls();$('#sync').textContent='Refreshed locally · '+new Date().toLocaleTimeString()
- }catch(e){$('#sync').textContent='Refresh unavailable · '+message(e.message)}
+  continueUpdate();controls();$('#sync').textContent='Refreshed locally · '+new Date().toLocaleTimeString()
+ }catch(e){installReview=null;$('#sync').textContent='Refresh unavailable · '+message(e.message)}
  finally{polling=false}
 }
 let pollTimer;
@@ -383,7 +405,7 @@ function schedulePoll(ms){
  },ms)
 }
 schedulePoll(2500);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)installReview=null;else poll()});
 function performanceControls(s,parent){
  const names={'local-first':'Local-First',smart:'Smart Hybrid','cloud-first':'Cloud First','cloud-only':'Cloud Only',auto:'Intelligent Auto',balanced:'Balanced',savings:'Maximum Savings',quality:'Maximum Quality',gaming:'Gaming',battery:'Battery Saver',custom:'Custom'};
  node(parent,'p','Performance · '+names[s.settings.performance]+(s.settings.performance==='gaming'?' · Local inference paused':''),'muted');
@@ -532,7 +554,7 @@ function benchmarks(s){
 }
 function settings(s){
  const v=s.settings,a=section('Acceleration defaults'),g=grid(a),read=fields(g,v,false);
- node(a,'p','Host permissions · In Codex, review the tool prompt. If offered, remember only get_accelerator_status, local_read and record_local_outcome for your trusted server. Keep tests, writes and management separate. Start a fresh conversation after policy changes.','muted');
+ node(a,'p','Host permissions · In Codex, review the tool prompt. Review local_read independently from broader tools. Keep tests, writes and management separate. Start a fresh conversation after policy changes.','muted');
  components(s,a);
  const saved=node(a,'details');node(saved,'summary','Effective persisted settings');grid(saved).id='persisted';persisted(s);
  button(saved,'Reload saved settings',()=>run());
@@ -755,7 +777,11 @@ function drawUpdates(s){
  $('#release-notes').textContent=t.notes||'No release notes retrieved.';
  const idle=!s.tasks&&!s.slots&&!u.busy&&!s.restart;
  const locked=busy||waiting||cancelling;
- const allowed={check:!u.busy,download:u.can_download,cancel:u.cancellable&&!cancelling,install:u.can_install&&idle,repair:idle,rollback:idle&&u.previous,save:!u.busy};
+ const primary=$('#update-primary');
+ const opened=openedOffer===JSON.stringify(offerOf(t));
+ primary.textContent=opened?'Installer opened':t.available?'Update to '+t.latest:'Update';
+ primary.hidden=!t.available;
+ const allowed={check:!u.busy,primary:!opened&&!installReview&&(u.can_download||u.can_install&&idle),cancel:u.cancellable&&!cancelling,repair:idle,rollback:idle&&u.previous,save:!u.busy};
  for(const [k,on] of Object.entries(allowed)){
   const b=$('#update-'+k);if(b)b.disabled=!on||!!locked&&k!=='cancel'
  }
@@ -778,10 +804,12 @@ function maintenance(s){
  if(updateDraft)changed();
  const x=row(a);button(x,'Save Preferences',()=>run('update-options',values())).id='update-save';
  button(x,'Refresh',()=>dirty?run():poll());sep(a);
- const y=row(a);for(const [k,l] of [['check','Check for Updates'],['download','Download Update'],['cancel','Cancel Update'],['install','Update Now'],['repair','Repair Installation'],['rollback','Rollback']]){
-  if(['install','repair','rollback'].includes(k)&&(!s.windows||!u.maintenance))continue;
+ const y=row(a);for(const [k,l] of [['check','Check for Updates'],['primary','Update'],['cancel','Cancel Update'],['repair','Repair Installation'],['rollback','Rollback']]){
+  if(['repair','rollback'].includes(k)&&(!s.windows||!u.maintenance))continue;
   if(k==='rollback'&&!u.previous)continue;
-  button(y,l,()=>run('update-'+k)).id='update-'+k
+  const b=button(y,l,()=>run(k==='primary'?(state.updates.can_install?'update-install':'update-download'):'update-'+k));
+  b.id='update-'+k;
+  if(k==='primary')b.className='primary'
  }
  const d=node(a,'details');node(d,'summary','View Release Notes');node(d,'pre').id='release-notes';drawUpdates(s);
  const about=section('About');components(s,about);node(about,'p','Codex Local Accelerator · statist1c · Smart Hybrid Bridge');
@@ -831,7 +859,7 @@ let destination=null;
 function navigate(path){
  if(typeof path!=='string')return;
  const t=tabs.find(name=>'/'+name.toLowerCase()===path.split('?')[0].toLowerCase());
- if(t){destination=t;if(state&&tab!==t&&!dirty&&!busy&&!reviewing){generation++;tab=t;render()}}
+ if(t){destination=t;if(state&&tab!==t&&!dirty&&!busy&&!reviewing){generation++;installReview=null;tab=t;render()}}
 }
 if(embedded){
  setTimeout(()=>{
@@ -852,6 +880,6 @@ if(embedded){
   if(x.method==='ui/notifications/tool-result'&&!state&&!busy){try{const data=receive(x.params);if(!data.settings||dirty||busy||reviewing)return;if(!state&&tabs.includes(data.landing))tab=destination||data.landing;generation++;state=data;render();note('')}catch(e){note(e.message,true)}}
   else if(!x.method)pending.get(x.id)?.(x)
  });
- rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.5.5'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(init=>{navigate(init?.hostContext?.['openai/deepLink']?.url);parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')}).catch(e=>note(e.message+' Reopen the panel. '+fallback,true))
+ rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.6.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(init=>{navigate(init?.hostContext?.['openai/deepLink']?.url);parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')}).catch(e=>note(e.message+' Reopen the panel. '+fallback,true))
 }else run()
 </script></body></html>

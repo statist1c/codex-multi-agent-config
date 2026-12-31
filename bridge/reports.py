@@ -18,7 +18,7 @@ PREFIX="mcp__ollama_bridge__"
 
 
 def register(tools,tool):
-    fields={k:dict(type="string",maxLength=256) for k in ("session","turn","tool","tool_id")}
+    fields={k:dict(type="string",maxLength=256) for k in ("session","turn","tool","tool_id","request_id")}
     fields.update(event=dict(type="string",enum=list(EVENTS)),usage={},response={})
     entry=tool(NAME,"Only for reviewed Codex lifecycle hooks.",fields,["event","session","turn"])
     entry["_meta"]={"ui":{"visibility":["app"]}}
@@ -176,8 +176,8 @@ def capture_error(state,meta,name,result):
 
 
 def summarize(row):
-    r={k:v for k,v in row.items() if k not in ("seen","start","pending")}
-    paired=bool(r["completed"] and r["completed"]==r["requests"] and not r.get("unpaired"))
+    r={k:v for k,v in row.items() if k not in ("seen","model_seen","start","pending")}
+    paired=bool(not r.get("model_incomplete") and r["completed"] and r["completed"]==r["requests"] and not r.get("unpaired"))
     r["primary_requests"]=r["requests"] if paired else None
     # Old rows only have aggregate missing flags. Never infer which field was absent.
     cloud_legacy=r["missing_cloud"] and not (r.get("missing_in_tokens") or r.get("missing_out_tokens"))
@@ -237,20 +237,35 @@ def notice(s):
     prefix="Accelerator: "
     complete=s.get("completed_inference",0)
     known=not (s["unclassified"] or s.get("incomplete") or s.get("interrupted") or s.get("elapsed") is None)
-    if known and not s["exact"]:
+    if known and not s["exact"] and not s.get("other"):
         if not s["calls"]:
             return prefix+"No local acceleration used."
         if s["calls"]==s.get("input_rejected",0):
             return prefix+"Input rejected. No local inference."
         if s["calls"]==s.get("denied",0)==s.get("no_inference"):
             return prefix+"Access denied. No local inference."
+    parts=[]
     if complete:
-        return completion(complete)
-    parts=["Savings not yet measurable"]
-    if s.get("partial"):
-        parts.append("partial results")
-    elif s["exact"] and not s["calls"]:
+        parts.append(f"{complete} local task"+("s" if complete!=1 else "")+" completed")
+    for n,label in ((s.get("input_rejected",0)+s.get("denied",0),"rejected"),
+                    (s.get("failed",0)+s.get("exact_failed",0),"failed"),
+                    (s.get("timeout"),"timed out"),(s.get("cancelled"),"cancelled"),
+                    (s.get("partial",0)+s.get("exact_incomplete",0),"partial"),(s.get("other"),"need review")):
+        if n:
+            parts.append(f"{n} {label}")
+    if not known:
+        parts.append("incomplete observations")
+    if s["exact"] and not s["calls"] and not parts:
         parts.append("local checks only")
+    share=s.get("uncached_share")
+    label="uncached local share"
+    if share is None:
+        share=s.get("token_share")
+        label="local token share"
+    if known and share is not None and s.get("inference_started"):
+        parts.extend((f"{share:g}% {label}","savings unknown"))
+    elif not parts:
+        parts.append("Savings not yet measurable")
     return prefix+" · ".join(parts)+"."
 
 
@@ -277,6 +292,26 @@ def record(state,event,now=None,*,existing=None):
                                                         "deterministic","local_cached"),0)
         if row.get("done"):
             return {}
+        if name in ("PreModelRequest","PostModelRequest"):
+            usage=event.get("usage")
+            uid=event.get("request_id",usage.get("request_id") if isinstance(usage,dict) else None)
+            if (isinstance(uid,str) and uid.strip() and len(uid)<=256) or type(uid) is int:
+                # A session or turn ID cannot identify individual model requests.
+                seen=row.setdefault("model_seen",{})
+                tag=key(name,uid)
+                signature=key(*(usage.get(k) for k in ("input_tokens","cached_input_tokens","output_tokens"))) if isinstance(usage,dict) else "-"
+                if tag in seen:
+                    if seen[tag]==signature:
+                        return {}
+                    row["model_incomplete"]=True
+                elif len(seen)>=512:
+                    row["model_incomplete"]=True
+                else:
+                    seen[tag]=signature
+                if name=="PreModelRequest":
+                    row["pending"]=key(uid)
+                elif row.get("pending") and row["pending"]!=key(uid):
+                    row["model_incomplete"]=True
         if name=="UserPromptSubmit":
             row.setdefault("start",now)
         elif name=="PreModelRequest":
@@ -286,6 +321,7 @@ def record(state,event,now=None,*,existing=None):
         elif name=="PostModelRequest":
             if row["requests"]!=row["completed"]+1:
                 row["unpaired"]=True
+            row.pop("pending",None)
             row["completed"]+=1
             usage=event.get("usage")
             if not isinstance(usage,dict):
@@ -305,6 +341,7 @@ def record(state,event,now=None,*,existing=None):
         else:
             row.update(done=True,interrupted=name=="Interrupt",elapsed=max(0,now-row["start"]) if "start" in row else None)
             row.pop("seen",None)
+            row.pop("model_seen",None)
         db.execute("INSERT OR REPLACE INTO reports VALUES(?,?,?)",(tid,now,json.dumps(row)))
         if not old:
             db.execute("DELETE FROM reports WHERE id IN (SELECT id FROM reports ORDER BY at DESC LIMIT -1 OFFSET 150)")

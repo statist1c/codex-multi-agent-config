@@ -1,6 +1,6 @@
 # Codex Local Accelerator · Smart Hybrid
 
-**[2.5.5 stable](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.5)** · [Recommended settings, installation and recovery](docs/stable-25.md) · [Code signing](docs/signing.md) · [Privacy](docs/signing.md#privacy-policy)
+**[2.6.0 stable](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.6.0)** · [Recommended settings, installation and recovery](docs/stable-25.md) · [Code signing](docs/signing.md) · [Privacy](docs/signing.md#privacy-policy)
 
 **Actual Codex subscription savings remain unproven.** Monitor real project work in Statistics. Feature development is frozen after 2.5.0. Further changes will focus on demonstrated inefficiencies, bug fixes and real-world usage statistics.
 
@@ -15,9 +15,15 @@ ChatGPT login and existing MCP servers. No WSL or paid API key is required.
 
 [Bounded reads and search](docs/stable-25.md#bounded-reads-and-search) · [Confirmation guide](docs/stable-25.md#reviewing-changes) · Review permissions and maintenance actions in the dashboard or through Codex. The guide lists the remaining Windows prompts.
 
+### What changed in 2.6.0
+
+New chats with managed routing can send the original objective and approved project directory straight to local analysis. Local discovery uses bounded lexical search. A separate readiness call, routing recommendation and success report are unnecessary. For edits, specify exact paths and an approved verification method. The host still controls tool selection and approvals.
+
+The dashboard combines download and installer review under **Update to [version]**. To upgrade a stuck older panel, open **Start → Codex Local Accelerator → Maintenance** and use the browser controls.
+
 ## Windows 11 · install the unified release
 
-[Download Setup 2.5.5 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.5.5/CodexLocalAccelerator-Setup-2.5.5-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.5) · [Installation, Linux and recovery](docs/stable-25.md)
+[Download Setup 2.6.0 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.6.0/CodexLocalAccelerator-Setup-2.6.0-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.6.0) · [Installation, Linux and recovery](docs/stable-25.md)
 
 1. Use a current Codex Desktop or CLI with `codex plugin`, [Python 3.11+](https://www.python.org/downloads/windows/) on PATH and [Ollama](https://ollama.com/download/windows). Keep your existing Codex login. Git is optional for Setup.
 2. Check the EXE against `SHA256SUMS.txt` with `Get-FileHash`. This community release is **unsigned**. Review the release source before running it. Leave Windows protections on.
@@ -25,7 +31,7 @@ ChatGPT login and existing MCP servers. No WSL or paid API key is required.
 4. After finishing your current session, restart Codex. Open a project and ask **Use open_local_panel for this project**. The private browser panel was tested in Edge. Native Desktop widget rendering and automatic routing in ordinary chats remain unverified.
 5. Under **Overview**, select **Start Server** and **Run Diagnostics**. Setup never downloads weights. If missing, explicitly run `ollama pull gpt-oss:20b` against the intended local server after allowing roughly 14 GB for the download.
 6. In **Projects**, find your folder or choose **Add Current Project**. Review the directory and suggested tests. Clear any tests you don’t trust. Approve read access first. Writes require a separate grant.
-7. Choose **Local-First** in Settings for routine coding. Try **Maximum Savings** for whole tasks. Enable **Managed routing instructions** if you want guidance in new conversations. Try **Summarize the changes in CHANGELOG.md for users.** Check Activity to see what ran. The primary model decides when to delegate.
+7. Choose **Maximum Savings** to delegate whole suitable tasks. Local-First also supports bounded analysis. Enable **Managed routing instructions** if you want guidance in new conversations. Try **Summarize the changes in CHANGELOG.md for users.** Check Activity to see what ran. The primary model decides when to delegate.
 
 ![2.4 control panel in Edge before starting the isolated server](docs/overview24.png)
 

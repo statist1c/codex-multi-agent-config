@@ -291,6 +291,10 @@ def schedule(state, manual=False, download=False, *, expected=None, offer=None):
             raise errors[0]
 
 
+# Keep the process handle while setup is running, across dashboard refreshes.
+_launches={}
+
+
 def command(state, action, changes, *, expected_options=None, confirm=None, current=None, offer=None):
     if action=="update-options":
         if (not isinstance(changes,dict) or changes.keys()!=DEFAULT.keys() or
@@ -318,6 +322,9 @@ def command(state, action, changes, *, expected_options=None, confirm=None, curr
     if not WINDOWS:
         raise ValueError("Use the Linux maintenance script")
     with lease(state/"update.lock"), worker_slot(state,8,True):
+        prior=_launches.get(state)
+        if prior is not None and prior.poll() is None:
+            raise ValueError("Installer already open. Finish setup first.")
         owner=product(state)
         if not owner:
             raise ValueError("Use the full installer for maintenance")
@@ -361,6 +368,6 @@ def command(state, action, changes, *, expected_options=None, confirm=None, curr
             raise ValueError("Unknown update action")
         if current:
             current()
-        subprocess.Popen([str(exe),*args],cwd=state,stdin=subprocess.DEVNULL,
+        _launches[state]=subprocess.Popen([str(exe),*args],cwd=state,stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     return "Installer opened. Finish setup and reopen Codex to verify activation."

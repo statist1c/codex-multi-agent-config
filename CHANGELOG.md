@@ -1,3 +1,12 @@
+# Codex Local Accelerator 2.6.0 · Stable
+
+- Delegate substantial objectives directly with local evidence discovery, scoped implementation and approved checks. Remove routine routing, readiness and feedback calls from the managed instructions.
+- Reduce model-facing tool definitions on compatible hosts. Keep optional model selection, historical sizing and semantic retrieval outside Maximum Savings.
+- Scan repeated source ranges together. Preserve safe parts of mixed batches, completed answers after optional cleanup failures and unknown usage after interrupted corrections.
+- Separate local token share from savings and show mixed outcomes. Deduplicate model events when stable request IDs are available.
+- Use one update action for download, verification and explicit installer review. Bound confirmation waits and keep the private browser fallback.
+- Actual cloud processing and subscription savings remain unproven. Evaluate on ordinary project work.
+
 # Codex Local Accelerator 2.5.5 · Stable
 
 - Fix false rejections of runtime bearer headers, simple string schemas and complete JSON variable references. Keep whole-file credential checks and explicit partial coverage.

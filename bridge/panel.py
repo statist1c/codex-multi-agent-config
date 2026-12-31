@@ -33,13 +33,9 @@ from worker import Worker
 
 RESOURCE = dict(uri="ui://accelerator/dashboard-v2.html", name="Local Accelerator",
                 mimeType="text/html;profile=mcp-app")
-POLICY = {
-    "local-first":"Use local_read for substantial routine work. Pass requirements verbatim with source_files. Verify concise evidence once.",
-    "smart":"Delegate substantial routine work with local_read when it reduces primary reading.",
-    "auto":"Use local_read for useful routine work and exact data.",
-    "cloud":"No local inference. Authorized deterministic checks only.",
-    "hybrid":"Prefer primary. Local fallback available on request or when constrained.",
-    "max":"Delegate whole suitable tasks first. Pass exact requirements and files to local_read. Verify without repeating work."}
+POLICY = {mode:label for mode,label in (
+    ("max","Maximum Savings"),("local-first","Local-First"),("smart","Smart Hybrid"),
+    ("auto","Automatic"),("hybrid","Primary first"),("cloud","Deterministic checks only"))}
 STARTED = int(time.time())
 TABS = ("Overview","Projects","Activity","Settings","Statistics","Hardware","Models","Benchmarks","Maintenance")
 
@@ -412,7 +408,7 @@ class Panel:
             if action=="update-options":
                 return "Change GitHub update preferences?\n"+differences(options,changes)
             if action=="update-download":
-                return "Check GitHub and download the latest compatible installer for review? Current offer · "+str(info.get("latest","unknown"))
+                return "Download and verify this release? Installation requires separate approval. Version · "+str(info.get("latest","unknown"))
             if action=="update-check":
                 if options["check"]:
                     return None

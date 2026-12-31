@@ -153,6 +153,77 @@ def location(state,root):
     return state/("index-"+control.project_id(root)+".json")
 
 
+def ranked(root,chunks,question,stop,deadline,evidence,query_vector=None,vectors=None,limit=4,metrics=None):
+    q=terms(question)-{"file","source","code","project","repo","repository","identify","review","find","inspect","please","explain","return","task","using","with","from"}
+    tokens=[terms(c[3]) for c in chunks]
+    freq=collections.Counter(word for words in tokens for word in q&words)
+    scored=[]
+    for c,words in zip(chunks,tokens):
+        rel,first,last,body,key,_=c
+        lexical=sum(math.log((len(chunks)+1)/(freq[word]+1))+1 for word in words&q)
+        lexical+=3*len(q&terms(rel))+2*len(q&terms(" ".join(re.findall(
+            r"(?m)^\s*(?:class|def|function|fun|fn)\s+(\w+)",body))))
+        if rel.lower().startswith("tests/") and not ({"test","tests","unittest"}&q):
+            lexical*=0.75
+        if len(q&words)>=2:
+            lexical+=len(q&words)**1.5
+        semantic=sum(a*b for a,b in zip(query_vector,vectors[key])) if query_vector else 0
+        if lexical or semantic>0.25:
+            scored.append((lexical,semantic,c))
+    # Reciprocal rank fusion keeps a high cosine match competitive with
+    # exact identifiers. Prefer distinct files over adjacent near-duplicates.
+    lexical_order=sorted(scored,reverse=True)
+    semantic_order=sorted(scored,key=lambda row:row[1],reverse=True)
+    ranks=collections.defaultdict(float)
+    for column,order in enumerate((lexical_order,semantic_order)):
+        for position,row in enumerate(order):
+            if row[column]>(0.25 if column else 0):
+                ranks[row[2][:2]]+=1/(6+position)
+    if metrics is not None and len(scored)>limit:
+        metrics["incomplete_evidence"]=True
+    hits=[]
+    excerpts={}
+    used=set()
+    selected=set()
+    ordered=sorted(scored,key=lambda row:ranks[row[2][:2]],reverse=True)
+    for index,(_,similarity,c) in enumerate(ordered+ordered):
+        rank=ranks[c[:2]]
+        rel,first,last,body,key,version=c
+        if key in used or index<len(ordered) and rel in selected:
+            continue
+        selected.add(rel)
+        checks.checkpoint(stop,deadline)
+        name=f"{rel}#L{first}-L{last}"
+        excerpts[name]=body
+        hits.append(dict(source=name,score=round(rank,3),similarity=round(similarity,3)))
+        used.add(key)
+        if len(hits)>=limit:
+            break
+    if excerpts:
+        validated=checks.bounded_files(root,list(excerpts),stop,deadline,metrics=metrics)
+        if any(excerpts[name]!=text for name,text in validated.items()):
+            raise ValueError("Source changed during retrieval")
+        if metrics is not None:
+            hits=[h for h in hits if h["source"] in validated]
+            excerpts=validated
+        elif excerpts!=validated:
+            raise ValueError("Source changed during retrieval")
+        if evidence is not None:
+            evidence.update(excerpts)
+    return hits
+
+
+def discover(root,question,stop,deadline,metrics):
+    """Ephemeral lexical search. No index, encoder, shell or persisted content."""
+    chunks,cut=scan(root,256,stop,deadline)
+    texts={}
+    hits=ranked(root,chunks,question[:4096],stop,deadline,texts,limit=8,metrics=metrics)
+    if not hits:
+        raise ValueError("Missing evidence. No eligible source matched. Specify source_files.")
+    metrics.update(discovered=True,indexed_chunks=len(chunks),partial_index=cut)
+    return texts
+
+
 def query(w,root,question,stop,deadline,*,rebuild=False,persist=True,evidence=None):
     """Refresh on demand. A stale index can never supply an excerpt."""
     v=w.values
@@ -220,51 +291,7 @@ def query(w,root,question,stop,deadline,*,rebuild=False,persist=True,evidence=No
                 checks.checkpoint(stop,deadline)
                 replace(path,packed)
         info["bytes"]=len(packed)
-        q=terms(question)
-        tokens=[terms(c[3]) for c in chunks]
-        freq=collections.Counter(word for words in tokens for word in q&words)
-        scored=[]
-        for c,words in zip(chunks,tokens):
-            rel,first,last,body,key,_=c
-            lexical=sum(math.log((len(chunks)+1)/(freq[word]+1))+1 for word in words&q)
-            lexical+=3*len(q&terms(rel))+2*len(q&terms(" ".join(re.findall(
-                r"(?m)^\s*(?:class|def|function|fun|fn)\s+(\w+)",body))))
-            if rel.lower().startswith("tests/") and not ({"test","tests","unittest"}&q):
-                lexical*=0.75
-            if len(q&words)>=2:
-                lexical+=len(q&words)**1.5
-            semantic=sum(a*b for a,b in zip(query_vector,vectors[key])) if query_vector else 0
-            if lexical or semantic>0.25:
-                scored.append((lexical,semantic,c))
-        # Reciprocal rank fusion keeps a high cosine match competitive with
-        # exact identifiers. Prefer distinct files over adjacent near-duplicates.
-        lexical_order=sorted(scored,reverse=True)
-        semantic_order=sorted(scored,key=lambda row:row[1],reverse=True)
-        ranks=collections.defaultdict(float)
-        for column,order in enumerate((lexical_order,semantic_order)):
-            for position,row in enumerate(order):
-                if row[column]>(0.25 if column else 0):
-                    ranks[row[2][:2]]+=1/(6+position)
-        hits=[]
-        used=set()
-        selected=set()
-        ordered=sorted(scored,key=lambda row:ranks[row[2][:2]],reverse=True)
-        for index,(_,similarity,c) in enumerate(ordered+ordered):
-            rank=ranks[c[:2]]
-            rel,first,last,body,key,version=c
-            if key in used or index<len(ordered) and rel in selected:
-                continue
-            selected.add(rel)
-            checks.checkpoint(stop,deadline)
-            name=f"{rel}#L{first}-L{last}"
-            if checks.bounded_files(root,[name])[name]!=body:
-                raise ValueError("Source changed during retrieval")
-            if evidence is not None:
-                evidence[name]=body
-            hits.append(dict(source=name,score=round(rank,3),similarity=round(similarity,3)))
-            used.add(key)
-            if len(hits)>=4:
-                break
+        hits=ranked(root,chunks,question,stop,deadline,evidence,query_vector,vectors)
         w.current()
         info.update(seconds=round(time.monotonic()-start,3),hits=hits)
         return info

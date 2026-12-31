@@ -201,7 +201,7 @@ class Telemetry(Fixture):
                 self.event("PostToolUse",tool_id=label,tool=reports.PREFIX+"record_local_outcome",
                            response=dict(recorded=True,outcome=label))
         self.assertEqual(self.event("Stop",1000)["systemMessage"],
-                         "Accelerator: Savings not yet measurable · 1 local task completed.")
+                         "Accelerator: 1 local task completed · 1 failed · 40% uncached local share · savings unknown.")
         row,=reports.recent(self.state)
         self.assertEqual((row["primary_requests"],row["completed_inference"],row["deterministic"]),(2,1,2))
         self.assertEqual((row["corrected"],row["escalated"],row["exact_failed"]),(1,1,1))
@@ -229,6 +229,25 @@ class Telemetry(Fixture):
                 self.assertIsNone(row["out_tokens"])
                 self.assertIsNone(row["token_share"])
 
+    def test_request_identifiers(self):
+        self.event("UserPromptSubmit")
+        for uid in ("r1","r2","r1"):
+            self.event("PreModelRequest",request_id=uid)
+            self.event("PostModelRequest",usage=dict(request_id=uid,input_tokens=20,cached_input_tokens=10,output_tokens=2))
+        self.event("Stop")
+        row,=reports.recent(self.state)
+        self.assertEqual((row["primary_requests"],row["uncached"],row["out_tokens"]),(2,20,4))
+
+    def test_conflicting_model_request_observations(self):
+        self.event("UserPromptSubmit")
+        self.event("PreModelRequest",request_id="id")
+        for size in (10,12):
+            self.event("PostModelRequest",request_id="id",usage=dict(input_tokens=size,cached_input_tokens=5,output_tokens=1))
+        self.event("Stop")
+        row,=reports.recent(self.state)
+        self.assertIsNone(row["primary_requests"])
+        self.assertIsNone(row["token_share"])
+
     def test_duplicated_unpaired_events_are_not_model_counts(self):
         self.event("UserPromptSubmit")
         for _ in range(2):
@@ -251,7 +270,7 @@ class Telemetry(Fixture):
                        response=dict(status="success",delegation_id=str(i),
                                      metrics=dict(inference_started=True,input_tokens=20,output_tokens=9)))
         msg=self.event("Stop",1000)["systemMessage"]
-        self.assertEqual(msg,"Accelerator: Savings not yet measurable · 4 local tasks completed.")
+        self.assertEqual(msg,"Accelerator: 4 local tasks completed · 0.3% local token share · savings unknown.")
         row,=reports.recent(self.state)
         self.assertEqual((row["in_tokens"],row["cached"],row["uncached"],row["out_tokens"]),(37810,34200,3610,190))
         self.assertEqual((row["requests"],row["completed_inference"]),(38,4))
@@ -275,7 +294,7 @@ class Telemetry(Fixture):
         self.event("PostToolUse",tool_id="check",tool=reports.PREFIX+"inspect_workspace",response=dict(passed=False))
         self.event("PostToolUse",tool_id="more",tool=reports.PREFIX+"local_read",response=dict(hits=[],truncated=True))
         msg=self.event("Stop",1000)["systemMessage"]
-        self.assertEqual(msg,"Accelerator: Savings not yet measurable · partial results.")
+        self.assertEqual(msg,"Accelerator: 2 rejected · 2 failed · 1 timed out · 1 cancelled · 2 partial.")
         row,=reports.recent(self.state)
         self.assertEqual([row[k] for k in ("input_rejected","denied","partial","failed_inference","cancelled",
                                            "timeout","exact_failed","exact_incomplete","exact")],[1]*9)
@@ -304,9 +323,9 @@ class Telemetry(Fixture):
     def test_notice_deterministic_only_and_unavailable(self):
         self.event("UserPromptSubmit")
         self.event("PostToolUse",tool_id="check",tool=reports.PREFIX+"local_read",response=dict(hits=[]))
-        self.assertEqual(self.event("Stop",1000)["systemMessage"],"Accelerator: Savings not yet measurable · local checks only.")
+        self.assertEqual(self.event("Stop",1000)["systemMessage"],"Accelerator: local checks only.")
         terminal=reports.record(self.state,dict(session="hidden-session",turn="missing",event="Stop"),2000)
-        self.assertEqual(terminal["systemMessage"],"Accelerator: Savings not yet measurable.")
+        self.assertEqual(terminal["systemMessage"],"Accelerator: incomplete observations.")
 
 
 class Scopes(Fixture):

@@ -199,6 +199,60 @@ class Inputs(unittest.TestCase):
         self.assertLessEqual(last["options"]["num_predict"],last["options"]["num_ctx"])
         self.assertNotIn(b"hidden",(self.w.state/"statistics.sqlite3").read_bytes())
 
+    def test_empty_and_repeated_file(self):
+        (self.root/"blank.py").write_text("  \n")
+        (self.root/"real.py").write_text("alpha = 2\nbeta = 3\ngamma = 4\n")
+        with patch.object(checks,"lines",wraps=checks.lines) as scan:
+            result=self.run_task(source_files=["real.py#L1-L1","blank.py","real.py#L3-L3"])
+        self.assertEqual(scan.call_count,2)
+        self.assertEqual(result["status"],"partial")
+        self.assertIn("gamma = 4",self.gen.call_args.args[0]["prompt"])
+        self.assertTrue(self.run_task(source_files=["blank.py"])["metrics"]["input_rejected"])
+        self.gen.assert_called_once()
+
+    def test_unindexed_objective(self):
+        (self.root/"parcel.py").write_text("def parcel_limit(): return 42\n")
+        self.w.values.update(auto_model=True,indexes={str(self.root):True})
+        with patch("retrieval.query",side_effect=AssertionError("unexpected index")):
+            result=self.run_task("Trace parcel_limit in this repository. Propose a file scope.")
+        self.assertEqual(result["status"],"success",result)
+        self.assertIn("return 42",self.gen.call_args.args[0]["prompt"])
+        self.assertEqual(self.resident.call_count,1)
+        self.assertTrue(self.run_task("Trace parcel_limit",source_files=[])["metrics"]["input_rejected"])
+        self.gen.assert_called_once()
+
+    def test_discovery_coverage(self):
+        for i in range(10):
+            (self.root/f"module{i}.py").write_text(f"parcel_limit = {i}\n")
+        result=self.run_task("Trace parcel_limit in this project")
+        self.assertEqual(result["status"],"partial")
+        self.assertTrue(result["metrics"]["incomplete_evidence"])
+        self.assertEqual(result["metrics"]["source_count"],8)
+
+    def test_correction_timeout_does_not_report_first_totals(self):
+        self.gen.side_effect=[dict(response="half",done_reason="length",eval_count=20,prompt_eval_count=50),TimeoutError()]
+        result=self.run_task("Draft a function",source_files=[])
+        self.assertEqual(result["status"],"timeout")
+        self.assertEqual(self.gen.call_count,2)
+        for key in ("input_tokens","output_tokens"):
+            self.assertIsNone(result["metrics"].get(key))
+
+    def test_optional_housekeeping(self):
+        self.w.values["mode"]="local-first"
+        self.resident.side_effect=[dict(resident=True,loaded_context=32768),OSError("cleanup")]
+        result=self.run_task("Give a short answer",source_files=[])
+        self.assertEqual(result["status"],"success",result)
+        self.assertTrue(result["metrics"]["residency_warning"])
+
+    def test_housekeeping_never_swallows_cancellation_or_required_placement(self):
+        self.w.values["mode"]="local-first"
+        for error,status in ((InterruptedError(),"cancelled"),(TimeoutError(),"success")):
+            self.resident.side_effect=[dict(resident=True,loaded_context=32768),error]
+            self.assertEqual(self.run_task(source_files=[])["status"],status)
+        self.w.values["cpu"]=False
+        self.resident.side_effect=[dict(resident=True,loaded_context=32768,cpu_offload=False),TimeoutError()]
+        self.assertNotEqual(self.run_task(source_files=[])["status"],"success")
+
     def test_model_capacity_and_pressure(self):
         def verify(model,reasoning,metrics,identity):
             metrics["server_context"]=8192

@@ -1,6 +1,6 @@
-# Codex Local Accelerator 2.5.5
+# Codex Local Accelerator 2.6.0
 
-[Official release](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.5.5) · [SHA-256 checksums](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.5.5/SHA256SUMS.txt) · [Signing and privacy](signing.md)
+[Official release](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.6.0) · [SHA-256 checksums](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.6.0/SHA256SUMS.txt) · [Signing and privacy](signing.md)
 
 **Actual Codex subscription savings remain unproven.** Use normal project work to monitor useful results, uncached input, output, primary requests, errors and corrections. Compare similar tasks over time. Token share, local processing time and delegation counts cannot be converted into a subscription percentage. Small tasks can cost more to coordinate than to solve directly.
 
@@ -17,7 +17,7 @@
 
 | Setting | Starting point |
 | --- | --- |
-| Operating mode | Local-First. Choose Maximum Savings when you prefer to delegate whole suitable tasks even if local processing is slower. |
+| Operating mode | Maximum Savings for substantial routine coding. Local-First also supports bounded local discovery. |
 | Local model | `gpt-oss:20b`, Medium reasoning, 32,768 context when supported by the server and hardware |
 | Limits | One worker, one correction, 900-second timeout |
 | Runtime | Start on demand, 900-second keep-alive, release when idle |
@@ -27,12 +27,22 @@
 
 These are recommendations. Existing preferences and project overrides take precedence. Review overrides if a folder behaves differently. Grant only the intended root, with read access first. Writes and executable tests require separate authorization. Never approve a whole server just to avoid reviewing an edit.
 
+## Delegation in 2.6.0
+
+In a fresh chat with managed routing enabled, send the original objective and approved absolute working directory. Skip tasks that cost more to coordinate than to solve. Codex decides whether to use the tools. The bridge checks registration, settings, project permissions and availability on dispatch. No separate recommendation, status or routine feedback call is required.
+
+- Use local_read for analysis or a proposed file scope. It cannot run commands or edit files.
+- Use delegate_ollama_agent for a complete isolated assignment. Supply workspace-write only for authorized edits, exact expected_files and an approved verifier. With tests selected the bridge checks the staged proposal before publishing it. Review changed paths and verification once. Never retry a write automatically.
+- Use inspect_workspace for independent checks. Tests require project approval. Host approvals remain independent. Management tools are marked app-only on compatible hosts. Two dashboard launchers remain available.
+
+Maximum Savings uses the configured model and skips historical sizing, automatic alternate selection and semantic retrieval. Direct generation already supplies the model lifetime. Mandatory device and capacity checks still apply. The model may skip delegation or repeat work. An approval denied before dispatch is invisible to the bridge. Activity distinguishes observed input rejections, local errors, partial answers and corrections. Check the conversation for work repeated by the primary model.
+
 ## Bounded reads and search
 
 Local-First and Maximum Savings use `local_read` for direct work without a shell. Pass exact requirements and up to 16 relative `source_files` together. Paths are relative to the approved working directory. Examples include `app/build.gradle.kts`, `src/ui.qml`, `app.json` and `module.py#L10-L40`. A range uses inclusive, one-based line numbers. Test profiles still require the approved project root. A nested directory does not inherit permission to run tests there.
 
 - **Named sources** supply untrusted text only. If a batch exceeds the available context, the bridge can select whole groups of lines using identifiers from the task. Review the returned ranges and `incomplete_evidence`. An excerpt result is partial. Explicit ranges are kept intact or rejected. No shell, index creation, automatic permission expansion or edit retry is involved.
-- **An empty list** requests a self-contained task. **Omission** allows existing retrieval if the project already has it enabled. Common project analysis requests without evidence fail before generation. Intent detection is heuristic. Name the files for repository work and verify the resulting coverage. A successful answer alone cannot establish that the model inspected a repository.
+- **An empty list** requests a self-contained task. Omit the list to let the worker find evidence for a recognized project objective. The lexical search scans up to 256 eligible files, 16 MiB and 2,048 chunks, then revalidates up to eight matches. It requires no index. Other modes can use a previously enabled index. Discovery excludes hidden, private, generated and unsupported paths. It can miss relevant evidence. Name exact files when coverage matters. Empty files and whitespace-only ranges in mixed batches are skipped with a partial result. Multiple ranges use one full credential scan per file.
 - **Source safeguards** include strict UTF-8, ordinary single-link files, canonical paths, identity checks and restricted settings and credential patterns. Safe development text includes Kotlin scripts, Gradle, properties, JSON, YAML, TOML, INI, QML, Dockerfile, Makefile, common firmware sources and extensionless documentation. Examples of exclusions include `local.properties`, `google-services.json`, signing files and credentials. Secret filters can miss unfamiliar formats. Keep secrets outside delegated inputs.
 - **Resource ceilings** are 16 MiB per file, 64 MiB of source scans per batch, 1 MiB of selected text and 1 MiB per physical line. Large files are validated while streaming. An oversized line may require a smaller input. An invalid, linked, denied or unsafe file stops the request.
 - **Literal search** accepts `ignore_case`, `surrounding` (0–2) and `offset`. Supply `next_offset` as the next offset with the same query and working directory. Each page rescans in sorted traversal order. Results can move if files change. Hits include the relative path, one-based line number, a snippet and optionally nearby numbered lines. Output is bounded to 20 hits and roughly 8 KiB per page. Scans stop at 50,000 entries or 64 MiB. Check `excluded` for policy filters, `skipped` for unreadable or unsafe files and `incomplete` for coverage gaps. Narrow the working directory on a scan limit.
@@ -57,31 +67,31 @@ The recent quality signal uses up to 24 matching events over seven days. It excl
 
 ## Checking for updates
 
-Open **Maintenance → Check for Updates**. With **Automatic checks** enabled, the bridge can already read public GitHub release information. If checks are disabled, a one-time check needs approval. **Automatic downloads** permits staging a compatible package for review. Otherwise choose **Download Update** and approve it. A check never opens Setup. **Update Now** rechecks the release, SHA-256 and Windows signature before asking to launch the installer.
+Open **Maintenance → Check for Updates**. A one-time check needs approval if automatic checks are off. Choose **Update to [version]** and approve the download when prompted. Keep Maintenance open for the installation review. A verified compatible download can be reused. Windows rechecks the release, SHA-256 and signature before asking to launch Setup. Linux uses manual installation. Automatic downloads only stage a package. They never trigger installation.
 
 The panel shows the current phase and any failure. A cancellation request can take until the current network read or verification finishes. **Ready to install** means the staged package was verified. **Installer opened** means setup still needs to finish. Reopen Codex afterwards to verify the installed version.
 
-If Desktop cannot show a confirmation form, use the private browser dashboard. On Windows choose **Start → Codex Local Accelerator**, then **Maintenance**. Use this path to upgrade a stuck 2.5.3 panel. If the host times out, select **Refresh status** and inspect the result and any open installer before repeating an action. A timeout does not establish that the operation was cancelled. Close an outstanding confirmation without approving it before switching to the browser.
+If Desktop cannot show a confirmation form, use the private browser dashboard. On Windows choose **Start → Codex Local Accelerator**, then **Maintenance**. Use this path to upgrade an older panel stuck waiting for download approval. If the host times out, select **Refresh status** and inspect the result and any open installer before repeating an action. A timeout does not establish that the operation was cancelled. Close an outstanding confirmation without approving it before switching to the browser. Embedded download approval times out after 30 seconds. This timer is independent of the file transfer and local inference. If you leave the tab, select the same update again when ready to review.
 
 ## Install, update and recover
 
 1. Use the same Windows account as Codex with Python 3.11+ including pythonw, Codex CLI and Ollama. Finish ongoing work. Back up your Codex home privately, keep the previous installer, exit the tray and close Codex normally.
-2. Open **Start → Codex Local Accelerator → Maintenance** and check for updates. Existing 2.5.0 through 2.5.4 installations can discover 2.5.5 on the stable channel. Download and review the verified package. Unsigned updates require manual approval. For manual installation, download Setup and SHA256SUMS.txt from the release. Compare `Get-FileHash -Algorithm SHA256 .\CodexLocalAccelerator-Setup-2.5.5-x64.exe` with its exact entry. Stop on mismatch. The checksum verifies file integrity. It cannot authenticate the publisher. Keep Windows protections enabled.
-3. Choose **Update Now** or run the verified installer. Retain the current settings. Restart Codex and open a fresh conversation. Confirm the plugin and bridge report 2.5.5. If an old client cached its catalogue, exit all Codex instances normally, run Setup with `/repair` and reopen. Keep unrelated plugin caches intact.
-4. For rollback to a previous unified installation, finish jobs and close the tray, dashboard and Codex. Run the installed 2.5.5 `Maintenance.exe /previous`. Reopen Codex and check settings, grants and statistics. Standard uninstall keeps settings and statistics. Setup and Uninstall use the same binary under different filenames. Keep their original names.
+2. Open **Start → Codex Local Accelerator → Maintenance** and check for updates. Existing 2.5.0 through 2.5.5 installations can discover 2.6.0 on the stable channel. Download and review the verified package. Unsigned updates require manual approval. For manual installation, download Setup and SHA256SUMS.txt from the release. Compare `Get-FileHash -Algorithm SHA256 .\CodexLocalAccelerator-Setup-2.6.0-x64.exe` with its exact entry. Stop on mismatch. The checksum verifies file integrity. It cannot authenticate the publisher. Keep Windows protections enabled.
+3. Use **Download Update** then **Update Now** in 2.5.x, **Update to [version]** in 2.6.0, or run the verified installer. Retain the current settings. Restart Codex and open a fresh conversation. Confirm the plugin and bridge report 2.6.0. If an old client cached its catalogue, exit all Codex instances normally, run Setup with `/repair` and reopen. Keep unrelated plugin caches intact.
+4. For rollback to a previous unified installation, finish jobs and close the tray, dashboard and Codex. Run the installed 2.6.0 `Maintenance.exe /previous`. Reopen Codex and check settings, grants and statistics. Standard uninstall keeps settings and statistics. Setup and Uninstall use the same binary under different filenames. Keep their original names.
 5. The plugin package requires the matching installed bridge. The portable ZIP contains the distribution sources. For Linux, extract the archive to a trusted location, install Python 3.11+ with a `python` command, Codex CLI and Ollama, then run `sh install-unified.sh`. Update with the verified Linux archive. Use `python unified.py repair` or `python unified.py uninstall` for maintenance.
 
 ## Reading reports
 
 The short notice counts completed local inference tasks. A completed inference requires observed model execution and a successful result. A cache hit, rejected input, deterministic check, partial answer or result awaiting review does not qualify. A completion says nothing about whether the result was subsequently useful.
 
-**Statistics → Task reports** shows primary-model requests, cloud input (total, cached and uncached), cloud output, local input and output, deterministic operations, rejected inputs and reported review outcomes. A hook execution is an event. A request requires matching pre- and post-model observations. Tool and delegation IDs suppress duplicate results. Identical usage from separate request pairs is counted separately because the hooks supply no stable model request ID. Missing or conflicting counters leave affected measurements unknown.
+**Statistics → Task reports** shows primary-model requests, cloud input (total, cached and uncached), cloud output, local input and output, deterministic operations, rejected inputs and reported review outcomes. A hook execution is an event. A request requires matching pre- and post-model observations. Tool and delegation IDs suppress duplicate results. Where the host provides a stable request ID, duplicate model events are counted once. Without one, equal usage alone cannot prove duplication. Missing or conflicting counters leave affected measurements unknown.
 
 - **Total share** divides local input and output by total local and cloud input and output. Each input total already includes any cached portion. Repeated context is counted each time the host reports it.
 - **Uncached share** removes measured cached input from both local and cloud input before taking the same ratio. Both outputs count. Unknown cache counters or a zero denominator leave this share unavailable.
 - **Excluding only cloud cache** keeps all local tokens and subtracts cached cloud input. This extra figure appears when the fully uncached share is unavailable or different.
 
-None of these shares measures subscription savings. Normal hooks lack an equivalent cloud-only run, so the notice says **Savings not yet measurable**. The accelerator never repeats a task in the cloud to produce a comparison.
+The notice prefers uncached local share when both cache counters are known. Otherwise it uses total local token share when measurable. Mixed outcomes retain failures and partial work. Subscription savings remain unknown. Account allowance snapshots may be rounded, reset or include concurrent activity. The accelerator never repeats work in the cloud to produce a comparison.
 
 For manually reviewed pairs, use the [offline comparison](../README.md#compare-astra-only-and-smart-hybrid). The signed change in uncached cloud input is 100 × (baseline − observed) / baseline. Positive means less and negative means more. No percentage is available for a missing or zero baseline. Prior development pairs measured 3.3% more uncached cloud input on the price tests and 15.0% less on the retry function. The disabled controls retained the tool catalogue and attempted a blocked local read. Cache reuse varied. Each figure applies only to its own workload. Account usage can include unrelated work and resets.
 

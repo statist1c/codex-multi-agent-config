@@ -610,41 +610,55 @@ def bounded_files(cwd,names,stop=None,deadline=float("inf"),*,task="",metrics=No
             continue
         rel=relative(raw)
         key=rel.as_posix()+(name[len(section[1]):] if section else "")
-        if key in plans:
-            continue
-        before=source(cwd,rel,FILE_LIMIT).stat()
-        total+=before.st_size
-        if total>LIMIT:
-            raise ValueError("Input too large. Batch scan exceeds 64 MiB.")
-        plans[key]=index,rel,before,section
+        if rel not in plans:
+            before=source(cwd,rel,FILE_LIMIT).stat()
+            total+=before.st_size
+            if total>LIMIT:
+                raise ValueError("Input too large. Batch scan exceeds 64 MiB.")
+            plans[rel]=(before,{})
+        first,last=map(int,section.groups()[1:]) if section else (1,0)
+        plans[rel][1].setdefault(key,(index,first,last))
     result={}
     remaining=TEXT_LIMIT
-    oversized=total>TEXT_LIMIT
-    count=sum(1 for *_,section in plans.values() if not section)
-    for key,(index,rel,before,section) in plans.items():
-        stream=lines(cwd,rel,before,stop,deadline)
-        try:
-            if not section and oversized and before.st_size>TEXT_LIMIT//len(plans) and metrics is not None:
-                picked=select(key,stream,task,32768//count,stop,deadline)
-                used=sum(len(v.encode()) for v in picked.values())
-                metrics["incomplete_evidence"]=True
-            else:
-                first,last=map(int,section.groups()[1:]) if section else (1,0)
-                parts=[]
-                i=used=0
-                for i,line in enumerate(stream,1):
-                    if not section or first<=i<=last:
+    whole=sum(1 for _,group in plans.values() for _,_,last in group.values() if not last)
+    for rel,(before,group) in plans.items():
+        # Consume the entire validated stream once, even for overlapping ranges.
+        full=next((k for k,(_,_,last) in group.items() if not last),None)
+        excerpt=full and total>TEXT_LIMIT and before.st_size>TEXT_LIMIT//len(plans) and metrics is not None
+        buffers={k:io.StringIO() for k in group if not excerpt or k!=full}
+        used=i=0
+        def collect():
+            nonlocal used,i
+            for i,line in enumerate(lines(cwd,rel,before,stop,deadline),1):
+                for k,buf in buffers.items():
+                    _,first,last=group[k]
+                    if not last or first<=i<=last:
                         used+=len(line.encode())
                         if used>remaining:
                             raise ValueError("Input too large. Selected text exceeds 1 MiB.")
-                        parts.append(line)
-                if section and not first<=last<=i:
-                    raise ValueError("Invalid source range. Check line numbers.")
-                picked={key:"".join(parts)}
+                        buf.write(line)
+                yield line
+        picked={}
+        try:
+            if excerpt:
+                picked=select(full,collect(),task,32768//whole,stop,deadline)
+                used+=sum(len(v.encode()) for v in picked.values())
+                metrics["incomplete_evidence"]=True
+            else:
+                deque(collect(),maxlen=0)
         except SourceIssue as exc:
-            # Drop the entire file even when a secret follows the requested range.
-            skip(index,exc)
+            for index,_,_ in group.values():
+                skip(index,exc)
             continue
+        for k,buf in buffers.items():
+            index,first,last=group[k]
+            if last and not first<=last<=i:
+                raise ValueError("Invalid source range. Check line numbers.")
+            value=buf.getvalue()
+            if metrics is not None and not value.strip():
+                skip(index,SourceIssue("missing_evidence","Missing evidence. Empty source file or range."))
+            else:
+                picked[k]=value
         remaining-=used
         if remaining<0:
             raise ValueError("Input too large. Selected text exceeds 1 MiB.")

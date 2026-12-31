@@ -134,6 +134,7 @@ def needs_sources(task):
     if any(Path(name).suffix.lower() in checks.FORMATS for name in re.findall(r"(?<![\w.-])[\w.-]{1,240}\.\w{1,20}\b",task)):
         return True
     return bool(re.search(
+        r"\b(?:diagnose|trace|investigate|locate|callers?|dependencies|regression|root cause|file scope)\b|"
         r"\b(?:repo(?:sitory)?|codebase|workspace|our project|this project|current project|existing implementation|our app|this app|"
         r"call sites?|callers?|tracked files?|project files?|source files?|attached files?|provided files?|supplied files?|this code|these files)\b"
         r"|\b(?:inspect|audit|review|analyse|analyze|examine|locate|trace|find|summarize|explain|where|identify|debug)"
@@ -155,6 +156,8 @@ def prepare(task,texts,context,maximum,effort,metrics,stop,deadline,vocab):
             "in full, otherwise be concise.\nTask: "+task+"\n")
     if not texts:
         prefix+="Self-contained task only. No repository files were inspected.\n"
+    if metrics.get("discovered"):
+        prefix+="Selected lexical matches only. Cite paths and line ranges. Propose exact edit paths when requested. Do not claim exhaustive coverage.\n"
     def build():
         partial=("Incomplete evidence. State coverage limits. Never claim to inspect omitted inputs.\n"
                  if metrics.get("incomplete_evidence") else "")
@@ -317,6 +320,7 @@ class Worker:
         metrics = {"delegation_id": uuid.uuid4().hex, "project":self.project,"inference_started":False}
         self.live = outcomes.Activity(self.state,cancel,metrics)
         self.last_turn = {}
+        self.attempt_open=False
         status = "failed"
         try:
             report = self._run(args, self.live, start, metrics)
@@ -325,7 +329,7 @@ class Worker:
             elif metrics.get("exhausted"):
                 status = "escalate"
             elif (metrics.get("withheld") or metrics.get("failed_commands") or metrics.get("verified") is False
-                  or metrics.get("check_unavailable") or metrics.get("residency_warning")
+                  or metrics.get("check_unavailable")
                   or metrics.get("command_review") or metrics.get("no_tracked_diff")):
                 status = "needs_review"
             else:
@@ -352,10 +356,17 @@ class Worker:
         finally:
             with contextlib.suppress(sqlite3.Error,OSError,ValueError):
                 self.live.close()
-        if status in ("cancelled","failed","timeout") and self.last_turn:
+        if status in ("cancelled","failed","timeout"):
             for field, value in self.last_turn.items():
-                if not field.startswith("_"):
-                    metrics.setdefault(field, value)
+                if not field.startswith("_") and not field.endswith("_tokens"):
+                    metrics.setdefault(field,value)
+            if self.attempt_open or self.last_turn:
+                for field in ("input_tokens","output_tokens","cached_input_tokens","reasoning_tokens"):
+                    value=self.last_turn.get(field)
+                    if type(value) is int and (not metrics.get("retries") or field in metrics):
+                        metrics[field]=metrics.get(field,0)+value
+                    else:
+                        metrics.pop(field,None)
         if metrics.get("input_tokens") or metrics.get("output_tokens"):
             metrics["inference_started"]=True
         if (metrics["inference_started"] is False and metrics.get("failure_kind") in
@@ -479,17 +490,26 @@ class Worker:
             prompt += "\nOnly change these relative paths: " + json.dumps(scope)
         if write:
             prompt += "\nWork only in this isolated copy. Use relative paths. Do not run git or edit metadata."
+            if WINDOWS:
+                prompt += (" Use native PowerShell Get-ChildItem and Get-Content -LiteralPath to inspect. "
+                           "Check Test-Path before reading a possibly new file. Avoid Unix utilities, "
+                           "optional commands and probes with nonzero exit codes. A failed command blocks publication.")
+            if args.get("verify")=="tests":
+                prompt+=" The bridge will run the approved tests on your proposal. Do not run tests yourself."
         category = args.get("category", "general")
         if category not in CATEGORIES:
             raise ValueError("Invalid category")
-        if direct and "model" not in args and "reasoning" not in args and self.values.get("auto_model"):
+        maximum_savings=self.values.get("mode")=="max"
+        if direct and not maximum_savings and "model" not in args and "reasoning" not in args and self.values.get("auto_model"):
             import service
             model=service.resident_choice(self,category)
             metrics.update(_model=model,automatic_selection=model!=self.model)
         metrics["route"]="bounded" if direct else "sandbox"
         automatic=direct or self.values.get("mode") in ("auto","local-first","max")
         context,effort=self.context,self.reasoning
-        if automatic:
+        if maximum_savings:
+            context=min(self.context,16384) if direct else self.context
+        elif automatic:
             context,effort=outcomes.sizing(self,category,minimum=16384 if len(task)>3000 else 0)
             if self.reasoning=="auto" and (model!=DEFAULT_MODEL or direct):
                 effort="auto"
@@ -529,7 +549,7 @@ class Worker:
             checks.checkpoint(cancel, deadline)
             if direct:
                 names=args["source_files"]
-                if (args.get("_retrieve") and self.values.get("indexes",{}).get(str(cwd))
+                if (args.get("_retrieve") and not maximum_savings and self.values.get("indexes",{}).get(str(cwd))
                         and not self.values.get("index_paused")):
                     import retrieval
                     self.live.stage("Retrieving")
@@ -541,6 +561,11 @@ class Worker:
                     self.live.stage("Evidence selected")
                     if not texts:
                         raise ValueError("No matching indexed evidence. Name source files explicitly.")
+                elif args.get("_retrieve") and needs_sources(task):
+                    import retrieval
+                    self.live.stage("Finding evidence")
+                    texts=retrieval.discover(cwd,task,cancel,deadline,metrics)
+                    self.current()
                 else:
                     texts=checks.bounded_files(cwd,names,cancel,deadline,task=task,metrics=metrics)
                 if not texts and needs_sources(task):
@@ -625,6 +650,8 @@ class Worker:
                 metrics.update(loaded_context=resident.get("loaded_context"),device=control.device(resident))
                 self.live.stage("Generating")
                 def run(directory):
+                    self.last_turn={}
+                    self.attempt_open=True
                     if direct:
                         self.current()
                         return self.bounded(model,capacity,effort,prompt,deadline,cancel,context,
@@ -653,6 +680,8 @@ class Worker:
                         metrics[key] = max(metrics.get(key, 0), value)
                     else:
                         metrics[key] = value
+                self.attempt_open=False
+                self.last_turn={}
                 if (direct and turn.get("report_truncated") and attempt<retries and not turn.get("context_warning")
                         and min(16384,context-estimate(original,vocab)-512)>turn.get("prediction_limit",0)):
                     partial_report=report or partial_report
@@ -710,21 +739,35 @@ class Worker:
                 else:
                     metrics["exhausted"] = bool(attempt)
                     break
-            try:
-                metrics.update(self.api.residency(model))
-                service.permitted(self,metrics)
-                loaded = metrics.get("loaded_context")
-                if not loaded or loaded < context:
-                    metrics["context_warning"] = "Could not confirm Ollama capacity after generation"
-                elif self.keep_alive != 300:
-                    # Responses uses the server TTL. Refresh only the already-loaded allocation.
-                    self.api.allocate(model, loaded, self.keep_alive, deadline, cancel)
-            except (TimeoutError, InterruptedError):
-                raise
-            except (ValueError, KeyError):
-                if not self.values.get("cpu",True) or not self.values.get("gpu",True):
+            strict=not self.values.get("cpu",True) or not self.values.get("gpu",True)
+            # Direct generation already sent keep_alive. Preserve mandatory placement checks.
+            if strict or not maximum_savings or not direct and self.keep_alive!=300:
+                try:
+                    after=self.api.residency(model)
+                except InterruptedError:
                     raise
-                metrics["residency_warning"] = True
+                except (OSError,ValueError,KeyError):
+                    if strict:
+                        raise
+                    metrics["residency_warning"]=True
+                else:
+                    service.permitted(self,after)
+                    metrics.update(after)
+                    loaded=after.get("loaded_context")
+                    if not loaded:
+                        metrics["residency_warning"]=True
+                    elif loaded<context:
+                        # Positive evidence of reduced capacity needs review, unlike a missing sample.
+                        metrics["context_warning"]="Reported capacity fell below the task budget"
+                    elif not direct and self.keep_alive!=300:
+                        try:
+                            self.api.allocate(model,loaded,self.keep_alive,deadline,cancel)
+                        except InterruptedError:
+                            raise
+                        except (OSError,ValueError,KeyError):
+                            metrics["residency_warning"]=True
+            if cancel.is_set():
+                raise InterruptedError()
             if session and not any(metrics.get(k) for k in ("failed_commands", "report_truncated",
                                                             "context_warning", "residency_warning")):
                 session.save(report)
@@ -745,6 +788,9 @@ class Worker:
             if request["inference_started"] is False:
                 request["inference_started"]=None  # Dispatch alone does not establish model execution.
             result=self.api.generate(data,deadline,cancel)
+            if isinstance(result,dict):
+                self.last_turn={k:result[v] for k,v in (("input_tokens","prompt_eval_count"),("output_tokens","eval_count"),
+                                 ("cached_input_tokens","prompt_eval_cached_count")) if type(result.get(v)) is int}
             if isinstance(result,dict) and (result.get("response") or result.get("thinking")
                     or result.get("prompt_eval_count") or result.get("eval_count")):
                 request["inference_started"]=True

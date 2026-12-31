@@ -64,11 +64,8 @@ def catalog(worker):
     optional = []
     if worker.tools:
         optional.append(tool("inspect_workspace",
-            "Local deterministic operations without a model. Use absolute cwd, relative path. "
-            "search: literal query. compare: path and other. logs/summary: optional substring query "
-            "and integer key=value field. json: dotted field. csv: column. xml: tag. syntax: Python. "
-            "git: staged/unstaged checks. tests: Python unittest. profile: explicitly authorized test profile. "
-            "smoke: check registration. evidence: pass evidence_id and offset.",
+            "Verify locally. Absolute cwd. Use approved tests/profile, git, syntax or exact data checks. "
+            "Relative path. Evidence pages use evidence_id and offset.",
             {"operation": {"type": "string", "enum": checks.OPS},
              "profile": {"type": "string", "enum": list(profiles.PROFILES)},
              "evidence_id": {"type": "string", "maxLength": 32},
@@ -77,7 +74,7 @@ def catalog(worker):
                 for k in ("cwd", "path", "other", "query", "field")}}, ["operation", "cwd"]))
     return [
         *optional,
-        tool(DELEGATE, "Sandbox work. Writes require expected_files. Read-only source_files selects no-shell inference.",
+        tool(DELEGATE, "Delegate a complete sandbox task. Absolute cwd. For edits use workspace-write, exact expected_files and approved verify. Never retry writes.",
              {"task": {"type": "string", "minLength": 1, "maxLength": 65536},
               "cwd": {"type": "string"}, "model": {"type": "string", "default": worker.model},
               "sandbox": {"type": "string", "enum": modes, "default": "read-only"},
@@ -147,27 +144,25 @@ class Server:
             status = tool("get_accelerator_status", "Check local availability and policy. Pass absolute cwd.", optional)
             status["annotations"] = {"readOnlyHint": True}
             launch = tool("open_local_panel", "Open a private local browser panel on user request.", optional)
-            route = tool("recommend_route", "Advisory route for an enabled project. Never changes permissions.",
-                         {**optional, "category":{"type":"string","enum":CATEGORIES},
-                          "reasoning":{"type":"string","enum":["low","medium","high"]},
-                          "context":{"type":"integer","minimum":2048,"maximum":131072},
-                          "complexity":{"type":"string","enum":["exact","routine","critical"]},
-                          "override":{"type":"string","enum":["auto","primary","local"]}},
-                         ["cwd","category","complexity"])
             feedback = tool("record_local_outcome", "Optional review or escalation by ID. No automatic acceptance.",
                           {**optional, "delegation_id":{"type":"string","maxLength":32},
                            "outcome":{"type":"string","enum":["accepted","corrected","rejected","escalated"]},
                            "reason":{"type":"string","enum":outcomes.REASONS}},
                           ["cwd","delegation_id","outcome"])
-            self.tools = {spec["name"]: spec for spec in (*catalog(schema), dashboard, action, status, launch, route, feedback)}
+            self.tools = {spec["name"]: spec for spec in (*catalog(schema), dashboard, action, status, launch, feedback)}
             props = self.tools[DELEGATE]["inputSchema"]["properties"]
-            safe = tool(READ, "No shell. Absolute cwd. Exact operation (search: ignore_case, surrounding, offset) or task "
-                        "with up to 16 relative source_files (#L10-L40). Omit for retrieval, [] for self-contained.",
+            safe = tool(READ, "Local analysis without shell. Give objective and absolute cwd for project discovery. "
+                        "Optional source_files (up to 16, #L10-L40), [] for self-contained. Or exact operation.",
                         {**SEARCH_OPTIONS,**{k:props[k] for k in ("cwd","task","category","source_files")},
                          **{k:{"type":"string","maxLength":1024} for k in ("path","query","field","other")},
                          "operation":{"type":"string","enum":list(SAFE_OPS)}}, ["cwd"])
             safe["annotations"] = {"readOnlyHint":True,"openWorldHint":False}
             self.tools[READ] = safe
+            # Keep app entry points and supported legacy calls without advertising
+            # administrative schemas as coding choices on UI-aware hosts.
+            for name,entry in self.tools.items():
+                if name not in (*WORK,"open_accelerator_dashboard","open_local_panel"):
+                    entry.setdefault("_meta",{}).setdefault("ui",{})["visibility"]=["app"]
         self.capabilities={"tools":{},"resources":{}}
         if controller:
             reports.register(self.tools,tool)
@@ -281,19 +276,13 @@ class Server:
                 return result
             worker = ctl.worker()[0]
             worker.evidence, worker.lock = self.worker.evidence, self.worker.lock
-            if name in ("inspect_workspace", DELEGATE, "recommend_route", "record_local_outcome"):
+            if name in ("inspect_workspace", DELEGATE, "record_local_outcome"):
                 worker.current()
                 if not cwd or not Path(cwd).is_absolute():
                     raise ValueError("Provide the approved absolute cwd")
                 if args.get("sandbox") == "workspace-write" and not args.get("expected_files"):
                     raise ValueError("List every expected file for a local edit")
                 worker = worker.for_request(args)
-                if name == "recommend_route":
-                    advice=outcomes.guidance(worker,args["category"],args["complexity"],args.get("context"),
-                                             args.get("reasoning"),args.get("override","auto"))
-                    outcomes.notice(worker.state,"Advice",project=worker.project,category=args["category"],
-                                    recommendation=advice["recommendation"])
-                    return tool_result(advice)
                 if name == "record_local_outcome":
                     result=outcomes.feedback(worker.state,worker.project,args["delegation_id"],
                                              args["outcome"],args.get("reason","unknown"))
@@ -317,8 +306,8 @@ class Server:
                     "tests","statistics_error","retrieval_warning","partial_index","report_truncated",
                     "context_warning","residency_warning","withheld","check_unavailable","failed_commands",
                     "command_review","no_tracked_diff","partial_publication","exhausted","cache_hit",
-                    "exit_code","retry_seconds","empty_report","verification_seconds")
-                    and v is not None and (k not in ("cache_hit","retries") or v)}
+                    "exit_code","retry_seconds","empty_report","discovered","verification_seconds")
+                    and v is not None and (k not in ("cache_hit","retries","withheld","check_unavailable","report_truncated","partial_index") or v)}
                 data.pop("model",None)
             # A worker can recover after a shell error. Preserve the final report and
             # flag it for review without suggesting an automatic retry of edits.

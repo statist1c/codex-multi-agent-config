@@ -83,6 +83,16 @@ class Host(Fixture):
 
 
 class Browser(Fixture):
+    def test_running_installer_cannot_launch_twice(self):
+        from unittest.mock import Mock,patch
+        proc=Mock()
+        proc.poll.return_value=None
+        with patch.object(updates,"WINDOWS",True),patch.dict(updates._launches,{self.state:proc}), \
+                patch.object(updates.subprocess,"Popen") as start:
+            with self.assertRaisesRegex(ValueError,"already open"):
+                updates.command(self.state,"update-install",{})
+            start.assert_not_called()
+
     def test_origin_activation_ticket_cancel_replay(self):
         urls=[]
         panel.browser(self.ui,launch=lambda url:urls.append(url) or True)

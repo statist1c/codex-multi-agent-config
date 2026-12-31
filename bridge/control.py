@@ -332,14 +332,8 @@ def admission(values):
         raise Denied("No permitted inference device")
 
 # Kept in the verified runtime so a marketplace path cannot supply instructions.
-ROUTING = """## Smart hybrid 2.5
-Before substantial work check get_accelerator_status once per project with absolute cwd.
-Follow its policy. Skip disabled or unavailable work. Never grant access or retry denials.
-For large reads or routine coding, batch related source_files in one local_read. Pass exact
-requirements and request concise evidence. Skip trivial work and duplicate reads. Use inspect_workspace for approved checks,
-delegate_ollama_agent for sandbox work. Serialize edits with expected_files. Never retry edits.
-Keep secrets local. Primary owns architecture, security and hard debugging. Verify results
-and diffs. Feedback is optional. Skip standalone calls just to log success."""
+ROUTING = """## Local work
+For substantial routine work, delegate the objective first with absolute cwd and original requirements. Use local_read for no-shell analysis and proposed file scope, delegate_ollama_agent for sandbox work with explicit expected_files for writes, inspect_workspace for approved checks. Review evidence and diffs once. Skip trivial work, unavailable tools and denials. Never grant access, send secrets, retry edits or repeat verified work. Keep architecture, security and hard debugging primary."""
 
 
 def policy(state,revision,enabled):

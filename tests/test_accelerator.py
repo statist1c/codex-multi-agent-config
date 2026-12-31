@@ -246,7 +246,7 @@ class Packaging(Base):
         self.assertEqual(config.read_bytes(), original)
         run("migrate")
         run("policy", "--policy", "smart")
-        self.assertIn("get_accelerator_status", (home/"AGENTS.md").read_text())
+        self.assertIn("local_read", (home/"AGENTS.md").read_text())
         run("policy", "--policy", "off")
         self.assertEqual((home/"AGENTS.md").read_text(), "Personal")
         config.write_text(initial)

@@ -1,6 +1,6 @@
 # Codex Local Accelerator 2.4 operating guide
 
-For 2.5.0 stable, use the [current operating guide](stable-25.md). The installer links and rollback commands on this page refer to 2.4.
+For 2.6.0 stable, use the [current operating guide](stable-25.md). The installer links and rollback commands on this page refer to 2.4.
 
 ## Windows installation
 
@@ -79,7 +79,7 @@ Smart Hybrid uses deterministic inspection for exact work and local inference fo
 
 Try **Use inspect_workspace to count errors in the approved log. Then use one local worker to explain the top two patterns. Check its evidence.** Prefer short summaries to resending whole files. For edits specify exact relative expected_files and an approved check. Local proposals are isolated. Review applied and withheld changes and any partial publication. Multi-file publication remains sequential. A passed check has only its stated scope. Never retry a write blindly.
 
-Use `recommend_route` for ambiguous work. Six matching attempts are required before applying a historical penalty. It considers at most 24 attempts within 30 days for the same project, category, model digest, context and reasoning. Failures, failed checks, failed commands and rejected or corrected work count one. A retry, escalation or duration over 90 seconds counts a quarter when no stronger signal applies. A score of 40% favors the primary model. These are conservative rules, not a learned guarantee. Manual preferences cannot grant access. Verify server and memory availability at dispatch.
+The 2.4 advisory interface described in earlier versions has been retired. See [current routing](stable-25.md#delegation-in-260).
 
 Record an actual review with `record_local_outcome` using the returned delegation ID and cwd. Choose accepted, corrected or rejected. A separate escalated outcome marks a real handoff once. Use the legacy escalation tool only when no ID is available. Missing reviews remain unknown. Completion alone supplies no acceptance signal. Local input, output and cached input come from reported CLI usage. Cached input can be a subset of input. Missing counters remain unknown. No quota conversion is available.
 

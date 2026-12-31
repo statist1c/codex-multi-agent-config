@@ -283,6 +283,8 @@ def edit(state, values, action, changes):
 
 
 def save(state, revision, action, changes):
+    if state.parent/SETTINGS!=state/"settings.json":
+        raise ValueError("Unexpected settings directory")
     with lock(state):
         values, current = load(state)
         if current != revision:
@@ -295,6 +297,11 @@ def save(state, revision, action, changes):
         data = encode(compatible(values) if owner.get("product") else values)
         owner["owned"][SETTINGS] = digest(data)
         transaction(home, {SETTINGS: data, OWNER: encode(owner)}, before, False)
+        # Verify the committed bytes and ownership together before acknowledging a save.
+        persisted,confirmed=load(state)
+        if confirmed!=digest(data) or persisted!=values:
+            raise ValueError("Could not verify the saved settings. Refresh and check the current values.")
+        return confirmed
 
 def device(resident):
     if not resident.get("resident"):

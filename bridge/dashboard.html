@@ -36,9 +36,13 @@ pre:not(:empty),#feedback:not(:empty){color:#12382d}
 .warn,.danger{color:var(--dark-text,#8f2820)}
 dialog{max-width:min(650px,86vw);width:100%;max-height:80vh;background:var(--dark-card,white);color:inherit;border:1px solid #769291;border-radius:16px;padding:24px;overflow:auto;overflow-wrap:anywhere}
 dialog::backdrop{background:#071d24aa}dialog .path{font-weight:bold;white-space:pre-wrap}dialog h2{margin-bottom:14px}
+#approval{position:sticky;top:6px;z-index:5;padding:12px}
+#approval .row{margin-top:8px}
 </style></head>
 <body><main><header><svg class="symbol" width="48" height="48" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#087968"/><path d="M12 18l14 14-14 14M29 18l14 14-14 14" stroke="white" fill="none" stroke-width="6"/><path stroke="#baff89" stroke-width="5" d="M40 47h13"/></svg><div><h1>Codex Local Accelerator</h1><small>Smart Hybrid 2.5 · Local controls</small></div><div id="badge" class="end"></div></header>
-<nav></nav><div id="feedback" aria-live="polite">Connecting to the local bridge…</div><div id="sync" class="muted" role="status"></div><button id="recover" hidden>Refresh status</button><div id="pending" class="warn"></div><div id="view"></div>
+<nav></nav><div id="feedback" aria-live="polite">Connecting to the local bridge…</div><div id="sync" class="muted" role="status"></div><button id="recover" hidden>Refresh status</button><div id="pending" class="warn"></div><section id="approval" hidden aria-live="polite">
+<p id="approval-status"></p><div class="row"><button id="withdraw">Cancel request</button>
+<button id="private-panel">Open private browser</button></div></section><div id="view"></div>
 <footer>Local inference via Ollama · Tool results shared with your primary model may enter the cloud conversation.</footer>
 </main><script>
 'use strict';
@@ -46,7 +50,7 @@ const $=s=>document.querySelector(s), embedded=window.parent!==window, token=loc
 if(!embedded) history.replaceState(null,'','/');
 let state, tab='Overview', busy=false, period='all', project=null, seq=0;
 const pending=new Map(), tabs=['Overview','Projects','Activity','Settings','Statistics','Hardware','Models','Benchmarks','Maintenance'];
-const fallback='Open the private browser dashboard from Start → Codex Local Accelerator → Maintenance.';
+const fallback='Open the private browser dashboard from Start → Codex Local Accelerator. Check saved values before trying again.';
 let waiting=null,cancelling=false,updateDraft=null,installReview=null,openedOffer=null;
 const offerOf=t=>[t.latest,t.sha,t.size];
 function continueUpdate(){
@@ -69,20 +73,26 @@ function timeoutFor(action){
  // remains visible through poll, but an unanswered review must expire.
  if(!embedded&&['run-suite','benchmark','benchmark-index','rebuild-index','index','load','install-aux'].includes(action))
   return Math.max(650000,((state?.settings.timeout||0)+60)*1000);
- if(action==='update-download')return 30000;
+ if(action==='dismiss-review')return 4000;
+ if(action==='update-download')return 20000;
  if(action==='update-install')return 90000;
- return embedded?45000:90000
+ return embedded?25000:90000
 }
 function uncertain(msg){return Object.assign(Error(msg+' Refresh status before retrying. '+fallback),{uncertain:true})}
-function rpc(method,params,limit=timeoutFor(method)){
+function rpc(method,params,limit=timeoutFor(method),signal){
  return new Promise((resolve,reject)=>{
   const id=++seq;
   function finish(x){
-   clearTimeout(timer);pending.delete(id);
+   if(!pending.delete(id))return;
+   clearTimeout(timer);signal?.removeEventListener('abort',withdraw);
    if(x.error)reject(uncertain(x.error.message||'Host request failed.'));
    else resolve(x.result)
   }
-  const timer=setTimeout(()=>finish({error:{message:'Host timeout.'}}),limit);
+  function withdraw(){
+   finish({error:{message:'Cancelled the wait. Dismiss any open Codex prompt.'}})
+  }
+  const timer=setTimeout(()=>finish({error:{message:'Codex did not return a decision in time.'}}),limit);
+  signal?.addEventListener('abort',withdraw,{once:true});
   pending.set(id,finish);
   try{parent.postMessage({jsonrpc:'2.0',id,method,params},'*')}
   catch{finish({error:{message:'Host disconnected.'}})}
@@ -117,9 +127,33 @@ $('#view').addEventListener('input',e=>{
  if(tab==='Projects'&&!e.target.closest('details')&&e.target.type!=='text'&&!e.target.closest('label')?.textContent.includes('Bulk select'))return;
  changed()
 });
-async function send(request){
+// The dashboard can withdraw a pending review. Only the host or the
+// authenticated browser form may authorize a protected operation.
+function protectedAction(action){
+ return !['refresh','discover','usage','hardware','logs','diagnostics','models','model-info','recommendation','activity'].includes(action)
+  &&!(action==='update-check'&&state?.updates.options.check)
+}
+let activeReview=null,reviewTab,verifiedSave=null;
+function showReview(text,canCancel){
+ $('#approval-status').textContent=text;
+ $('#withdraw').hidden=!canCancel;
+ $('#approval').hidden=false;
+ $('#approval').scrollIntoView({block:'nearest'})
+}
+$('#withdraw').onclick=()=>activeReview?.abort();
+$('#private-panel').onclick=async()=>{
+ if(activeReview)activeReview.abort();
+ const b=$('#private-panel');b.disabled=true;
+ try{
+  const result=await rpc('tools/call',{name:'open_local_panel',arguments:{tab:reviewTab,...(state?.cwd?{cwd:state.cwd}:{})}},8000);
+  if(result?.isError||!result?.structuredContent?.opened)throw Error();
+  showReview('Private browser opened. Review saved values there before making a new request. No approval was transferred.',false)
+ }catch{showReview(fallback,false)}
+ finally{b.disabled=false}
+};
+async function send(request,signal){
  const limit=timeoutFor(request.action);
- if(embedded)return receive(await rpc('tools/call',{name:'accelerator_panel_action',arguments:{request:JSON.stringify(request),...(state?.cwd?{cwd:state.cwd}:{})}},limit));
+ if(embedded)return receive(await rpc('tools/call',{name:'accelerator_panel_action',arguments:{request:JSON.stringify(request),...(state?.cwd?{cwd:state.cwd}:{})}},limit,signal));
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),limit);
  let data;
  try{
@@ -171,11 +205,12 @@ function review({message:scope,ticket},limit){
   }
   form.onsubmit=e=>{
    if(submitted||!e.isTrusted||!navigator.userActivation?.isActive){e.preventDefault();return}
-   submitted=true;
+   submitted=true;clearTimeout(timer);
    if(!ticket){e.preventDefault();finish(true);return}
    yes.disabled=back.disabled=true;yes.textContent='Working…';
    timer=setTimeout(()=>finish(null,uncertain('No receipt.')),limit)
   };
+  if(ticket)timer=setTimeout(()=>{cancel();note('Review expired. Request the change again.',true)},175000);
   d.showModal()
  })
 }
@@ -202,14 +237,21 @@ function controls(){
 $('#recover').onclick=()=>state?poll():run();
 async function run(action='refresh',changes={}){
  const cancel=['update-cancel','cancel'].includes(action);
- if(reviewing||cancelling)return;
+ if(reviewing||cancelling||activeReview)return;
  if((busy||waiting)&&!cancel){
   if(action==='refresh')await poll();
   return
  }
  if(dirty&&action==='refresh'&&!await review({message:'Reload saved settings and discard unsaved changes in '+tab+'?'}))return;
  const origin=tab,operation=crypto.getRandomValues(new Uint32Array(4)).join('-');
- const request={action,changes,period,project,revision:state?.revision,ui:state?.ui,operation};
+ const request={action,changes,period,project,revision:state?.revision,ui:state?.ui,operation,receipt:true};
+ const protectedCall=embedded&&protectedAction(action);
+ $('#approval').hidden=true;
+ if(protectedCall){
+  reviewTab=origin;
+  activeReview=new AbortController();
+  showReview('Review '+action.replaceAll('-',' ')+' in Codex. If no prompt appears, cancel the request and use the private browser. '+fallback,true)
+ }
  if(action.startsWith('update-'))request.options=action==='update-options'&&updateDraft?updateDraft.base:state.updates.options;
  if(['update-download','update-install'].includes(action))request.offer=offerOf(state.updates.result);
  if(['detect','detect-many'].includes(action))request.review_only=true;
@@ -220,12 +262,18 @@ async function run(action='refresh',changes={}){
  controls();
  note(action==='update-check'?'Checking for updates…':action==='update-install'?'Verifying installer for approval…':action==='update-download'?'Waiting for download approval… '+(embedded?fallback:''):'Waiting for '+action.replaceAll('-',' ')+'…');
  try{
-  let reply=await send(request);
+  let reply=await send(request,activeReview?.signal);
+  if(protectedCall)$('#approval').hidden=true;
   if(!embedded&&reply.confirmation){
    reply=await review(reply.confirmation,timeoutFor(action));
    if(!reply){note('Cancelled');return}
   }
   generation++;
+  if(reply.saved_revision){
+   dirty=false;waiting=operation;verifiedSave=reply.saved_revision;
+   note(message(reply.result)+' Verified on disk. Refreshing saved values…');
+   return
+  }
   if(reply.partial){
    if(action==='update-install')openedOffer=JSON.stringify(request.offer);
    if(action==='update-download'&&origin===tab&&!cancelling&&state.windows&&state.updates.maintenance)
@@ -250,10 +298,20 @@ async function run(action='refresh',changes={}){
  }catch(e){
   if(action.startsWith('update-'))installReview=null;
   if(e.uncertain&&state){waiting=operation;generation++}
-  const msg=message(e.message);note(msg,true);
+  const msg=message(e.message);
+  if(protectedCall){
+   if(e.uncertain||/browser|confirmation|review expired/i.test(msg)){
+    if(e.uncertain||/did not complete/i.test(msg)){
+     send({action:'dismiss-review',operation,ui:state.ui}).catch(()=>{});
+    }
+    showReview('Dismiss any outstanding prompt. '+fallback+' Select '+origin+'.',false)
+   }else $('#approval').hidden=true
+  }
+  note(msg,true);
   const target=$('#review-error')||$('#feedback');target.textContent=msg;target.scrollIntoView({block:'center'})
  }
  finally{
+  if(protectedCall)activeReview=null;
   if(cancel)cancelling=false;else busy=false;
   controls();
   if(!state)$('#recover').hidden=false;
@@ -351,11 +409,16 @@ async function poll(){
  if(!state||polling||document.hidden||$('dialog[open]'))return;
  const at=generation;polling=true;
  try{
-  const patch=await send({action:'poll',waiting,tab,period,project,revision:state.revision,ui:state.ui});
+  const patch=await send({action:'poll',waiting,withdraw:!!waiting&&!verifiedSave,tab,period,project,revision:state.revision,ui:state.ui});
   if(at!==generation)return;
   if(waiting&&patch.pending_action===false){
    waiting=null;
-   note('Status refreshed. Check the outcome before repeating the action. '+(embedded?fallback:''),true)
+   if((verifiedSave||patch.saved_revision)&&(verifiedSave||patch.saved_revision)===patch.snapshot?.revision){
+    dirty=false;$('#approval').hidden=true;note('Saved. Verified the current settings.')
+   }else if(!verifiedSave){
+    note('Status refreshed. Check the outcome before repeating the action. '+(embedded?fallback:''),true)
+   }else note('Saved, then changed elsewhere. Review the current settings.',true);
+   verifiedSave=null
   }
   const next=patch.snapshot;
   if(next){
@@ -393,7 +456,10 @@ async function poll(){
   }
   if(state.updates.result.phase==='Cancelled'&&$('#feedback').textContent==='Cancellation requested')note('Cancelled');
   continueUpdate();controls();$('#sync').textContent='Refreshed locally · '+new Date().toLocaleTimeString()
- }catch(e){installReview=null;$('#sync').textContent='Refresh unavailable · '+message(e.message)}
+ }catch(e){
+  installReview=null;$('#sync').textContent='Refresh unavailable · '+message(e.message);
+  if(embedded&&waiting)showReview(fallback+' Select '+reviewTab+'.',false)
+ }
  finally{polling=false}
 }
 let pollTimer;
@@ -635,6 +701,7 @@ function projects(s){
   }
   button(d,'Close review',()=>d.close());
   d.onclose=()=>{if(d.isConnected){s.result=null;dirty=false;$('#pending').textContent='';d.remove()}};
+  if(ticket)timer=setTimeout(()=>{cancel();note('Review expired. Request the change again.',true)},175000);
   d.showModal()
  }
  const bar=row(a),q=node(bar,'input');q.type='search';q.placeholder='Search by project or path';q.value=search;
@@ -880,6 +947,6 @@ if(embedded){
   if(x.method==='ui/notifications/tool-result'&&!state&&!busy){try{const data=receive(x.params);if(!data.settings||dirty||busy||reviewing)return;if(!state&&tabs.includes(data.landing))tab=destination||data.landing;generation++;state=data;render();note('')}catch(e){note(e.message,true)}}
   else if(!x.method)pending.get(x.id)?.(x)
  });
- rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.6.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(init=>{navigate(init?.hostContext?.['openai/deepLink']?.url);parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')}).catch(e=>note(e.message+' Reopen the panel. '+fallback,true))
+ rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.6.1'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(init=>{navigate(init?.hostContext?.['openai/deepLink']?.url);parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')}).catch(e=>note(e.message+' Reopen the panel. '+fallback,true))
 }else run()
 </script></body></html>

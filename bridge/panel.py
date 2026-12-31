@@ -52,7 +52,14 @@ def activity(state, prefix="worker"):
                 pass
         except BlockingIOError:
             busy += 1
-    # Exclusive actions reserve every slot.
+    # A CPU operation is also active work for maintenance and device changes.
+    if not busy:
+        for i in range(4):
+            try:
+                with lease(state/f"cpu-{prefix}-{i}.lock"):
+                    pass
+            except BlockingIOError:
+                busy+=1
     return busy
 
 
@@ -112,6 +119,7 @@ class Panel:
         self.refresh_after = 0
         self.ui_key = secrets.token_urlsafe(32)
         self.active=set()
+        self.decisions={}  # Short-lived operation state, never authority to approve.
         self.requests_lock=threading.Lock()
 
     def worker(self):
@@ -186,12 +194,15 @@ class Panel:
         period,project=request.get("period","all"),request.get("project")
         state=self.state
         with self.requests_lock:
-            pending=request.get("waiting") in self.active
+            waiting=request.get("waiting")
+            pending=waiting in self.active
+            receipt=self.decisions.get(waiting)
+            saved=receipt[1] if receipt and receipt[0]>time.monotonic() else None
         if request.get("revision")!=revision or (tab=="Projects" and
                 w.values.get("discovery",True) and time.monotonic()>=self.refresh_after):
-            return dict(snapshot=self.snapshot(cwd,period,project),pending_action=pending)
+            return dict(snapshot=self.snapshot(cwd,period,project),pending_action=pending,saved_revision=saved)
         updates.schedule(state)
-        data=dict(updates=updates.status(state),pending_action=pending)
+        data=dict(updates=updates.status(state),pending_action=pending,saved_revision=saved)
         if tab=="Activity":
             data.update(timeline=outcomes.timeline(state))
         elif tab=="Statistics":
@@ -433,12 +444,33 @@ class Panel:
                 "reset":"Reset routing history? Statistics remain intact."}.get(action,
                  "Confirm "+action.replace("-"," ")+" for the local accelerator?")
 
+    def settle_review(self,key,saved=None):
+        """Under requests_lock. Expired host tickets cannot be resumed."""
+        now=time.monotonic()
+        self.decisions={k:v for k,v in self.decisions.items() if v[0]>now}
+        if key not in self.decisions and len(self.decisions)>=512:
+            raise ValueError("Too many pending changes. Wait for older reviews to expire.")
+        self.decisions[key]=(now+185,saved)
+
     def perform(self, request, cwd=None, embedded=False, authorize=None, stop=None):
         # A request ID tracks outstanding work. It carries no authority.
         key=request.get("operation")
-        if not isinstance(key,str) or not key or len(key)>80:
+        if embedded and request.get("action")=="dismiss-review":
+            if not secrets.compare_digest(str(request.get("ui","")).encode(),self.ui_key.encode()):
+                raise ValueError("Reopen the dashboard.")
+            if not isinstance(key,str) or not key or len(key)>80:
+                raise ValueError("Missing review ID")
+            with self.requests_lock:
+                if key not in self.decisions:
+                    self.settle_review(key)
+                return dict(pending_action=key in self.active,saved_revision=self.decisions[key][1])
+        if key is not None and (not isinstance(key,str) or not key or len(key)>80):
+            raise ValueError("Invalid operation ID")
+        if key is None:
             return self._perform(request,cwd,embedded,authorize,stop)
         with self.requests_lock:
+            if embedded and self.decisions.get(key,(0,))[0]>time.monotonic():
+                raise ValueError("Review already closed. Refresh before continuing.")
             if key in self.active:
                 raise ValueError("Operation already in progress. Refresh first.")
             self.active.add(key)
@@ -461,6 +493,17 @@ class Panel:
         result = None
         try:
             if action=="poll":
+                # A disconnected host may drop the dismissal RPC. Reconcile
+                # withdrawal before unlocking the UI, never replay the change.
+                if embedded and request.get("withdraw") and request.get("waiting"):
+                    if not secrets.compare_digest(str(request.get("ui","")).encode(),self.ui_key.encode()):
+                        raise ValueError("Reopen the dashboard.")
+                    waiting=request["waiting"]
+                    if not isinstance(waiting,str) or len(waiting)>80:
+                        raise ValueError("Invalid operation ID")
+                    with self.requests_lock:
+                        if waiting not in self.decisions:
+                            self.settle_review(waiting)
                 return self.poll(request,cwd,w,revision)
             if action=="remember-tab":
                 if embedded and not secrets.compare_digest(str(request.get("ui","")).encode(),self.ui_key.encode()):
@@ -521,6 +564,12 @@ class Panel:
                         self.confirm_preferences(prompt)
                     current()
                     w.current()
+                    if embedded and request.get("operation"):
+                        with self.requests_lock:
+                            key=request["operation"]
+                            if self.decisions.get(key,(0,))[0]>time.monotonic():
+                                raise ValueError("Review cancelled or already completed.")
+                            self.settle_review(key)
                     return True
 
                 prompt=self.permission(w,action,changes,update)
@@ -621,7 +670,11 @@ class Panel:
                             if not service.ownership(self.state,w.api):
                                 raise ValueError("Unload the externally managed model first")
                             service.action(w,"free")
-                    control.save(self.state, revision, action, changes)
+                    current()
+                    saved=control.save(self.state,revision,action,changes)
+                    if embedded and request.get("operation"):
+                        with self.requests_lock:
+                            self.settle_review(request["operation"],saved)
                     outcomes.notice(self.state,"Changed "+action,project=control.project_id(changes["path"])
                                     if changes.get("path") else None)
                     result = "Saved. New requests use these settings."
@@ -630,6 +683,9 @@ class Panel:
                             result = dict(saved=True,release=service.action(self.worker()[0],"free"))
                         except (ValueError,OSError) as exc:
                             result = dict(saved=True,release_error=str(exc))
+                    # A slow inventory refresh must not obscure a successful commit.
+                    if request.get("receipt") is True:
+                        return dict(saved_revision=saved,result=result)
                 elif action=="tray":
                     if changes.get("enabled") is True:
                         result=shortcuts.tray(self.state,True)
@@ -658,7 +714,7 @@ class Panel:
             raise
 
 
-def browser(panel, cwd=None, *, block=False, launch=webbrowser.open):
+def browser(panel, cwd=None, *, block=False, launch=webbrowser.open, landing=None):
     if getattr(panel, "browser_thread", None) and panel.browser_thread.is_alive():
         panel.browser_stop.set()
     closed = threading.Event()
@@ -740,6 +796,8 @@ def browser(panel, cwd=None, *, block=False, launch=webbrowser.open):
                         pending[ticket]=(time.monotonic()+180,request,prompt)
                         raise ReviewRequired(dict(ticket=ticket,message=prompt))
                     result=panel.perform(request,cwd,authorize=propose)
+                    if request.get("action")=="refresh" and landing in TABS:
+                        result["landing"]=landing
             except ReviewRequired as exc:
                 result=dict(confirmation=exc.args[0])
             except json.JSONDecodeError:

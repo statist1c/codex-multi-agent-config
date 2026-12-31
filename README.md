@@ -1,6 +1,6 @@
 # Codex Local Accelerator · Smart Hybrid
 
-**[2.6.0 stable](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.6.0)** · [Recommended settings, installation and recovery](docs/stable-25.md) · [Code signing](docs/signing.md) · [Privacy](docs/signing.md#privacy-policy)
+**[2.6.1 stable](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.6.1)** · [Recommended settings, installation and recovery](docs/stable-25.md) · [Code signing](docs/signing.md) · [Privacy](docs/signing.md#privacy-policy)
 
 **Actual Codex subscription savings remain unproven.** Monitor real project work in Statistics. Feature development is frozen after 2.5.0. Further changes will focus on demonstrated inefficiencies, bug fixes and real-world usage statistics.
 
@@ -15,7 +15,11 @@ ChatGPT login and existing MCP servers. No WSL or paid API key is required.
 
 [Bounded reads and search](docs/stable-25.md#bounded-reads-and-search) · [Confirmation guide](docs/stable-25.md#reviewing-changes) · Review permissions and maintenance actions in the dashboard or through Codex. The guide lists the remaining Windows prompts.
 
-### What changed in 2.6.0
+### What changed in 2.6.1
+
+Safe, deterministic checks can run during inference. Competing work waits within its deadline and can be cancelled. A read-only project keeps its existing permissions. When an embedded review stalls, cancel it and select **Open private browser**. Review the saved state there before submitting a fresh change.
+
+### Delegation in 2.6
 
 New chats with managed routing can send the original objective and approved project directory straight to local analysis. Local discovery uses bounded lexical search. A separate readiness call, routing recommendation and success report are unnecessary. For edits, specify exact paths and an approved verification method. The host still controls tool selection and approvals.
 
@@ -23,7 +27,7 @@ The dashboard combines download and installer review under **Update to [version]
 
 ## Windows 11 · install the unified release
 
-[Download Setup 2.6.0 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.6.0/CodexLocalAccelerator-Setup-2.6.0-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.6.0) · [Installation, Linux and recovery](docs/stable-25.md)
+[Download Setup 2.6.1 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.6.1/CodexLocalAccelerator-Setup-2.6.1-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.6.1) · [Installation, Linux and recovery](docs/stable-25.md)
 
 1. Use a current Codex Desktop or CLI with `codex plugin`, [Python 3.11+](https://www.python.org/downloads/windows/) on PATH and [Ollama](https://ollama.com/download/windows). Keep your existing Codex login. Git is optional for Setup.
 2. Check the EXE against `SHA256SUMS.txt` with `Get-FileHash`. This community release is **unsigned**. Review the release source before running it. Leave Windows protections on.
@@ -307,8 +311,10 @@ Restart Codex after changes.
   same host to diagnostics and benchmarks or let them read the stored value.
 - `-TimeoutSec` caps each task at 1–3600 seconds. A call may request less.
   MCP allows 60 extra seconds for preflight, metrics and cleanup. Read-only
-  calls can use 1–8 slots. A writer must reserve every slot. Busy calls fail
-  promptly. Use the same model for parallel reads to avoid VRAM churn.
+  inference uses the configured worker limit. Keep one worker for Maximum
+  Savings. File checks use separate CPU slots. Writes and executable checks
+  require exclusive access. Contended work waits up to 60 seconds per
+  admission step within the task deadline. See [scheduling](docs/stable-25.md#scheduling-and-project-permissions).
 - On compatible PCs prefer explicit `-WindowsSandbox mxc`. The current
   [Windows sandbox guide](https://learn.chatgpt.com/docs/windows/windows-sandbox)
   includes a compatibility probe. MXC fails closed if unavailable. The legacy

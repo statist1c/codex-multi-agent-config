@@ -79,7 +79,7 @@ Smart Hybrid uses deterministic inspection for exact work and local inference fo
 
 Try **Use inspect_workspace to count errors in the approved log. Then use one local worker to explain the top two patterns. Check its evidence.** Prefer short summaries to resending whole files. For edits specify exact relative expected_files and an approved check. Local proposals are isolated. Review applied and withheld changes and any partial publication. Multi-file publication remains sequential. A passed check has only its stated scope. Never retry a write blindly.
 
-The 2.4 advisory interface described in earlier versions has been retired. See [current routing](stable-25.md#delegation-in-260).
+The 2.4 advisory interface described in earlier versions has been retired. See [current routing](stable-25.md#delegation-in-26).
 
 Record an actual review with `record_local_outcome` using the returned delegation ID and cwd. Choose accepted, corrected or rejected. A separate escalated outcome marks a real handoff once. Use the legacy escalation tool only when no ID is available. Missing reviews remain unknown. Completion alone supplies no acceptance signal. Local input, output and cached input come from reported CLI usage. Cached input can be a subset of input. Missing counters remain unknown. No quota conversion is available.
 

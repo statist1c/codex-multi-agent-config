@@ -326,8 +326,10 @@ class Protocol(Base):
         worker = Worker(self.state, self.settings)
         bridge = Server(worker)
         done = threading.Event()
+        started = threading.Event()
 
         def run(args, stop):
+            started.set()
             stop.wait(3)
             done.set()
             return {"status": "cancelled"}
@@ -336,6 +338,7 @@ class Protocol(Base):
             bridge.handle({"jsonrpc": "2.0", "method": "tools/call", "id": 5,
                            "params": {"_meta": {VERSION_KEY: MODERN},
                                       "name": "delegate_ollama_agent", "arguments": {"task": "x"}}})
+            self.assertTrue(started.wait(2))
             status = bridge.call("worker_status", {}, None)["structuredContent"]
             self.assertEqual(status["running"][0]["request_id"], 5)
             bridge.handle({"jsonrpc": "2.0", "method": "notifications/cancelled",

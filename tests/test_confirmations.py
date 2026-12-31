@@ -69,6 +69,50 @@ class Host(Fixture):
             self.call(args,name=name,**decision)
         self.assertEqual(control.load(self.state)[0]["theme"],"light")
 
+    def test_withdrawn_review_ignores_late_host_accept_and_persists_fresh_decision(self):
+        path=self.root/"project"
+        path.mkdir()
+        self.save("add",path=str(path))
+        key="accelerator_panel_action"
+        req=dict(ui=self.ui.ui_key,revision=control.load(self.state)[1],action="project",
+                 operation="first",receipt=True,changes=dict(path=str(path),write=True,
+                     enabled=True,profiles=["unittest"],overrides={},profile_mode="manual"))
+        args=dict(request=json.dumps(req))
+        decision=self.propose(args,key)
+        withdraw=dict(request=json.dumps(dict(action="dismiss-review",operation="first",ui=self.ui.ui_key)))
+        self.call(withdraw,name=key)
+        self.assertRaisesRegex(ValueError,"closed",self.call,args,name=key,**decision)
+        self.assertFalse(control.load(self.state)[0]["allow_write"])
+        req["operation"]="second"
+        args=dict(request=json.dumps(req))
+        with patch.object(self.ui,"snapshot",side_effect=AssertionError):
+            receipt=self.call(args,name=key,**self.propose(args,key))["_meta"]["dashboard"]
+        values,revision=control.load(self.state)
+        self.assertEqual(receipt["saved_revision"],revision)
+        self.assertTrue(values["allow_write"])
+        self.assertEqual(values["profiles"][str(path)],["unittest"])
+        self.assertRaisesRegex(ValueError,"closed",self.call,args,name=key)
+        with patch.object(self.ui,"snapshot",return_value=dict(revision=revision)):
+            poll=self.ui.perform(dict(action="poll",waiting="second",revision=req["revision"],tab="Projects"))
+        self.assertEqual(poll["saved_revision"],revision)
+
+    def test_poll_can_withdraw_when_host_drops_cancel(self):
+        name="accelerator_panel_action"
+        req=dict(ui=self.ui.ui_key,revision="new",operation="ignored",action="settings",changes={"theme":"dark"})
+        args=dict(request=json.dumps(req))
+        decision=self.propose(args,name)
+        poll=dict(action="poll",waiting="ignored",withdraw=True,tab="Settings",ui=self.ui.ui_key)
+        with patch.object(self.ui,"snapshot",return_value={}):
+            self.ui.perform(poll,embedded=True)
+        self.assertRaisesRegex(ValueError,"closed",self.call,args,name=name,**decision)
+        self.assertEqual(control.load(self.state)[1],"new")
+
+    def test_no_save_receipt_when_write_did_not_persist(self):
+        req=dict(action="settings",changes={"theme":"dark"},receipt=True,revision="new")
+        with patch.object(control,"transaction"):
+            self.assertRaisesRegex(ValueError,"verify",self.ui.perform,req,authorize=lambda *a:None)
+        self.assertEqual(control.load(self.state)[1],"new")
+
     def test_project_grant_requires_host_and_exact_scope(self):
         path=self.root/"project"
         path.mkdir()

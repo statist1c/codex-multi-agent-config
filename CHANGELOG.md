@@ -1,3 +1,10 @@
+# Codex Local Accelerator 2.6.1 · Stable
+
+- Run safe local file checks alongside a single inference worker. Wait for temporarily occupied slots, support cancellation and distinguish contention from RAM or VRAM pressure.
+- Check project capabilities early and retain useful read-only results. Writes and executable checks remain restricted.
+- Add a shared, time-limited review flow for protected dashboard actions. Cancel unanswered requests, check saved values and use the private browser fallback when necessary. The fallback transfers no approval.
+- Keep the existing model, routing policy, project grants, statistics and authentication. Actual cloud and subscription savings remain unproven.
+
 # Codex Local Accelerator 2.6.0 · Stable
 
 - Delegate substantial objectives directly with local evidence discovery, scoped implementation and approved checks. Remove routine routing, readiness and feedback calls from the managed instructions.

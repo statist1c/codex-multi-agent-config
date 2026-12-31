@@ -240,8 +240,8 @@ def stop(worker):
     return "Stopped. Automatic startup suspended until Start Server."
 
 
-def action(worker, name):
-    with worker_slot(worker.state, 8, True):
+def action(worker, name, *, cancel=None, deadline=None):
+    with worker_slot(worker.state,8,True,stop=cancel,deadline=deadline):
         worker.current()
         if name in ("load","auto","benchmark"):
             from control import admission

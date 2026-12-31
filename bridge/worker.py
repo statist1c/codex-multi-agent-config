@@ -19,7 +19,7 @@ import time
 from local import (DEFAULT_CONTEXT, DEFAULT_HOST, DEFAULT_MODEL, Ollama, hardware,
                    integer, model_id, pressure, sample_hardware, statistics, estimate, vocabulary)
 from projects import available, registry, workspace
-from runtime import WINDOWS, codex_binary, run_tree, worker_slot
+from runtime import WINDOWS, SlotTimeout, codex_binary, run_tree, worker_slot
 
 
 CATEGORIES = ["general", "explore", "coding", "tests", "docs", "translation", "logs", "android", "windows", "python", "mgu"]
@@ -257,11 +257,13 @@ class Worker:
                 if (not self.values.get("enabled", True)
                         or not control.controls(self.values, root).get("enabled", True)):
                     raise control.Denied("Local acceleration disabled")
-                if write and not writable:
-                    raise control.Denied("Sandbox unavailable for this project")
                 if any(checks.blocked(p) for p in cwd.relative_to(root).parts):
                     raise control.Denied("Restricted working directory")
-                return workspace(root, cwd)
+                resolved=workspace(root,cwd)
+                if write and not writable:
+                    raise control.Denied("Project is read-only. Local writes require separate approval in Projects → "
+                                         "Permissions and overrides. No edits made. Keep existing read-only evidence.")
+                return resolved
         raise control.Denied("Outside trusted workspaces")
 
     def current(self):
@@ -274,11 +276,11 @@ class Worker:
             if not current.exists() or control.unpack(json.loads(current.read_bytes())) != self.settings:
                 raise ValueError("Bridge settings changed. Restart the MCP server.")
 
-    def inspect(self, args, stop):
+    def inspect(self, args, stop, *, deadline=float("inf")):
         started = time.monotonic()
         result = None
         try:
-            result = self._inspect(args, stop)
+            result = self._inspect(args, stop, deadline)
             checks.checkpoint(stop,float("inf"))
             self.current()
             return result
@@ -290,10 +292,14 @@ class Worker:
                         "project": self.project, "operation": op, "inference_started":False, "seconds": round(time.monotonic()-started, 3),
                         "passed": result is not None and result.get("passed", True)})
 
-    def _inspect(self, args, stop):
+    def _inspect(self, args, stop, deadline=float("inf")):
         if not self.tools or os.getenv("OLLAMA_BRIDGE_WORKER"):
             raise control.Denied("Local tools unavailable")
-        with worker_slot(self.state, 8 if args["operation"] == "profile" else self.limit, args["operation"] == "profile"):
+        op=args["operation"]
+        cpu=op in checks.CPU_OPS
+        deadline=min(deadline,time.monotonic()+(self.timeout if op in ("profile","tests","search") else min(self.timeout,60)))
+        self.directory(args)
+        with worker_slot(self.state,self.limit,not cpu,cpu=cpu,stop=stop,deadline=deadline):
             self.current()
             cwd = self.directory(args)
             if args["operation"] == "evidence":
@@ -303,8 +309,7 @@ class Worker:
                         raise ValueError("Evidence expired or unavailable")
                     start = integer(args.get("offset", 0), 0, 100000)
                     return {"items": entry[2][start:start+10], "total": len(entry[2])}
-            seconds=self.timeout if args["operation"] in ("profile","tests","search") else min(self.timeout,60)
-            return checks.inspect(self,cwd,args,stop,time.monotonic()+seconds)
+            return checks.inspect(self,cwd,args,stop,deadline)
 
     def health(self):
         limits = {}
@@ -340,7 +345,7 @@ class Worker:
             if isinstance(exc,InterruptedError):
                 status,report="cancelled","Worker cancelled"
             elif isinstance(exc,TimeoutError):
-                status,report="timeout","Worker timed out"
+                status,report="timeout",str(exc) if isinstance(exc,SlotTimeout) else "Worker timed out"
             elif isinstance(exc,checks.SourceIssue):
                 metrics["input_rejected"]=True
                 report=str(exc)
@@ -446,12 +451,12 @@ class Worker:
             raise ValueError("Input too large. Task exceeds 65536 characters." if isinstance(task,str) and len(task)>65536
                              else "Expected a non-empty task")
         sandbox = args.get("sandbox", "read-only")
-        if sandbox != "read-only" and not (self.write and sandbox == "workspace-write"):
-            raise control.Denied("Sandbox unavailable. Writes require installer opt-in.")
+        if sandbox not in ("read-only","workspace-write"):
+            raise control.Denied("Sandbox mode not supported")
         if sandbox == "workspace-write" and not Path(args.get("cwd") or ".").is_absolute():
-            raise ValueError("An explicit absolute cwd is required for edits")
+            raise ValueError("Sandbox edits require an explicit absolute cwd")
         model = model_id(args.get("model", self.model))
-        deadline = start + integer(args.get("timeout_sec", self.timeout), 1, self.timeout)
+        deadline = min(args.get("_deadline",float("inf")),start + integer(args.get("timeout_sec", self.timeout), 1, self.timeout))
         cwd = self.directory(args)
         metrics.update(_model=model, _cwd=cwd, _paths={})
         direct="source_files" in args
@@ -537,14 +542,14 @@ class Worker:
         metrics.update(category=category, reasoning=effort, context=context, retries=0,
                        verification=verify, cache_hit=False)
         metrics.update(model=model)
-        self.live.stage("Admitting")
+        self.live.stage("Waiting for worker")
         checks.checkpoint(cancel,deadline)
         if self.values.get("auto_start"):
             import service
             self.current()
             if not service.online(self.api):
-                service.action(self, "auto")
-        with worker_slot(self.state, 8 if write else self.limit, write) as held:
+                service.action(self,"auto",cancel=cancel,deadline=deadline)
+        with worker_slot(self.state,self.limit,write,stop=cancel,deadline=deadline) as held:
             self.current()
             checks.checkpoint(cancel, deadline)
             if direct:
@@ -621,7 +626,7 @@ class Worker:
                 raise ValueError("Selected alternate is no longer warm")
             if not metrics["warm"]:
                 # Changing allocation must not evict another in-flight reader.
-                guard = contextlib.nullcontext() if write else worker_slot(self.state, 8, True, held)
+                guard = contextlib.nullcontext() if write else worker_slot(self.state,8,True,held,stop=cancel,deadline=deadline)
                 with guard:
                     before = time.monotonic()
                     self.live.stage("Loading model")

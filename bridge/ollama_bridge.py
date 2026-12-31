@@ -22,6 +22,7 @@ import profiles
 import checks
 from local import statistics
 from worker import Worker, CATEGORIES
+from runtime import SlotTimeout, worker_slot
 
 INFO = {"name": "ollama-bridge", "version": control.VERSIONS["bridge"],
         "icons":[{"mimeType":"image/svg+xml","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTYiIGZpbGw9IiMwODc5NjgiLz48cGF0aCBkPSJNMTIgMThsMTQgMTQtMTQgMTRNMjkgMThsMTQgMTQtMTQgMTQiIHN0cm9rZT0id2hpdGUiIGZpbGw9Im5vbmUiIHN0cm9rZS13aWR0aD0iNiIvPjxwYXRoIHN0cm9rZT0iI2JhZmY4OSIgc3Ryb2tlLXdpZHRoPSI1IiBkPSJNNDAgNDdoMTMiLz48L3N2Zz4="}]}
@@ -143,7 +144,8 @@ class Server:
             action["_meta"] = {"ui": {"visibility": ["app"]}}
             status = tool("get_accelerator_status", "Check local availability and policy. Pass absolute cwd.", optional)
             status["annotations"] = {"readOnlyHint": True}
-            launch = tool("open_local_panel", "Open a private local browser panel on user request.", optional)
+            launch = tool("open_local_panel", "Open a private local browser panel on user request.",
+                          {**optional,"tab":{"type":"string","enum":list(panel.TABS)}})
             feedback = tool("record_local_outcome", "Optional review or escalation by ID. No automatic acceptance.",
                           {**optional, "delegation_id":{"type":"string","maxLength":32},
                            "outcome":{"type":"string","enum":["accepted","corrected","rejected","escalated"]},
@@ -263,7 +265,7 @@ class Server:
             if name == "get_accelerator_status":
                 return tool_result(ctl.status(cwd))
             if name == "open_local_panel":
-                panel.browser(ctl, cwd)
+                panel.browser(ctl,cwd,landing=args.get("tab"))
                 return tool_result({"opened": True, "expires_minutes": 30})
             if name in ("open_accelerator_dashboard", "accelerator_panel_action"):
                 request = json.loads(args.get("request", "{}"))
@@ -280,9 +282,9 @@ class Server:
                 worker.current()
                 if not cwd or not Path(cwd).is_absolute():
                     raise ValueError("Provide the approved absolute cwd")
+                worker = worker.for_request(args)
                 if args.get("sandbox") == "workspace-write" and not args.get("expected_files"):
                     raise ValueError("List every expected file for a local edit")
-                worker = worker.for_request(args)
                 if name == "record_local_outcome":
                     result=outcomes.feedback(worker.state,worker.project,args["delegation_id"],
                                              args["outcome"],args.get("reason","unknown"))
@@ -292,14 +294,30 @@ class Server:
                 if (args.get("operation") == "tests" or args.get("verify") == "tests") and (
                         "unittest" not in worker.profiles.get(str(Path(cwd)), [])):
                     raise control.Denied("Approve unittest for this exact project root first")
+        if name in ("inspect_workspace",DELEGATE):
+            if name==DELEGATE:
+                control.admission(worker.values)
+            elif args.get("operation")=="profile" and args.get("profile") not in worker.profiles.get(str(args.get("cwd")),[]):
+                raise control.Denied("Profile not approved for this project root")
+            budget=min(worker.timeout,args.get("timeout_sec",worker.timeout))
+            deadline=time.monotonic()+budget
+            cpu=args.get("operation") in checks.CPU_OPS
+            with worker_slot(worker.state,8,False,prefix="task",cpu=cpu,stop=stop,deadline=deadline):
+                if name==DELEGATE:
+                    data=worker.execute(dict(args,_deadline=deadline),stop)
+                else:
+                    data=worker.inspect(args,stop,deadline=deadline)
         if name == "inspect_workspace":
-            data = worker.inspect(args, stop)
             return tool_result(data, data.get("passed") is False)
         if name == DELEGATE:
-            data = worker.execute(args, stop)
             if data.get("metrics",{}).get("denied") or data.get("metrics",{}).get("input_rejected"):
                 data["status"]="rejected"
             if self.controller:
+                # Make a useful analysis self-contained even when edits are unavailable.
+                # A denied write is never reissued as a different operation.
+                if (args.get("sandbox","read-only")=="read-only" and
+                        not worker.projects.get(worker.request_root,False)):
+                    data["access"]="Read only. Edits require separate project approval."
                 # Keep warnings and file evidence here. Detailed counters stay in statistics.
                 data["metrics"]={k:v for k,v in data.get("metrics",{}).items() if k in (
                     "route","seconds","inference_started","failure_kind","input_rejected","skipped_sources","incomplete_evidence","verified","verification","retries","input_tokens","output_tokens","cached_input_tokens",
@@ -331,11 +349,7 @@ class Server:
 
     def dispatch(self, key, name, args, modern, stop, meta=None, review=None):
         try:
-            if name in WORK:
-                from runtime import worker_slot
-                with worker_slot(self.worker.state, 8, False, prefix="task"):
-                    result = self.call(name, args, stop)
-            elif review is not None:
+            if review is not None:
                 result = self.call(name,args,stop,self.host_review(name,args,modern,review))
             else:
                 result = self.call(name, args, stop)
@@ -343,6 +357,9 @@ class Server:
             result = exc.args[0]
         except InterruptedError:
             result = tool_result({"error":"Operation cancelled","status":"cancelled"},True)
+        except SlotTimeout as exc:
+            result=tool_result({"status":"timeout","failure_kind":"worker_contention","error":str(exc),
+                                "metrics":{"inference_started":False}},True)
         except TimeoutError:
             result = tool_result({"error":"Operation timed out","status":"timeout"},True)
         except control.Denied as exc:
@@ -446,8 +463,13 @@ class Server:
         with self.lock:
             if key in self.pending:
                 return self.error(key, -32600, "Duplicate request ID")
-            if len(self.pending) >= self.worker.limit + 8:
-                return self.send(key, tool_result({"error": "Busy"}, True), modern=modern)
+            # Leave room for cancellation, dashboard work and deterministic checks
+            # even if every available inference position has a waiting request.
+            def group(method):
+                return method if method in WORK else "admin"
+            if sum(group(v[2])==group(name) for v in self.pending.values()) >= 8+self.worker.limit:
+                return self.send(key,tool_result({"error":"Local request queue full","status":"failed",
+                    "failure_kind":"worker_contention","metrics":{"inference_started":False}},True),modern=modern)
             stop = threading.Event()
             self.pending[key] = (stop, time.monotonic(), name)
             review=params if name in (native.UPDATE,"accelerator_panel_action") else None

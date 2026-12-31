@@ -231,11 +231,12 @@ class Integration(unittest.TestCase):
             (bundle/"model.onnx").write_bytes(b"model")
             (bundle/"vocab.txt").write_bytes(b"vocab")
             (bundle/"lib"/"module.py").write_text("raise AssertionError()")
-            state=base/"home"/"bridge"
+            state=base/"home"/manage.STATE
             state.mkdir(parents=True)
             with patch.object(retrieval,"MODEL",digest(b"model")),patch.object(retrieval,"VOCAB",digest(b"vocab")):
                 retrieval.install_bundle(state,"new",str(bundle))
                 values,rev=control.load(state)
+                self.assertEqual(values["aux_path"],str(state/"openvino"))
                 self.assertEqual(values["aux_device"],"off")
                 other=state/"openvino"/"lib"/"unowned"
                 other.touch()

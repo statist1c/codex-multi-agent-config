@@ -5,6 +5,7 @@ import ctypes
 import os
 from pathlib import Path
 import signal
+import secrets
 import subprocess
 import sys
 import time
@@ -78,24 +79,97 @@ def lease(path):
         yield
 
 
+class SlotTimeout(TimeoutError):
+    """No execution started while awaiting capacity."""
+
+
+def _reserve(stack,state,prefix,limit,write,held,cpu):
+    # A writer takes every inference and CPU lease, or releases the entire set.
+    if write:
+        for i in range(8):
+            if i!=held:
+                try:
+                    stack.enter_context(lease(state/f"{prefix}-{i}.lock"))
+                except BlockingIOError:
+                    # Two existing inference owners must never wait for each other.
+                    if held is not None:
+                        raise ValueError("Model allocation busy with another inference") from None
+                    raise
+        for i in range(4):
+            stack.enter_context(lease(state/f"cpu-{prefix}-{i}.lock"))
+        return held
+    for i in range(4 if cpu else limit):
+        try:
+            stack.enter_context(lease(state/f"{'cpu-'+prefix if cpu else prefix}-{i}.lock"))
+            return i
+        except BlockingIOError:
+            continue
+    raise BlockingIOError()
+
+
+def _ahead(state,prefix,ticket,kind):
+    # A ticket counts only while its owner holds a kernel lock. Ignore crashed
+    # processes. Independent CPU readers may pass a waiting inference, never a writer.
+    for path in state.glob(f"wait-{prefix}-*.lock"):
+        other=path.stem.rsplit("-",1)[-1]
+        if path==ticket or (ticket and path.name>ticket.name and other!="upgrade"):
+            continue
+        if kind=="upgrade" and other!="upgrade":
+            continue
+        if kind in ("cpu","model") and other in ("cpu","model") and kind!=other:
+            continue
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            with lease(path):
+                pass
+        except BlockingIOError:
+            return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
 @contextlib.contextmanager
-def worker_slot(state, limit, write, held=None, *, prefix="worker"):
-    # All servers using this install share slots. Writers reserve every slot.
-    with contextlib.ExitStack() as stack:
-        for index in range(limit):
-            if index == held:
-                continue
-            try:
-                stack.enter_context(lease(state / f"{prefix}-{index}.lock"))
-            except BlockingIOError:
-                if write:
-                    raise ValueError("Workspace busy, retry when workers finish") from None
-                continue
-            if not write:
-                break
-        else:
-            if not write:
-                raise ValueError("All local worker slots are busy")
+def worker_slot(state, limit, write, held=None, *, prefix="worker", cpu=False, stop=None, deadline=None):
+    """Bounded admission across bridge processes. Never repeat the caller's work."""
+    if cpu and write:
+        raise ValueError("Invalid CPU lease")
+    kind="upgrade" if held is not None else "write" if write else "cpu" if cpu else "model"
+    end=min(deadline,time.monotonic()+60) if deadline is not None else None
+    ticket=None
+    with contextlib.ExitStack() as slots:
+        with contextlib.ExitStack() as queue:
+            while True:
+                if stop is not None and stop.is_set():
+                    raise InterruptedError()
+                if end is not None and time.monotonic()>=end:
+                    raise SlotTimeout("Local workers are still busy. The bounded wait expired before execution.")
+                try:
+                    with lease(state/f"admit-{prefix}.lock"):
+                        try:
+                            if _ahead(state,prefix,ticket,kind):
+                                raise BlockingIOError()
+                            index=_reserve(slots,state,prefix,limit,write,held,cpu)
+                            queue.close()
+                            break
+                        except BlockingIOError:
+                            slots.close()
+                            if end is None:
+                                raise ValueError("Workspace busy, retry when workers finish") from None
+                            if ticket is None:
+                                ticket=state/f"wait-{prefix}-{time.monotonic_ns():020}-{secrets.token_hex(8)}-{kind}.lock"
+                                def cleanup():
+                                    with contextlib.suppress(OSError):
+                                        ticket.unlink(missing_ok=True)
+                                queue.callback(cleanup)
+                                queue.enter_context(lease(ticket))
+                except BlockingIOError:
+                    if end is None:
+                        raise ValueError("Workspace busy, retry when workers finish") from None
+                time.sleep(min(.05,max(0,end-time.monotonic())))
+        if stop is not None and stop.is_set():
+            raise InterruptedError()
         yield index
 
 

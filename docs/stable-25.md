@@ -1,12 +1,13 @@
-# Codex Local Accelerator 2.6.0
+# Codex Local Accelerator 2.6.1
 
-[Official release](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.6.0) · [SHA-256 checksums](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.6.0/SHA256SUMS.txt) · [Signing and privacy](signing.md)
+[Official release](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.6.1) · [SHA-256 checksums](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.6.1/SHA256SUMS.txt) · [Signing and privacy](signing.md)
 
 **Actual Codex subscription savings remain unproven.** Use normal project work to monitor useful results, uncached input, output, primary requests, errors and corrections. Compare similar tasks over time. Token share, local processing time and delegation counts cannot be converted into a subscription percentage. Small tasks can cost more to coordinate than to solve directly.
 
 ## Reviewing changes
 
 - **Browser dashboard** · Check the paths, settings and proposed access, then choose **Confirm** or **Cancel**. Cancel keeps pending edits. Checking a folder identity or inspecting manifests grants no access. The subsequent grant specifies read access, writes and saved test profiles. Disabled, stale or unavailable profiles remain subject to the existing execution checks.
+- **Waiting for review** · If the host shows no prompt, use **Cancel request** or **Open private browser**. Close any outstanding prompt without approving it. If the host cannot open a browser, use **Start → Codex Local Accelerator**. Check saved values in the relevant tab, then submit and review a fresh request if necessary. The handoff transfers neither approval nor unsaved edits. Cancelling a wait cannot undo a change already committed. Ordinary embedded changes allow 25 seconds, download approval 20 seconds and installer verification and review 90 seconds.
 - **Embedded dashboard and plugin preferences** · On compatible hosts Codex presents the [MCP confirmation form](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation). Select **Confirm** and submit it, or cancel. Codex controls the wording and appearance of host buttons. The bridge checks the one-use decision against the operation, scope and revision. A panel token or an app-supplied confirmation flag cannot approve a change.
 - **Local browser security** · Use a current browser such as Edge. Review tickets expire after three minutes and are consumed once. The existing private loopback session also requires a same-origin, user-activated form navigation. A browser without the required Fetch Metadata headers cannot complete a protected change. Reopen the dashboard in a supported browser. Keep the session link private. These checks protect the browser flow and cannot establish the identity of arbitrary local programs.
 - **Windows tray and Setup** · Use the tray submenu for disruptive actions. Permanent data deletion has its own review page inside Uninstall. Cancel returns to the choices. Normal uninstall keeps settings and statistics.
@@ -27,7 +28,15 @@
 
 These are recommendations. Existing preferences and project overrides take precedence. Review overrides if a folder behaves differently. Grant only the intended root, with read access first. Writes and executable tests require separate authorization. Never approve a whole server just to avoid reviewing an edit.
 
-## Delegation in 2.6.0
+## Scheduling and project permissions
+
+Keep one inference worker. Up to four bounded CPU reads can run alongside generation for search, syntax, comparisons, log summaries, structured file parsing, saved evidence and permission checks. Tests, Git, command checks, contextual retrieval, local writes and model changes retain exclusive access.
+
+When a required slot is occupied, the request waits for up to 60 seconds per admission step within the original timeout. A queued writer takes priority over later reads. Cancellation stops queued work. The queue repeats lock acquisition only. A worker contention timeout is reported as worker_contention. RAM and VRAM pressure remain resource_pressure.
+
+A successful analysis can flag a read-only project. Use its findings. A rejected edit leaves files and grants unchanged and does not trigger a retry. To change the grant yourself, go to **Projects → Permissions and overrides**, review the exact folder and allowed test profiles, and choose **Save Project**. Approve only the intended change. The bridge checks the saved settings and their ownership before returning a receipt.
+
+## Delegation in 2.6
 
 In a fresh chat with managed routing enabled, send the original objective and approved absolute working directory. Skip tasks that cost more to coordinate than to solve. Codex decides whether to use the tools. The bridge checks registration, settings, project permissions and availability on dispatch. No separate recommendation, status or routine feedback call is required.
 
@@ -71,14 +80,14 @@ Open **Maintenance → Check for Updates**. A one-time check needs approval if a
 
 The panel shows the current phase and any failure. A cancellation request can take until the current network read or verification finishes. **Ready to install** means the staged package was verified. **Installer opened** means setup still needs to finish. Reopen Codex afterwards to verify the installed version.
 
-If Desktop cannot show a confirmation form, use the private browser dashboard. On Windows choose **Start → Codex Local Accelerator**, then **Maintenance**. Use this path to upgrade an older panel stuck waiting for download approval. If the host times out, select **Refresh status** and inspect the result and any open installer before repeating an action. A timeout does not establish that the operation was cancelled. Close an outstanding confirmation without approving it before switching to the browser. Embedded download approval times out after 30 seconds. This timer is independent of the file transfer and local inference. If you leave the tab, select the same update again when ready to review.
+If Desktop cannot show a confirmation form, use the private browser dashboard. On Windows choose **Start → Codex Local Accelerator**, then **Maintenance**. Use this path to upgrade an older panel stuck waiting for download approval. If the host times out, select **Refresh status** and inspect the result and any open installer before repeating an action. A timeout does not establish that the operation was cancelled. Close an outstanding confirmation without approving it before switching to the browser. Embedded download approval times out after 20 seconds. This timer is independent of the file transfer and local inference. If you leave the tab, select the same update again when ready to review.
 
 ## Install, update and recover
 
 1. Use the same Windows account as Codex with Python 3.11+ including pythonw, Codex CLI and Ollama. Finish ongoing work. Back up your Codex home privately, keep the previous installer, exit the tray and close Codex normally.
-2. Open **Start → Codex Local Accelerator → Maintenance** and check for updates. Existing 2.5.0 through 2.5.5 installations can discover 2.6.0 on the stable channel. Download and review the verified package. Unsigned updates require manual approval. For manual installation, download Setup and SHA256SUMS.txt from the release. Compare `Get-FileHash -Algorithm SHA256 .\CodexLocalAccelerator-Setup-2.6.0-x64.exe` with its exact entry. Stop on mismatch. The checksum verifies file integrity. It cannot authenticate the publisher. Keep Windows protections enabled.
-3. Use **Download Update** then **Update Now** in 2.5.x, **Update to [version]** in 2.6.0, or run the verified installer. Retain the current settings. Restart Codex and open a fresh conversation. Confirm the plugin and bridge report 2.6.0. If an old client cached its catalogue, exit all Codex instances normally, run Setup with `/repair` and reopen. Keep unrelated plugin caches intact.
-4. For rollback to a previous unified installation, finish jobs and close the tray, dashboard and Codex. Run the installed 2.6.0 `Maintenance.exe /previous`. Reopen Codex and check settings, grants and statistics. Standard uninstall keeps settings and statistics. Setup and Uninstall use the same binary under different filenames. Keep their original names.
+2. Open **Start → Codex Local Accelerator → Maintenance** and check for updates. Existing 2.5.0 through 2.6.0 installations can discover 2.6.1 on the stable channel. Download and review the verified package. Unsigned updates require manual approval. For manual installation, download Setup and SHA256SUMS.txt from the release. Compare `Get-FileHash -Algorithm SHA256 .\CodexLocalAccelerator-Setup-2.6.1-x64.exe` with its exact entry. Stop on mismatch. The checksum verifies file integrity. It cannot authenticate the publisher. Keep Windows protections enabled.
+3. Use **Download Update** then **Update Now** in 2.5.x, **Update to [version]** in 2.6.x, or run the verified installer. Retain the current settings. Restart Codex and open a fresh conversation. Confirm the plugin and bridge report 2.6.1. If an old client cached its catalogue, exit all Codex instances normally, run Setup with `/repair` and reopen. Keep unrelated plugin caches intact.
+4. For rollback to a previous unified installation, finish jobs and close the tray, dashboard and Codex. Run the installed 2.6.1 `Maintenance.exe /previous`. Reopen Codex and check settings, grants and statistics. Standard uninstall keeps settings and statistics. Setup and Uninstall use the same binary under different filenames. Keep their original names.
 5. The plugin package requires the matching installed bridge. The portable ZIP contains the distribution sources. For Linux, extract the archive to a trusted location, install Python 3.11+ with a `python` command, Codex CLI and Ollama, then run `sh install-unified.sh`. Update with the verified Linux archive. Use `python unified.py repair` or `python unified.py uninstall` for maintenance.
 
 ## Reading reports

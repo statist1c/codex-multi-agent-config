@@ -16,8 +16,9 @@ import time
 from xml.etree import ElementTree
 
 from projects import plain
-from runtime import codex_binary, executable, run_tree
+from runtime import SlotTimeout, codex_binary, executable, run_tree
 
+CPU_OPS = frozenset(("search","compare","summary","logs","json","csv","xml","syntax","evidence","smoke"))
 OPS = ["context", "command", "search", "compare", "summary", "logs", "json", "csv", "xml", "syntax", "git", "tests", "evidence", "smoke", "profile"]
 LIMIT = 64 * 1024 * 1024
 SKIP = {".git", ".codex", ".ssh", ".aws", ".gnupg", ".venv", "node_modules", "__pycache__"}
@@ -180,6 +181,8 @@ def failure(error):
         return error.kind
     if isinstance(error,InterruptedError):
         return "cancelled"
+    if isinstance(error,SlotTimeout):
+        return "worker_contention"
     if isinstance(error,TimeoutError):
         return "timeout"
     if isinstance(error,PermissionError):
@@ -197,7 +200,8 @@ def failure(error):
         ("invalid_path",("path","relative project","directory","scope","source range")),
         ("unsupported_format",("format","binary","utf-8")),
         ("missing_evidence",("missing evidence","no matching indexed","empty source")),
-        ("resource_pressure",(" ram","vram","memory","cpu spill","busy","slot")),
+        ("worker_contention",("busy","worker slot")),
+        ("resource_pressure",(" ram","vram","memory","cpu spill")),
         ("insufficient_context",("context","output budget")),
         ("incomplete_generation",("generation","report","output limit","bounded response")),
         ("model_unavailable",("model","ollama")),

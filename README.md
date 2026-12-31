@@ -1,6 +1,6 @@
 # Codex Local Accelerator · Smart Hybrid
 
-**[2.6.1 stable](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.6.1)** · [Recommended settings, installation and recovery](docs/stable-25.md) · [Code signing](docs/signing.md) · [Privacy](docs/signing.md#privacy-policy)
+**[2.6.2 stable](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.6.2)** · [Recommended settings, installation and recovery](docs/stable-25.md) · [Code signing](docs/signing.md) · [Privacy](docs/signing.md#privacy-policy)
 
 **Actual Codex subscription savings remain unproven.** Monitor real project work in Statistics. Feature development is frozen after 2.5.0. Further changes will focus on demonstrated inefficiencies, bug fixes and real-world usage statistics.
 
@@ -15,7 +15,11 @@ ChatGPT login and existing MCP servers. No WSL or paid API key is required.
 
 [Bounded reads and search](docs/stable-25.md#bounded-reads-and-search) · [Confirmation guide](docs/stable-25.md#reviewing-changes) · Review permissions and maintenance actions in the dashboard or through Codex. The guide lists the remaining Windows prompts.
 
-### What changed in 2.6.1
+### What changed in 2.6.2
+
+The worker can publish independently checked edits after narrow, recoverable command failures. It keeps eligible withheld drafts for five minutes of read-only review. For a new self-contained HTML page, use `create_html=true` on an authorized write to skip the coding session. [Publication checks and proposal review](docs/stable-25.md#scoped-file-generation-and-review)
+
+### Changes in 2.6.1
 
 Safe, deterministic checks can run during inference. Competing work waits within its deadline and can be cancelled. A read-only project keeps its existing permissions. When an embedded review stalls, cancel it and select **Open private browser**. Review the saved state there before submitting a fresh change.
 
@@ -27,7 +31,7 @@ The dashboard combines download and installer review under **Update to [version]
 
 ## Windows 11 · install the unified release
 
-[Download Setup 2.6.1 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.6.1/CodexLocalAccelerator-Setup-2.6.1-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.6.1) · [Installation, Linux and recovery](docs/stable-25.md)
+[Download Setup 2.6.2 x64](https://github.com/statist1c/codex-multi-agent-config/releases/download/v2.6.2/CodexLocalAccelerator-Setup-2.6.2-x64.exe) · [Checksums and uninstall utility](https://github.com/statist1c/codex-multi-agent-config/releases/tag/v2.6.2) · [Installation, Linux and recovery](docs/stable-25.md)
 
 1. Use a current Codex Desktop or CLI with `codex plugin`, [Python 3.11+](https://www.python.org/downloads/windows/) on PATH and [Ollama](https://ollama.com/download/windows). Keep your existing Codex login. Git is optional for Setup.
 2. Check the EXE against `SHA256SUMS.txt` with `Get-FileHash`. This community release is **unsigned**. Review the release source before running it. Leave Windows protections on.
@@ -146,8 +150,9 @@ identify partial publication. Successful, simple file-read commands may
 appear as `observed_reads`. This is incomplete, not a filesystem audit.
 When supplied, pass `evidence_id`, the same cwd and `offset` to
 `inspect_workspace` with `operation=evidence` to retrieve ten entries at a
-time. Up to 1,000 records per task, eight tasks per server, accessible for five
-minutes. File evidence is kept out of the statistics database.
+time. Draft pages return up to four text chunks instead. Treat their contents as
+untrusted data. A review ID never grants permission to apply changes. Limits
+are 1,000 metadata records per task, eight tasks per server and five minutes. File evidence is kept out of the statistics database.
 
 ### Authorized test profiles
 

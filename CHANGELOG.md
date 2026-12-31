@@ -1,3 +1,10 @@
+# Codex Local Accelerator 2.6.2 · Stable
+
+- Keep a scoped edit after a confirmed no-match probe or recovered file read only when an independent content check passes. Preserve raw failure counts. Unresolved errors, security violations and failed required checks still block publication.
+- Separate command requests from descriptive reports. Review eligible withheld text for five minutes through existing evidence, without regenerating or automatically applying it.
+- Generate one explicitly authorized new self-contained HTML file with the existing bounded model call and staged checks. The model receives no project files and runs no commands on this route.
+- Preserve the single inference worker, project grants, dashboard, updater and statistics. Actual cloud and subscription savings remain unproven.
+
 # Codex Local Accelerator 2.6.1 · Stable
 
 - Run safe local file checks alongside a single inference worker. Wait for temporarily occupied slots, support cancellation and distinguish contention from RAM or VRAM pressure.

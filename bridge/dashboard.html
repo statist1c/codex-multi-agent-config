@@ -947,6 +947,6 @@ if(embedded){
   if(x.method==='ui/notifications/tool-result'&&!state&&!busy){try{const data=receive(x.params);if(!data.settings||dirty||busy||reviewing)return;if(!state&&tabs.includes(data.landing))tab=destination||data.landing;generation++;state=data;render();note('')}catch(e){note(e.message,true)}}
   else if(!x.method)pending.get(x.id)?.(x)
  });
- rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.6.1'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(init=>{navigate(init?.hostContext?.['openai/deepLink']?.url);parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')}).catch(e=>note(e.message+' Reopen the panel. '+fallback,true))
+ rpc('ui/initialize',{appInfo:{name:'Local Accelerator',version:'2.6.2'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(init=>{navigate(init?.hostContext?.['openai/deepLink']?.url);parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*')}).catch(e=>note(e.message+' Reopen the panel. '+fallback,true))
 }else run()
 </script></body></html>

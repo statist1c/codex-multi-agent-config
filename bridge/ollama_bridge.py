@@ -80,6 +80,8 @@ def catalog(worker):
               "cwd": {"type": "string"}, "model": {"type": "string", "default": worker.model},
               "sandbox": {"type": "string", "enum": modes, "default": "read-only"},
               "source_files": {"type":"array","items":{"type":"string","maxLength":240},"minItems":0,"maxItems":checks.MAX_FILES},
+              **({"create_html": {"type": "boolean", "description": "Use for one new self-contained HTML file. No shell or project inputs. Structure check only."}}
+                 if worker.tools and worker.write else {}),
               "expected_files": {"type": "array", "items": {"type": "string", "maxLength": 240},
                                  "minItems": 1, "maxItems": 64},
               "category": {"type": "string", "enum": CATEGORIES},
@@ -323,7 +325,8 @@ class Server:
                     "route","seconds","inference_started","failure_kind","input_rejected","skipped_sources","incomplete_evidence","verified","verification","retries","input_tokens","output_tokens","cached_input_tokens",
                     "tests","statistics_error","retrieval_warning","partial_index","report_truncated",
                     "context_warning","residency_warning","withheld","check_unavailable","failed_commands",
-                    "command_review","no_tracked_diff","partial_publication","exhausted","cache_hit",
+                    "harmless_commands","recovered_commands","unresolved_commands","commands_resolved",
+                    "security_violation","incomplete_execution","proposal_check","command_review","no_tracked_diff","partial_publication","exhausted","cache_hit",
                     "exit_code","retry_seconds","empty_report","discovered","verification_seconds")
                     and v is not None and (k not in ("cache_hit","retries","withheld","check_unavailable","report_truncated","partial_index") or v)}
                 data.pop("model",None)

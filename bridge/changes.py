@@ -1,6 +1,9 @@
 """Isolate proposed edits and publish only clean, permitted file changes."""
 
 import base64
+import checks
+from html.parser import HTMLParser
+import re
 import json
 import hashlib
 import os
@@ -207,7 +210,119 @@ def publish(cwd, stage, changed, before, after, stop, deadline, evidence, journa
             journal(applied)
 
 
-def propose(worker, cwd, scope, run, stop, deadline, evidence, syntax=None, verify=None, target=None):
+REVIEW_LIMIT = 65536
+
+
+def proposal_text(stage, rel, expected, stop, deadline, limit=REVIEW_LIMIT):
+    checks.development(rel)
+    info = checks.source(stage, rel, limit).stat()
+    text = "".join(checks.lines(stage, rel, info, stop, deadline, limit))
+    raw = text.encode("utf-8")
+    if len(raw) != info.st_size:
+        raw = b"\xef\xbb\xbf" + raw
+        text = "\ufeff" + text
+    if hashlib.sha256(raw).digest() != expected[0] or checks.sensitive(text, True):
+        raise ValueError("Unsafe or changed proposal")
+    return text
+
+
+def binding(worker, cwd, scope):
+    """Tie a review to this grant, directory chain and original file identities."""
+    worker.current()
+    worker.directory(dict(cwd=str(cwd), sandbox="workspace-write"))
+    identities = {}
+    for rel in scope:
+        for part in (*reversed(rel.parents), rel):
+            path = cwd / part
+            if os.path.lexists(path):
+                st = plain(path).stat()
+                identities[part] = (st.st_dev, st.st_ino, st.st_mode,
+                                    st.st_mtime_ns if part == rel else None,
+                                    st.st_ctime_ns if part == rel else None)
+    return worker.project, worker.values.get("revision"), identities
+
+
+def review_valid(worker, cwd, review, stop, deadline):
+    scope, original, snapshot, _ = review
+    return (binding(worker, cwd, scope) == original
+            and all(unchanged(cwd, p, snapshot, stop, deadline) for p in scope))
+
+
+def review_copy(worker, cwd, stage, scope, original, before, after, changed, stop, deadline):
+    # No disk cache, recovery journal or token that can apply this content.
+    remaining = REVIEW_LIMIT
+    parts = []
+    for rel in sorted(changed):
+        if rel not in after:
+            parts.append(dict(path=rel.as_posix(), deleted=True))
+            continue
+        text = proposal_text(stage, rel, after[rel], stop, deadline, remaining)
+        remaining -= len(text.encode("utf-8"))
+        for pos in range(0, max(1, len(text)), 2048):
+            parts.append(dict(path=rel.as_posix(), offset=pos, text=text[pos:pos+2048],
+                              sha256=after[rel][0].hex()))
+    review = (scope, original, {p: before[p] for p in scope if p in before}, parts)
+    if review_valid(worker, cwd, review, stop, deadline):
+        worker.review = review
+
+
+class Document(HTMLParser):
+    """Conservative structure check for complete, explicitly closed HTML. Never render it."""
+    void = set("area base br col embed hr img input link meta param source track wbr".split())
+
+    def __init__(self):
+        super().__init__()
+        self.stack = []
+        self.sections = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("html", "head", "body"):
+            if self.stack != ([] if tag == "html" else ["html"]):
+                raise ValueError("Invalid document section")
+            self.sections.append(tag)
+        elif len(self.stack) < 2:
+            raise ValueError("Missing document section")
+        if tag not in self.void:
+            self.stack.append(tag)
+
+    def handle_endtag(self, tag):
+        if not self.stack or self.stack.pop() != tag:
+            raise ValueError("Mismatched HTML")
+
+    def handle_startendtag(self, tag, attrs):
+        if tag not in self.void:
+            raise ValueError("Expected an explicit closing tag")
+        self.handle_starttag(tag, attrs)
+
+    def handle_data(self, data):
+        if len(self.stack) < 2 and data.strip():
+            raise ValueError("Unexpected text outside document sections")
+
+    def valid(self, text):
+        if (not re.match(r"(?i)<!doctype\s+html\s*>", text.lstrip("\ufeff \t\r\n"))
+                or not text.rstrip().lower().endswith("</html>") or "\ufffd" in text):
+            return False
+        self.feed(text.removeprefix("\ufeff"))
+        self.close()
+        return not self.stack and self.sections == ["html", "head", "body"]
+
+
+def stage_html(directory, name, text, turn):
+    path = directory / relative(name)
+    if turn.get("context_warning") or turn.get("report_truncated") or not text:
+        turn.update(verified=False, withheld=True)
+        return "Incomplete HTML generation.", turn
+    if len(text.encode("utf-8")) > REVIEW_LIMIT:
+        turn.update(verified=False, withheld=True)
+        return "HTML exceeds the 64 KiB limit.", turn
+    path.parent.mkdir(parents=True, exist_ok=True)
+    plain(path.parent)
+    with path.open("xb") as out:
+        out.write(text.encode("utf-8"))
+    return "Created one HTML document. Structure checked. Browser behavior untested.", turn
+
+
+def propose(worker, cwd, scope, run, stop, deadline, evidence, syntax=None, verify=None, target=None, create_html=False):
     allowed = {relative(p) for p in scope}
     initial = git_state(worker, cwd, stop, deadline)
     if initial is not None:
@@ -216,6 +331,10 @@ def propose(worker, cwd, scope, run, stop, deadline, evidence, syntax=None, veri
         if stage.is_relative_to(cwd):
             raise ValueError("Workspace contains staging directory")
         before = scan(cwd, stop, deadline, stage)
+        if create_html and (allowed & before.keys() or any(
+                p in (initial or {}) for rel in allowed for p in (rel, *rel.parents))):
+            raise ValueError("HTML creation requires a new file")
+        original = binding(worker, cwd, allowed) if allowed and len(allowed) <= 8 and worker.tools else None
         report, turn = run(stage)
         after = scan(stage, stop, deadline)
         changed = {p for p in before.keys() | after.keys() if before.get(p) != after.get(p)}
@@ -232,36 +351,70 @@ def propose(worker, cwd, scope, run, stop, deadline, evidence, syntax=None, veri
             evidence["unexpected"] = sorted(p.as_posix() for p in unexpected)
         if dirty:
             evidence["protected"] = sorted(p.as_posix() for p in dirty)
-        if (not report or turn.get("command_review") or turn.get("failed_commands") or turn.get("context_warning") or len(report) > 4096
-                or unexpected or dirty or len(changed) > 64 or not changed):
+        if (not report or unexpected or dirty or len(changed) > 64 or not changed
+                or turn.get("exit_code", 0) != 0 or any(turn.get(k) for k in (
+                    "security_violation", "incomplete_execution", "context_warning", "report_truncated",
+                    "invalid_report", "withheld"))):
             turn["withheld"] = True
             return report, turn
-        if verify in ("tests", "exact"):
-            try:
-                passed = (report == target if verify == "exact" else
-                          inspect(worker, stage, {"operation": "tests"}, stop, deadline)["passed"])
-            except (TimeoutError, InterruptedError):
-                raise
-            except (OSError, ValueError):
-                passed = False
-            if not passed or after != scan(stage, stop, deadline):
+
+        def withhold():
+            turn["withheld"] = True
+            if original:
+                try:
+                    if initial != git_state(worker, cwd, stop, deadline):
+                        return report, turn
+                    review_copy(worker, cwd, stage, allowed, original, before, after, changed, stop, deadline)
+                except (TimeoutError, InterruptedError):
+                    raise
+                except (ValueError, OSError):
+                    pass  # Only credential-screened, unchanged plain text can leave staging.
+            return report, turn
+
+        failures = turn.get("failed_commands", 0)
+        if (turn.get("command_review") or len(report) > 4096 or turn.get("verified") is False
+                or turn.get("unresolved_commands") or failures and (
+                    turn.get("exit_code") != 0 or not allowed or not worker.tools or
+                    failures != turn.get("harmless_commands", 0) + turn.get("recovered_commands", 0))):
+            return withhold()
+        single = next(iter(changed)) if len(changed) == 1 else None
+        new_html = (single is not None and single.suffix.lower() == ".html"
+                    and single not in before and allowed == changed)
+        try:
+            if create_html or new_html and failures:
+                if not new_html or not Document().valid(proposal_text(stage, single, after[single], stop, deadline)):
+                    raise ValueError("HTML structure check failed")
+                turn["proposal_check"] = "html"
+            elif failures and verify != "tests" and not (syntax and changed == {relative(syntax)}):
+                return withhold()
+            if verify == "exact" and report != target:
+                raise ValueError("Report mismatch")
+            if verify in ("tests", "git") or syntax:
+                # The isolated copy has no .git. Git checks the live baseline here, then
+                # checks the published diff again. It cannot certify untracked content.
+                folder = cwd if verify == "git" else stage
+                op = "syntax" if syntax else verify
+                if (syntax and relative(syntax) not in changed) or not inspect(
+                        worker, folder, {"operation": op, "path": syntax}, stop, deadline)["passed"]:
+                    raise ValueError("Verification failed")
+            if verify == "git":
+                for rel in sorted(changed & before.keys() & after.keys()):
+                    pair = (plain(cwd / rel), plain(stage / rel))
+                    if not sandbox_check(worker, cwd, "proposal_diff", stop, deadline, pair=pair)["passed"]:
+                        raise ValueError("Proposed diff failed Git checks")
+            if verify in ("tests", "exact", "syntax"):
+                turn["proposal_check"] = verify
+            if verify in ("tests", "exact") and after != scan(stage, stop, deadline):
                 turn.update(withheld=True, verified=False)
                 return report, turn
-            turn["proposal_check"] = verify
-        if syntax:
-            try:
-                passed = (relative(syntax) in changed and
-                          inspect(worker, stage, {"operation": "syntax", "path": syntax},
-                                  stop, deadline)["passed"])
-            except (TimeoutError, InterruptedError):
-                raise
-            except (OSError, ValueError):
-                passed = False
-            if not passed:
-                turn.update(withheld=True, verified=False)
-                return report, turn
-        if initial != git_state(worker, cwd, stop, deadline) or not all(
-                unchanged(cwd, p, before, stop, deadline) for p in changed):
+        except (TimeoutError, InterruptedError):
+            raise
+        except (OSError, ValueError):
+            turn["verified"] = False
+            return withhold()
+        if ((original and binding(worker, cwd, allowed) != original)
+                or initial != git_state(worker, cwd, stop, deadline)
+                or not all(unchanged(cwd, p, before, stop, deadline) for p in changed)):
             evidence["concurrent_edit"] = True
             turn["withheld"] = True
             return report, turn
@@ -284,6 +437,10 @@ def propose(worker, cwd, scope, run, stop, deadline, evidence, syntax=None, veri
             record([])
             publish(cwd, stage, changed, before, after, stop, deadline, evidence,record)
             journal.unlink()
+        if failures:
+            turn["commands_resolved"] = True
+        if turn.get("proposal_check") == "html" and not verify:
+            turn["verified"] = True
         evidence["changes"] = evidence.pop("proposal")
         del evidence["applied"]
         final = git_state(worker, cwd, stop, deadline)

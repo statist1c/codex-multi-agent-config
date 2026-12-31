@@ -381,7 +381,7 @@ sys.exit(0 if result.wasSuccessful() and len(result.skipped)<result.testsRun els
 """
 
 
-def sandbox_check(worker, cwd, op, stop, deadline, profile=None):
+def sandbox_check(worker, cwd, op, stop, deadline, profile=None, *, pair=None):
     from worker import environment, sandbox_home, scratch_directory, WINDOWS
     with scratch_directory() as scratch:
         home = (sandbox_home(worker.state)
@@ -407,6 +407,10 @@ def sandbox_check(worker, cwd, op, stop, deadline, profile=None):
                     "--no-ext-diff", "--no-textconv", "--ignore-submodules=all"]
             commands = [base + flag + [mode, "--", "."] for flag in ([], ["--cached"])
                         for mode in ("--check", "--stat")]
+            if op == "proposal_diff":
+                if WINDOWS:
+                    base[4:4] = ["-c", "core.whitespace=cr-at-eol"]
+                commands = [base + ["--no-index", "--check", "--", str(pair[0]), str(pair[1])]]
             if op == "index":
                 commands = [base[:4] + ["ls-files", "--full-name", "-v", "-z", "--", "."]]
             if op == "status":
@@ -417,8 +421,8 @@ def sandbox_check(worker, cwd, op, stop, deadline, profile=None):
             checkpoint(stop, deadline)
             with tempfile.TemporaryFile(dir=scratch) as out:
                 code = run_tree([*cmd, "--", *args], cwd, env, " ", out, deadline, stop, capture_errors=op not in ("status", "index"))
-                codes.append(code)
                 size = out.tell()
+                codes.append(code)
                 if op in ("status", "index"):
                     if code or size > 1024 * 1024:
                         raise ValueError("Cannot verify bounded Git status")
@@ -430,6 +434,10 @@ def sandbox_check(worker, cwd, op, stop, deadline, profile=None):
                 out.seek(max(0, size - 3000))
                 lines = out.read(3000).decode("utf-8", "replace").splitlines()
                 text = "\n".join(line for line in lines if not line.startswith("WARNING: proceeding,"))
+                # --no-index returns 1 for a clean difference, 3 for whitespace errors.
+                # Other failures and diagnostics remain blocking.
+                if op == "proposal_diff" and code == 1 and size <= 3000 and not text:
+                    codes[-1] = 0
                 output.append(text[-(2400 if op in ("tests", "profile") else 600):])
         ok = not any(codes)
         counts = profiles.totals(output[-1]) if op in ("tests", "profile") else None

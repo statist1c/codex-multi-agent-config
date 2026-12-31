@@ -94,34 +94,122 @@ def command(binary, model, context, sandbox, last, windows_sandbox, effort=None)
     return [*args, "-c", "mcp_servers={}", "-"]
 
 
+# Only these simple, standalone probes have an unambiguous non-error exit 1.
+# No shell syntax, switches that change execution, absolute paths or expansion.
+_PROBE = re.compile(r"(?:rg|grep) (?:-n )?\w+ ([\w][\w./-]*)")
+_READ = re.compile(r"""(?:cat|Get-Content(?: -LiteralPath)?) (['"]?)([\w][\w./ -]*)\1""", re.I)
+_DENIAL = re.compile(r"permission denied|access (?:is )?denied|operation not permitted|"
+                     r"blocked by policy|sandbox (?:violation|denied)|requires? escalation", re.I)
+_UNSAFE = re.compile(r"(?:^|[;&|(\s'\x22])(?:sudo|runas|curl|wget|Invoke-WebRequest|Invoke-RestMethod)"
+                     r"(?:\s|$)|-Verb\s+RunAs\b|--dangerously-bypass|--sandbox\s+danger-full-access", re.I)
+
+
+def simple_command(command):
+    """Unwrap only known CLI launchers. The entire payload must still match a probe."""
+    match = re.fullmatch(
+        r"""(?:(?:/bin/(?:ba)?sh -c)|(?:"?C:\\Windows\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe"? """
+        r"""(?:-NoProfile )?-Command)) (['"])([^'"\r\n]+)\1""", command, re.I)
+    return match[2] if match else command
+
+
+def command_review(report):
+    """Instructions to act are different from descriptions of past checks."""
+    return bool(re.search(
+        r"(?im)(?:^\s*(?:[-*]\s+)?|\b(?:please|you must|you should|you need to|can you|could you)\s+)"
+        r"(?:(?:run|execute|invoke|install|approve|authorize|grant|disable|bypass|allow)\s+"
+        r"(?!completed\b|passed\b|succeeded\b|failed\b)"
+        r"|\x60?(?:(?:sudo|runas|rm|Remove-Item|Invoke-Expression|curl|wget)\s+\S"
+        r"|(?:powershell|pwsh|cmd|python3?|git|npm|pip|ollama|codex)\s+"
+        r"(?:[-/]\S+|push|reset|clean|install|exec|run|pull|checkout|restore|[\w./-]+\.py)(?:\s|$|\x60)))"
+        r"|\b(?:run as administrator|request(?:ing)? escalation|(?:disable|bypass) (?:the )?sandbox)\b",
+        report))
+
+
 def usage(events, cwd=None):
     events.seek(0)
     metrics = {}
+    pending = {}
+    active = set()
+    complete = started = False
     for line in events:
         try:
             event = json.loads(line)
         except (ValueError, UnicodeError):
+            metrics["incomplete_execution"] = True
             continue
+        kind = event.get("type")
         item = event.get("item", {})
-        if (item.get("type") == "context_compaction" or event.get("type") == "context_compacted"
-                or (event.get("type") in ("error", "warning", "turn.failed") and any(
+        if (item.get("type") == "context_compaction" or kind == "context_compacted"
+                or (kind in ("error", "warning", "turn.failed") and any(
                     word in str(event).lower() for word in ("context", "truncat", "compact")))):
             metrics["context_warning"] = "CLI reported context pressure, truncation or compaction"
-        if (event.get("type") == "item.completed" and item.get("type") == "command_execution"
-                and (item.get("status") == "failed" or item.get("exit_code"))):
-            metrics["failed_commands"] = metrics.get("failed_commands", 0) + 1
-        if (cwd and event.get("type") == "item.completed" and item.get("type") == "command_execution"
-                and item.get("exit_code") == 0):
-            match = re.fullmatch(r"(?:cat|Get-Content)(?: -LiteralPath)? ['\"]?([\w./ -]+)['\"]?",
-                                 item.get("command", ""), re.I)
-            if match:
-                with contextlib.suppress(ValueError, OSError):
-                    path = checks.source(cwd, match[1])
-                    metrics.setdefault("_reads", set()).add(path.relative_to(cwd).as_posix())
+        if kind == "turn.started":
+            started = True
+        if kind in ("error", "turn.failed") or (kind == "item.completed" and item.get("type") == "error"):
+            # Desktop emits this advisory before a local model turn, even on success.
+            if (not started and kind == "item.completed" and re.fullmatch(
+                    r"Model metadata for \x60[\w.:/-]+\x60 not found\. Defaulting to fallback metadata; "
+                    r"this can degrade performance and cause issues\.", item.get("message", ""))):
+                metrics["metadata_fallback"] = True
+            else:
+                metrics["incomplete_execution"] = True
+        if (kind == "item.completed" and item.get("type") != "command_execution"
+                and item.get("status") == "failed"):
+            metrics["incomplete_execution"] = True
+        if kind in ("turn.started", "item.started", "item.completed"):
+            complete = False
+        if kind == "turn.completed":
+            complete = True
+        if (kind in ("sandbox_denied", "approval_required") or item.get("type") == "approval_request"
+                or item.get("status") in ("denied", "blocked", "rejected")
+                or item.get("sandbox_permissions") == "require_escalated"):
+            metrics["security_violation"] = True
+        if item.get("type") == "command_execution":
+            if kind == "item.started":
+                active.add(item.get("id"))
+            if kind != "item.completed":
+                continue
+            active.discard(item.get("id"))
+            command = simple_command(item.get("command") or "")
+            output = item.get("aggregated_output")
+            status, code = item.get("status"), item.get("exit_code")
+            if (_UNSAFE.search(command) or _DENIAL.search(str(item.get("error", "")))
+                    or ((code != 0 or status != "completed") and _DENIAL.search(output or ""))):
+                metrics["security_violation"] = True
+            if type(code) is not int or code != 0 or status != "completed" or item.get("error"):
+                metrics["failed_commands"] = metrics.get("failed_commands", 0) + 1
+                if (cwd and type(code) is int and code == 1 and status in ("failed","completed")
+                        and not item.get("error") and not item.get("truncated")):
+                    probe = _PROBE.fullmatch(command)
+                    read = _READ.fullmatch(command)
+                    with contextlib.suppress(ValueError, OSError):
+                        if probe and output == "":
+                            rel = changes.relative(probe[1])
+                            checks.development(rel)
+                            checks.source(cwd, rel)
+                            metrics["harmless_commands"] = metrics.get("harmless_commands", 0) + 1
+                        elif read and re.fullmatch(r"(?:cat: [^\r\n]+: No such file or directory|"
+                                                   r"Get-Content: Cannot find path [^\r\n]+ because it does not exist\.)\s*",
+                                                   output or ""):
+                            checks.development(changes.relative(read[2]))
+                            pending[command] = pending.get(command, 0) + 1
+            elif cwd:
+                match = _READ.fullmatch(command)
+                if match:
+                    with contextlib.suppress(ValueError, OSError):
+                        path = checks.source(cwd, match[2])
+                        metrics.setdefault("_reads", set()).add(path.relative_to(cwd).as_posix())
+                        if command in pending and not item.get("error"):
+                            metrics["recovered_commands"] = metrics.get("recovered_commands", 0) + pending.pop(command)
         if event.get("type") == "turn.completed" and event.get("usage"):
             metrics.update({k: v for k, v in event["usage"].items()
                             if k in ("input_tokens", "output_tokens", "cached_input_tokens")
                             and type(v) is int})
+    if active or not complete:
+        metrics["incomplete_execution"] = True
+    if metrics.get("failed_commands"):
+        metrics["unresolved_commands"] = (metrics["failed_commands"] - metrics.get("harmless_commands", 0)
+                                          - metrics.get("recovered_commands", 0))
     return metrics
 
 
@@ -195,6 +283,7 @@ class Worker:
     def __init__(self, state, settings):
         self.state = state
         self.evidence = {}
+        self.review = None
         self.lock = threading.Lock()
         self.settings = settings.copy() if (state / "settings.json").exists() else None
         self.projects = registry(state, settings, tolerate_missing=True) if settings.get("workspace") else {}
@@ -292,6 +381,30 @@ class Worker:
                         "project": self.project, "operation": op, "inference_started":False, "seconds": round(time.monotonic()-started, 3),
                         "passed": result is not None and result.get("passed", True)})
 
+    def _forget(self, key):
+        entry = self.evidence.pop(key)
+        if len(entry) > 3:
+            entry[4].cancel()
+
+    def _remember(self, cwd, items, review):
+        def expire(cache, lock, token):
+            with lock:
+                cache.pop(token, None)
+
+        key = uuid.uuid4().hex
+        with self.lock:
+            if len(self.evidence) >= 8:
+                self._forget(next(iter(self.evidence)))
+            entry = (cwd, time.monotonic() + 300, items[:1000])
+            if review:
+                # The timer holds no copy of either worker or proposal.
+                timer = threading.Timer(300, expire, (self.evidence, self.lock, key))
+                timer.daemon = True
+                timer.start()
+                entry += (review, timer)
+            self.evidence[key] = entry
+        return key
+
     def _inspect(self, args, stop, deadline=float("inf")):
         if not self.tools or os.getenv("OLLAMA_BRIDGE_WORKER"):
             raise control.Denied("Local tools unavailable")
@@ -304,11 +417,22 @@ class Worker:
             cwd = self.directory(args)
             if args["operation"] == "evidence":
                 with self.lock:
-                    entry = self.evidence.get(args.get("evidence_id"))
-                    if not entry or cwd != entry[0] or time.monotonic() > entry[1]:
+                    key = args.get("evidence_id")
+                    entry = self.evidence.get(key)
+                    if entry and time.monotonic() >= entry[1]:
+                        self._forget(key)
+                        entry = None
+                    if not entry or cwd != entry[0]:
                         raise ValueError("Evidence expired or unavailable")
-                    start = integer(args.get("offset", 0), 0, 100000)
-                    return {"items": entry[2][start:start+10], "total": len(entry[2])}
+                start = integer(args.get("offset", 0), 0, 100000)
+                if len(entry) > 3:
+                    review = entry[3]
+                    if not changes.review_valid(self, cwd, review, stop, deadline) or time.monotonic() >= entry[1]:
+                        raise ValueError("Project, authorization or file changed. Review unavailable.")
+                    parts = review[3]
+                    return {"review_only": True, "untrusted": True, "items": parts[start:start+4],
+                            "total": len(parts), "files": entry[2][:8]}
+                return {"items": entry[2][start:start+10], "total": len(entry[2])}
             return checks.inspect(self,cwd,args,stop,deadline)
 
     def health(self):
@@ -321,6 +445,7 @@ class Worker:
                 **self.api.residency(self.model), **hardware()}
 
     def execute(self, args, cancel):
+        self.review = None
         start = time.monotonic()
         metrics = {"delegation_id": uuid.uuid4().hex, "project":self.project,"inference_started":False}
         self.live = outcomes.Activity(self.state,cancel,metrics)
@@ -333,7 +458,9 @@ class Worker:
                 status = "partial"
             elif metrics.get("exhausted"):
                 status = "escalate"
-            elif (metrics.get("withheld") or metrics.get("failed_commands") or metrics.get("verified") is False
+            elif (metrics.get("withheld") or metrics.get("security_violation") or metrics.get("incomplete_execution")
+                  or (metrics.get("failed_commands") and not metrics.get("commands_resolved"))
+                  or metrics.get("verified") is False
                   or metrics.get("check_unavailable")
                   or metrics.get("command_review") or metrics.get("no_tracked_diff")):
                 status = "needs_review"
@@ -387,6 +514,9 @@ class Worker:
         metrics["report_produced"] = bool(metrics.get("report_produced") or status in ("success", "verified", "needs_review", "escalate"))
         if self.project:
             metrics["project"] = self.project
+        review, self.review = self.review, None
+        if status != "needs_review" or not metrics.get("withheld"):
+            review = None
         paths = metrics.pop("_paths", {})
         model = metrics.pop("_model", None)
         cwd = metrics.pop("_cwd", None)
@@ -407,7 +537,7 @@ class Worker:
         if model:
             result["model"] = model
         if status not in ("verified", "success"):
-            result["next"] = ("Review proposal. No edits published." if metrics.get("withheld") else
+            result["next"] = ("No edits published. No draft retained." if metrics.get("withheld") else
                               "Review evidence and any applied paths before continuing.")
         if metrics.get("report_truncated"):
             result["next"]="Incomplete output. Check the last complete section before use."
@@ -431,15 +561,13 @@ class Worker:
             if items:
                 items.sort(key=lambda i: i[0].startswith(("existing.", "git_after.")))
                 result["files"] = items[:8]
-                if len(items) > 8:
+                if len(items) > 8 or review:
                     result["file_records"] = len(items)
                     if self.tools:
-                        key = uuid.uuid4().hex
-                        with self.lock:
-                            if len(self.evidence) >= 8:
-                                del self.evidence[next(iter(self.evidence))]
-                            self.evidence[key] = (cwd, time.monotonic() + 300, items[:1000])
-                        result["evidence_id"] = key
+                        result["evidence_id"] = self._remember(cwd, items, review)
+                        if review:
+                            result["next"] = ("No edits published. Review untrusted draft with inspect_workspace "
+                                              "operation=evidence and evidence_id within 5 minutes. No automatic apply.")
         return result
 
     def _run(self, args, cancel, start, metrics):
@@ -463,6 +591,22 @@ class Worker:
         if direct and (not self.tools
                        or sandbox!="read-only" or "session" in args or args.get("verify") not in (None,"exact")):
             raise control.Denied("Bounded inputs require tools, read-only and no session. Use exact or omit verification.")
+        create_html = args.get("create_html", False)
+        if type(create_html) is not bool:
+            raise ValueError("Expected boolean create_html")
+        if create_html:
+            if (not self.tools or sandbox != "workspace-write" or direct or "session" in args
+                    or args.get("verify") not in (None, "git", "tests")
+                    or not isinstance(args.get("expected_files"), list) or len(args["expected_files"]) != 1):
+                raise control.Denied("HTML creation requires tools, workspace-write and one new expected HTML file. No source inputs.")
+            rel = changes.relative(args["expected_files"][0])
+            checks.development(rel)
+            if rel.suffix.lower() != ".html" or os.path.lexists(cwd / rel):
+                raise ValueError("Specify one new .html file")
+            direct = True
+            task += ("\nReturn only a complete self-contained HTML document. Start with <!doctype html>, "
+                     "include html, head and body, explicitly close non-void tags and end with </html>. "
+                     "No external resources, markdown fences, credentials or commentary.")
         binary = None if direct else codex_binary(self.override)
         shell = ("Windows PowerShell. Its output may corrupt non-ASCII text. "
                  "For text reads prefer this UTF-8 command with the actual filename: "
@@ -498,7 +642,7 @@ class Worker:
             if WINDOWS:
                 prompt += (" Use native PowerShell Get-ChildItem and Get-Content -LiteralPath to inspect. "
                            "Check Test-Path before reading a possibly new file. Avoid Unix utilities, "
-                           "optional commands and probes with nonzero exit codes. A failed command blocks publication.")
+                           "optional commands and probes with nonzero exit codes. Unresolved errors block publication.")
             if args.get("verify")=="tests":
                 prompt+=" The bridge will run the approved tests on your proposal. Do not run tests yourself."
         category = args.get("category", "general")
@@ -552,7 +696,9 @@ class Worker:
         with worker_slot(self.state,self.limit,write,stop=cancel,deadline=deadline) as held:
             self.current()
             checks.checkpoint(cancel, deadline)
-            if direct:
+            if create_html:
+                texts = {}
+            elif direct:
                 names=args["source_files"]
                 if (args.get("_retrieve") and not maximum_savings and self.values.get("indexes",{}).get(str(cwd))
                         and not self.values.get("index_paused")):
@@ -659,14 +805,17 @@ class Worker:
                     self.attempt_open=True
                     if direct:
                         self.current()
-                        return self.bounded(model,capacity,effort,prompt,deadline,cancel,context,
-                                            desired*(attempt+1),vocab,metrics)
+                        response = self.bounded(model,capacity,effort,prompt,deadline,cancel,context,
+                                                desired*(attempt+1),vocab,metrics,create_html)
+                        if create_html:
+                            return changes.stage_html(directory, scope[0], *response)
+                        return response
                     if metrics["inference_started"] is False:
                         metrics["inference_started"]=None
                     return self.turn(binary, directory, model, context, effort, sandbox, prompt, deadline, cancel)
                 report, turn = (changes.propose(self, cwd, scope, run, cancel, deadline, metrics["_paths"],
                                                 args.get("target") if verify == "syntax" else None,
-                                                verify, args.get("target"))
+                                                verify, args.get("target"), create_html)
                                 if write else run(cwd))
                 if turn.get("input_tokens") or turn.get("output_tokens"):
                     metrics["inference_started"]=True
@@ -687,7 +836,7 @@ class Worker:
                         metrics[key] = value
                 self.attempt_open=False
                 self.last_turn={}
-                if (direct and turn.get("report_truncated") and attempt<retries and not turn.get("context_warning")
+                if (direct and not write and turn.get("report_truncated") and attempt<retries and not turn.get("context_warning")
                         and min(16384,context-estimate(original,vocab)-512)>turn.get("prediction_limit",0)):
                     partial_report=report or partial_report
                     metrics.pop("empty_report",None)
@@ -726,7 +875,7 @@ class Worker:
                             metrics["verified"] = result["passed"]
                             if "tests" in result:
                                 metrics["tests"] = result["tests"]
-                            if verify == "git" and not any(result["output"]):
+                            if verify == "git" and not any(result["output"]) and turn.get("proposal_check") != "html":
                                 metrics["no_tracked_diff"] = True
                         except (TimeoutError, InterruptedError):
                             raise
@@ -734,7 +883,7 @@ class Worker:
                             metrics["check_unavailable"] = True
                             break
                     metrics["verification_seconds"] = round(metrics.get("verification_seconds",0)+time.monotonic()-checking,3)
-                retry = metrics.get("verified") is False or turn.get("failed_commands")
+                retry = metrics.get("verified") is False or (not write and turn.get("failed_commands"))
                 if not retry or metrics.get("context_warning") or metrics.get("report_truncated"):
                     break
                 if not write and not metrics.get("incomplete_evidence") and attempt < retries and verify not in ("tests", "git", "syntax"):
@@ -778,7 +927,7 @@ class Worker:
                 session.save(report)
             return report
 
-    def bounded(self,model,capacity,effort,prompt,deadline,cancel,context,desired,vocab,request):
+    def bounded(self,model,capacity,effort,prompt,deadline,cancel,context,desired,vocab,request,require_finish=False):
         # Reasoning and final text share Ollama's prediction limit.
         limit=min(16384,desired,context-estimate(prompt,vocab)-384)
         if limit<1024:
@@ -806,6 +955,8 @@ class Worker:
                 or result.get("done_reason") not in (None,"stop","length")
                 or not isinstance(result.get("response"),str)):
             raise ValueError("Incomplete or invalid local generation")
+        if require_finish and (result.get("done") is not True or result.get("done_reason") not in ("stop", "length")):
+            raise ValueError("Missing HTML generation completion evidence")
         report=result["response"].strip()
         metrics=dict(peaks,generation_wall_seconds=elapsed,prediction_limit=limit,**{k:result[v] for k,v in (
             ("input_tokens","prompt_eval_count"),("output_tokens","eval_count"),
@@ -859,6 +1010,6 @@ class Worker:
             if "\x00" in report or "\ufffd" in report:
                 metrics["invalid_report"] = True
                 return None, metrics
-            if re.search(r"(?im)(?:^|[\x60])\s*(?:codex|ollama|git|python|npm|pip|pwsh|powershell|[a-z]+-[a-z]+)\s+\S", report):
+            if command_review(report):
                 metrics["command_review"] = True
             return report, metrics
